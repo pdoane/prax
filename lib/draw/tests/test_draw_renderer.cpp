@@ -427,6 +427,45 @@ TEST_CASE("a layer keeps its surface from its first play, and a surface that no 
     CHECK(r.executor->released.count() == released + 1);
 }
 
+TEST_CASE("a layer that shows a texture that animates draws its contents for each plan, which serves as it changes") {
+    Fixture f;
+    PrTexture* texture = hostTexture(7, PrUVec2{4, 4});
+    textureChanged(texture, PrTextureFlag_Animates);
+    f.list = prDrawListCreate();
+    PrDrawLayer layer = prDrawLayerDefault();
+    layer.opacity = 0.5f;
+    prDrawPushLayer(f.list, &layer);
+    PrDrawImageDraw image{
+        .source = prDrawSourceTexture(texture, PrRect{0, 0, 4, 4}, 0),
+        .destination = PrRect{10, 10, 26, 26},
+    };
+    prDrawImage(f.list, &image, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
+    prDrawShape(f.list, prDrawGeometryRect(PrRect{15, 15, 30, 30}), PrDrawPaint{.color = PrColor{0, 0, 1, 1}});
+    prDrawPop(f.list);
+    const PrDrawList* list = f.finish();
+    TestRenderer r;
+    auto kept = [](const PrDrawPlan& plan) {
+        return countSurfaces(plan, PrDrawSurfaceKind_Kept, true) + countSurfaces(plan, PrDrawSurfaceKind_Kept, false);
+    };
+    // The first play learns what the contents show, and the next draws them for the plan alone, which then serves.
+    CHECK(kept(r.prepare(list)) == 0);
+    const PrDrawPlan& settled = r.prepare(list);
+    CHECK(kept(settled) == 0);
+    const uint64_t id = settled.id;
+    REQUIRE(settled.passCount >= 2);
+    const uint64_t target = settled.passes[settled.passCount - 1].id;
+    CHECK(r.prepare(list).id == id);
+    // A frame of the texture draws only the layer's pass anew.
+    textureChanged(texture, PrTextureFlag_Animates);
+    const PrDrawPlan& moved = r.prepare(list);
+    CHECK(moved.id != id);
+    CHECK(kept(moved) == 0);
+    CHECK(moved.passes[moved.passCount - 1].id == target);
+    REQUIRE(imagesOf(moved).count() == 1);
+    CHECK(imagesOf(moved)[0].image.texture.id == 7);
+    prTextureRelease(texture);
+}
+
 TEST_CASE("a layer keeps its contents under the values of their own keys, as a scroll around it moves them") {
     Fixture f;
     f.list = prDrawListCreate();
@@ -613,13 +652,12 @@ TEST_CASE("a list that samples a texture keeps its plan, which draws what the te
     // So is a change to its texels in place.
     textureChanged(texture);
     CHECK(r.prepare(play).id != id);
-    // A texture that animates may change in any frame, so each prepare reads it again while it does.
+    // A texture that animates counts each change as any texture does, so a frame that it holds still in keeps the plan.
     textureChanged(texture, PrTextureFlag_Animates);
     id = r.prepare(play).id;
-    CHECK(r.prepare(play).id != id);
-    textureChanged(texture);
-    id = r.prepare(play).id;
     CHECK(r.prepare(play).id == id);
+    textureChanged(texture, PrTextureFlag_Animates);
+    CHECK(r.prepare(play).id != id);
     // A texture that holds nothing gives its image a view of no texture, which draws nothing.
     PrTextureView none{};
     prTextureSet(texture, nullptr, &none, 0);
@@ -632,7 +670,7 @@ TEST_CASE("a list that samples a texture keeps its plan, which draws what the te
     prTextureRelease(texture);
 }
 
-TEST_CASE("a list source that shows a texture keeps its surface while the texture holds still") {
+TEST_CASE("a list source that shows a texture keeps its surface while the texture holds still, unless it animates") {
     Fixture f;
     PrTexture* texture = hostTexture(7, PrUVec2{4, 4});
     f.list = prDrawListCreate();
@@ -661,17 +699,29 @@ TEST_CASE("a list source that shows a texture keeps its surface while the textur
     textureChanged(texture);
     CHECK(countSurfaces(r.prepare(play, PrUVec2{64, 64}, PrPixelFormat_Rgba8, false, other), PrDrawSurfaceKind_Kept,
         true) == 1);
-    // A texture that animates changes within one count, so each frame draws the surface again while it does.
-    auto drawn = [&] {
-        const PrDrawPlan& plan = r.prepare(play, PrUVec2{64, 64}, PrPixelFormat_Rgba8, false, other);
-        return countSurfaces(plan, PrDrawSurfaceKind_Kept, true) == 1;
+    // A texture that animates is unlikely to hold still, so the source is drawn for each plan alone, and the plan
+    // serves each later prepare, reading what the texture holds with no walk.
+    auto prepare = [&]() -> const PrDrawPlan& {
+        return r.prepare(play, PrUVec2{64, 64}, PrPixelFormat_Rgba8, false, other);
+    };
+    auto kept = [](const PrDrawPlan& plan) {
+        return countSurfaces(plan, PrDrawSurfaceKind_Kept, true) + countSurfaces(plan, PrDrawSurfaceKind_Kept, false);
     };
     textureChanged(texture, PrTextureFlag_Animates);
-    CHECK(drawn());
-    CHECK(drawn());
-    textureChanged(texture);
-    CHECK(drawn());
-    CHECK(!drawn());
+    CHECK(kept(prepare()) == 0);
+    const PrDrawPlan& still = prepare();
+    const uint64_t id = still.id;
+    REQUIRE(still.passCount >= 2);
+    const uint64_t source = still.passes[0].id;
+    const uint64_t target = still.passes[still.passCount - 1].id;
+    CHECK(prepare().id == id);
+    // Only the pass that samples the texture draws anew: a walk would plan every pass again.
+    textureChanged(texture, PrTextureFlag_Animates);
+    const PrDrawPlan& moved = prepare();
+    CHECK(moved.id != id);
+    CHECK(kept(moved) == 0);
+    CHECK(moved.passes[0].id != source);
+    CHECK(moved.passes[moved.passCount - 1].id == target);
     prDrawFrameDestroy(other);
     prTextureRelease(texture);
 }

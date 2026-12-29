@@ -107,6 +107,7 @@ struct DrawPlanTexture {
     uint64_t changes;
     PrTextureView view;
     PrGpuDevice* PR_NULLABLE device;
+    bool animates; // whether it animates (PrTextureFlag_Animates), read with the view
     bool kept;
 };
 
@@ -135,8 +136,10 @@ struct DrawPlanStorage {
     KeyIndex textureIndex;
 
     // Each read of a texture by the walk, in order, which what the walk keeps of a part of the plan (a Kept surface)
-    // takes from where the part began.
+    // takes from where the part began, and how many of them read a texture that animates (PrTextureFlag_Animates), so
+    // that a part of the plan whose count of them moved shows one (DrawUsesMark).
     RawArray<DrawTextureUse> uses;
+    uint32_t animatingUses;
 
     // True if the plan drew retained contents whose surface a later play of them keeps or reads (drawRetain), which a
     // later prepare of the same play plans again to do.
@@ -149,8 +152,8 @@ void drawPlanReleaseTextures(DrawPlanStorage& storage);
 // Frees the storage's arrays and references.
 void drawPlanStorageReset(DrawPlanStorage* storage);
 
-// Returns true if `texture` holds what it held when a read of it saw `changes` (PrTextureView::changes), and does not
-// animate, so that what was made from its texels then still stands.
+// Returns true if `texture` holds what it held when a read of it saw `changes` (PrTextureView::changes), so that what
+// was made from its texels then still stands.
 bool drawTextureHolds(const PrTexture* texture, uint64_t changes);
 
 // Returns what the texture holds for the storage's plan in progress, read the first time the plan reads it.
@@ -162,8 +165,25 @@ const DrawPlanTexture& drawTextureRead(DrawPlanStorage& storage, const PrTexture
 // Returns a hash of what a value gives, or zero for none.
 uint64_t drawValueHash(const PrDrawValue* PR_NULLABLE value);
 
-// Returns true if each use's texture holds for the plan in progress what it held at the use, as pixels made from it
-// then show it, and notes the uses. A texture that animates holds something else in each frame.
+// Where a part of the plan began in its uses of textures (DrawPlanStorage::uses): the uses then, and how many of them
+// read a texture that animates.
+struct DrawUsesMark {
+    uint32_t use;
+    uint32_t animating;
+};
+
+// Returns where the plan is now in its uses of textures.
+inline DrawUsesMark drawUsesMark(const DrawPlanStorage& storage) {
+    return DrawUsesMark{.use = storage.uses.count, .animating = storage.animatingUses};
+}
+
+// Returns true if a use since `mark` read a texture that animates: pixels made from it are unlikely to serve for long.
+inline bool drawUsesAnimate(const DrawPlanStorage& storage, DrawUsesMark mark) {
+    return storage.animatingUses != mark.animating;
+}
+
+// Returns true if each use's texture holds for the plan in progress what it held at the use, and notes the uses. Marks
+// the textures of pixels that serve as kept (DrawPlanTexture::kept).
 bool drawTexturesCurrent(DrawPlanStorage& storage, const DrawTextureUse* uses, uint32_t count);
 
 // Appends to `out` the plan's uses of textures from `first` to `end`, each texture once, with a reference of its own.
@@ -197,6 +217,7 @@ struct DrawRetained {
     uint64_t key;
     uint64_t used;
     RawArray<DrawTextureUse> textures;
+    bool animates; // whether a texture that they showed animates, so that each plan draws them for itself
 };
 
 // A blur's kernel in the plan's step data, which every blur of its sigma reads.
@@ -206,13 +227,15 @@ struct DrawKernel {
     uint32_t count;
 };
 
-// A Kept surface that a plan draws, which the frame keeps once the plan is made: its key, its texels, and the plan's
-// uses of the textures that it shows, from `first` to `end`.
+// A Kept surface that a plan draws, which the frame keeps once the plan is made: its key, or zero for one that the plan
+// draws for itself alone after all, its texels, and the plan's uses of the textures that it shows, from `first` to
+// `end`.
 struct DrawKeptDrawn {
     uint64_t key;
     uint64_t texels;
     uint32_t first;
     uint32_t end;
+    uint32_t animating;             // DrawPlanStorage::animatingUses at `first`
     DrawKeptPlace place;            // where a layer's surface lies
 };
 
@@ -289,14 +312,15 @@ typedef uint8_t DrawRetain;
 // their first play, so that a compositor's animation of their layer's opacity or transform composites it again and
 // draws nothing else, and a frame that plays them again reads them. Contents that are `valued`, which change with the
 // values of the play, keep it once they play a second time under the same values; and contents that show a texture
-// whose texels changed since they were last drawn, such as a playing video's, are drawn for the plan alone until the
-// texture holds still. A surface that no later prepare reads is dropped at the next (drawKeptAdd). Sets `unsettled` if
-// a later plan of the same play draws them otherwise.
+// whose texels changed since they were last drawn are drawn for the plan alone until the texture holds still; or for as
+// long as it animates (PrTextureFlag_Animates), as a playing video does, which a later plan of the play draws so too. A
+// surface that no later prepare reads is dropped at the next (drawKeptAdd). Sets `unsettled` if a later plan of the
+// same play draws them otherwise.
 DrawRetain drawRetain(DrawPlanner& planner, DrawPlanStorage& storage, DrawKeptTable& kept, uint64_t key, bool valued,
     PrIRect need, DrawKeptPlace* place, bool* unsettled);
 
-// Notes the textures that the contents of `key`, which the plan drew, showed: the plan's uses from `uses` on.
-void drawRetainDrawn(DrawPlanner& planner, const DrawPlanStorage& storage, uint64_t key, uint32_t uses);
+// Notes the textures that the contents of `key`, which the plan drew, showed: the plan's uses from `from` on.
+void drawRetainDrawn(DrawPlanner& planner, const DrawPlanStorage& storage, uint64_t key, DrawUsesMark from);
 
 // Begins a plan: forgets the retained contents that no plan drew or read for a while.
 void drawRetainedBegin(DrawPlanner& planner);

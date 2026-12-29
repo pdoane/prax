@@ -69,8 +69,8 @@ PrLayoutNode prKitAvatar(PrKit* kit, PrLayoutNode parent, PrKitAvatar avatar, Pr
 // holds while it shows it.
 //
 // The widget draws what the texture holds when the list renders. A texture that the application renders into every
-// frame therefore shows each frame's texels, if the texture animates (PrTextureFlag_Animates) and the application asks
-// for each frame.
+// frame therefore shows each frame's texels, if the application sets it again after each render (prTextureSet), which
+// counts the change, and asks for each frame. Such a texture animates (PrTextureFlag_Animates).
 typedef struct PrKitTexture {
     PrUiKey key;
     const PrTexture* texture;

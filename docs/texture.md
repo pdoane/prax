@@ -231,8 +231,9 @@ consumer that keeps it, as a picture does, draws what it holds when it draws, an
 Its view (`PrTextureView`) holds the whole picture in the texels of the version that the texture holds. A consumer that
 addresses the picture in the source's texels converts with `prTextureViewRect`. lib/draw does this when it draws a
 Texture source ([draw.md](draw.md#images)), so a drawing looks the same whichever version it draws. A texture that the
-cache moves to another picture without an ask, as one that plays does, animates (`PrTextureFlag_Animates`), and a
-consumer keeps nothing made from its texels from one frame to the next.
+cache moves to another picture without an ask, as one that plays does, animates (`PrTextureFlag_Animates`). Each move
+counts a change all the same (`PrTextureView::changes`), so the flag is only a hint that what a consumer makes from the
+texels is unlikely to serve for long.
 
 ### Order and cancellation
 

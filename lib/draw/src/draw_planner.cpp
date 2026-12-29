@@ -41,6 +41,7 @@ void drawPlanReleaseTextures(DrawPlanStorage& storage) {
     storage.textures.clear();
     storage.textureIndex.clear();
     storage.uses.clear();
+    storage.animatingUses = 0;
 }
 
 void drawPlanStorageReset(DrawPlanStorage* storage) {
@@ -66,8 +67,6 @@ void drawPlanStorageReset(DrawPlanStorage* storage) {
 }
 
 bool drawTextureHolds(const PrTexture* texture, uint64_t changes) {
-    if ((prTextureFlags(texture) & PrTextureFlag_Animates) != 0)
-        return false;
     PrTextureView view;
     prTextureView(texture, &view);
     return view.changes == changes;
@@ -83,6 +82,7 @@ DrawPlanTexture& drawTextureOf(DrawPlanStorage& storage, const PrTexture* textur
         DrawPlanTexture read{.texture = texture};
         read.device = prTextureHold(texture, &read.view);
         read.changes = read.view.changes;
+        read.animates = (prTextureFlags(texture) & PrTextureFlag_Animates) != 0;
         prTextureRetain(texture);
         at = p.textures.count;
         p.textureIndex.insert(key, at);
@@ -94,6 +94,7 @@ DrawPlanTexture& drawTextureOf(DrawPlanStorage& storage, const PrTexture* textur
 const DrawPlanTexture& drawTextureRead(DrawPlanStorage& storage, const PrTexture* texture) {
     const DrawPlanTexture& read = drawTextureOf(storage, texture);
     storage.uses.push(DrawTextureUse{.texture = texture, .changes = read.changes});
+    storage.animatingUses += read.animates ? 1 : 0;
     return read;
 }
 
@@ -114,12 +115,13 @@ uint64_t drawValueHash(const PrDrawValue* PR_NULLABLE value) {
 
 bool drawTexturesCurrent(DrawPlanStorage& storage, const DrawTextureUse* uses, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i) {
-        DrawPlanTexture& read = drawTextureOf(storage, uses[i].texture);
-        storage.uses.push(DrawTextureUse{.texture = uses[i].texture, .changes = read.changes});
-        read.kept = true;
-        if (read.changes != uses[i].changes || (prTextureFlags(uses[i].texture) & PrTextureFlag_Animates) != 0)
+        const DrawPlanTexture& read = drawTextureRead(storage, uses[i].texture);
+        if (read.changes != uses[i].changes)
             return false;
     }
+    // The pixels made from them serve, which show what they hold now.
+    for (uint32_t i = 0; i < count; ++i)
+        drawTextureOf(storage, uses[i].texture).kept = true;
     return true;
 }
 
@@ -282,7 +284,10 @@ DrawRetain drawRetain(DrawPlanner& planner, DrawPlanStorage& storage, DrawKeptTa
     }
     DrawRetained& r = p.retained.data[at];
     r.used = p.plans;
-    // Contents whose textures changed since they were drawn are drawn for this plan alone, until they hold still.
+    // Contents that show a texture that animates are drawn for each plan alone, and contents whose textures changed
+    // since they were drawn for this plan alone, until they hold still.
+    if (r.animates)
+        return DrawRetain_Transient;
     if (!drawTexturesCurrent(storage, r.textures.data, r.textures.count)) {
         *unsettled = true;
         return DrawRetain_Transient;
@@ -297,14 +302,15 @@ DrawRetain drawRetain(DrawPlanner& planner, DrawPlanStorage& storage, DrawKeptTa
     return DrawRetain_Draw;
 }
 
-void drawRetainDrawn(DrawPlanner& planner, const DrawPlanStorage& storage, uint64_t key, uint32_t uses) {
+void drawRetainDrawn(DrawPlanner& planner, const DrawPlanStorage& storage, uint64_t key, DrawUsesMark from) {
     DrawPlanner& p = planner;
     uint32_t at = p.retainedIndex.find(key, [&](uint32_t i) { return p.retained.data[i].key; });
     if (at == kHashMissing)
         return;
-    RawArray<DrawTextureUse>& textures = p.retained.data[at].textures;
-    drawTexturesRelease(textures);
-    drawTexturesKeep(storage, uses, storage.uses.count, &textures);
+    DrawRetained& r = p.retained.data[at];
+    drawTexturesRelease(r.textures);
+    drawTexturesKeep(storage, from.use, storage.uses.count, &r.textures);
+    r.animates = drawUsesAnimate(storage, from);
 }
 
 void drawRetainedBegin(DrawPlanner& planner) {

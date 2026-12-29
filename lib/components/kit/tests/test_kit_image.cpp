@@ -147,11 +147,14 @@ TEST_CASE("a texture on the device draws fitted to its box and clipped by the pa
     PrColor clipped = renderAt(renderer, f, box.left + 160, box.top + 50);
     CHECK(clipped.g < 0.2f);
 
-    // The application writes red into the texture. The next render shows the red texels through the same list.
+    // The application writes red into the texture, and sets it again, which counts the change. The next render shows
+    // the red texels through the same list.
     for (uint32_t i = 0; i < 16; ++i) {
         texels[i * 4] = 255;
         texels[i * 4 + 1] = 0;
     }
+    prTextureView(shown, &view);
+    prTextureSet(shown, device, &view, PrTextureFlag_Animates);
     f.frame();
     PrColor red = renderAt(renderer, f, box.left + 60, box.top + 50);
     CHECK(red.r == doctest::Approx(1.0));

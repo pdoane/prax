@@ -469,14 +469,28 @@ uint32_t keptSurface(Walk& w, uint32_t surface, uint64_t key, uint64_t texels) {
         made.flags &= ~PrDrawSurfaceFlag_Drawn;
         return kArrayMissing;
     }
-    const uint32_t uses = w.storage.uses.count;
-    w.planner.keptDrawn.push(DrawKeptDrawn{.key = key, .texels = texels, .first = uses, .end = uses});
+    const DrawUsesMark from = drawUsesMark(w.storage);
+    w.planner.keptDrawn.push(DrawKeptDrawn{
+        .key = key,
+        .texels = texels,
+        .first = from.use,
+        .end = from.use,
+        .animating = from.animating,
+    });
     return w.planner.keptDrawn.count - 1;
 }
 
-// Ends the uses of textures that the walk's entry `drawn` of a Kept surface (keptSurface) shows.
-void keptEnd(Walk& w, uint32_t drawn) {
-    w.planner.keptDrawn.data[drawn].end = w.storage.uses.count;
+// Ends the uses of textures that the walk's entry `drawn` of a Kept surface (keptSurface), `surface`, shows. A surface
+// that shows a texture that animates is drawn for the plan alone, which the frame does not keep.
+void keptEnd(Walk& w, uint32_t surface, uint32_t drawn) {
+    DrawKeptDrawn& entry = w.planner.keptDrawn.data[drawn];
+    entry.end = w.storage.uses.count;
+    if (!drawUsesAnimate(w.storage, DrawUsesMark{.use = entry.first, .animating = entry.animating}))
+        return;
+    PrDrawPlanSurface& made = w.storage.surfaces.data[surface];
+    made.kind = PrDrawSurfaceKind_Transient;
+    made.key = 0;
+    entry.key = 0;
 }
 
 // Adds a view of a surface alone, and returns it.
@@ -867,8 +881,11 @@ uint32_t keptRead(Walk& w, const PrDrawLayer& layer, const Retained& kept) {
 
 // Makes `surface`, which holds retained contents that the walk draws over `box`, of which it holds `held`, the frame's
 // Kept surface of them, `filtered` if it holds the layer's filter's result, which shows the textures that the plan's
-// uses from `uses` on show.
-void keptDraw(Walk& w, uint32_t surface, const Retained& kept, PrIRect box, PrIRect held, bool filtered, uint32_t uses) {
+// uses from `from` on show. Contents that show a texture that animates are drawn for the plan alone, which the frame
+// does not keep.
+void keptDraw(Walk& w, uint32_t surface, const Retained& kept, PrIRect box, PrIRect held, bool filtered, DrawUsesMark from) {
+    if (drawUsesAnimate(w.storage, from))
+        return;
     PrDrawPlanSurface& made = w.storage.surfaces.data[surface];
     made.kind = PrDrawSurfaceKind_Kept;
     made.key = kept.key;
@@ -876,8 +893,9 @@ void keptDraw(Walk& w, uint32_t surface, const Retained& kept, PrIRect box, PrIR
     w.planner.keptDrawn.push(DrawKeptDrawn{
         .key = kept.key,
         .texels = uint64_t(prIRectArea(held)),
-        .first = uses,
+        .first = from.use,
         .end = w.storage.uses.count,
+        .animating = from.animating,
         .place = DrawKeptPlace{
             .box = prIRectOffset(held, back),
             .covered = prIRectOffset(box, back),
@@ -900,7 +918,7 @@ void drawSurface(Walk& w, PrDrawItem item, const PrDrawLayer& layer, PrIRect box
         return;
     }
     const PrIRect placed = retainedBox(w, item, layer, kept, box, box);
-    const uint32_t uses = w.storage.uses.count;
+    const DrawUsesMark from = drawUsesMark(w.storage);
     const uint32_t surface = surfaceAdd(w, placed, PrDrawSurfaceFormat_Target, layerCause(layer));
     const uint32_t parent = w.targets.count;
     const Entered entered = enterSurface(w, surface, w.space);
@@ -915,9 +933,9 @@ void drawSurface(Walk& w, PrDrawItem item, const PrDrawLayer& layer, PrIRect box
     // layer's bounds: it shrinks to that, and its composite with it.
     const PrIRect held = shrunk(w, surface, placed, leaveSurface(w, entered));
     if (kept.key != 0)
-        drawRetainDrawn(w.planner, w.storage, kept.key, uses);
+        drawRetainDrawn(w.planner, w.storage, kept.key, from);
     if (kept.how == DrawRetain_Draw)
-        keptDraw(w, surface, kept, placed, held, false, uses);
+        keptDraw(w, surface, kept, placed, held, false, from);
     const uint32_t mask = layer.mask != nullptr ? maskView(w, layer, box) : kArrayMissing;
     compositeView(w, viewAdd(w, surface), prIRectIntersect(held, box), layer.opacity, mask, blendOf(layer));
 }
@@ -981,7 +999,7 @@ uint32_t sourceSurface(Walk& w, PrUVec2 extent, bool mipmapped, uint64_t key, Pr
     drawn();
     leaveSurface(w, entered);
     if (keeps)
-        keptEnd(w, kept);
+        keptEnd(w, surface, kept);
     return surface;
 }
 
@@ -2598,7 +2616,7 @@ uint32_t filterResult(Walk& w, PrDrawItem item, const PrDrawLayer& layer, const 
     const bool filtered = layer.filter != nullptr;
     uint32_t contents = 0;
     PrIRect placed = box;
-    uint32_t uses = w.storage.uses.count;
+    const DrawUsesMark from = drawUsesMark(w.storage);
     bool keepsResult = false;
     if (kept.how == DrawRetain_Read) {
         contents = viewAdd(w, keptRead(w, layer, kept)) + 1;
@@ -2622,9 +2640,9 @@ uint32_t filterResult(Walk& w, PrDrawItem item, const PrDrawLayer& layer, const 
         walkItems(w, prDrawItemChildren(item));
         leaveSurface(w, entered);
         if (kept.key != 0)
-            drawRetainDrawn(w.planner, w.storage, kept.key, uses);
+            drawRetainDrawn(w.planner, w.storage, kept.key, from);
         if (kept.how == DrawRetain_Draw && !keepsResult)
-            keptDraw(w, surface, kept, placed, placed, false, uses);
+            keptDraw(w, surface, kept, placed, placed, false, from);
         contents = viewAdd(w, surface) + 1;
         if (!filtered)
             return contents;
@@ -2651,7 +2669,7 @@ uint32_t filterResult(Walk& w, PrDrawItem item, const PrDrawLayer& layer, const 
     const Entered entered = enterSurface(w, flat, drawSpaceFromDAffine2(prDAffine2Identity()));
     compositeStacked(w, result - 1, placed, 1, kArrayMissing, kPlain);
     leaveSurface(w, entered);
-    keptDraw(w, flat, kept, placed, placed, true, uses);
+    keptDraw(w, flat, kept, placed, placed, true, from);
     return viewAdd(w, flat) + 1;
 }
 
@@ -3095,8 +3113,10 @@ void drawPlan(DrawPlanner* planner, DrawPlanStorage* storage, DrawKeptTable* kep
     } else {
         walked();
     }
-    for (const DrawKeptDrawn& drawn : planner->keptDrawn)
-        drawKeptAdd(*kept, p, drawn.key, drawn.texels, drawn.first, drawn.end, drawn.place);
+    for (const DrawKeptDrawn& drawn : planner->keptDrawn) {
+        if (drawn.key != 0)
+            drawKeptAdd(*kept, p, drawn.key, drawn.texels, drawn.first, drawn.end, drawn.place);
+    }
     p.unsettled = w.unsettled;
     resolveImages(stream, p);
     drawStreamFinish(stream);
@@ -3300,6 +3320,7 @@ DrawPlanRefresh drawPlanRefresh(DrawPlanner* planner, DrawPlanStorage* storage) 
             prGpuTextureRelease(t.device, t.view.texture);
         t.device = prTextureHold(t.texture, &t.view);
         t.changes = t.view.changes;
+        t.animates = (prTextureFlags(t.texture) & PrTextureFlag_Animates) != 0;
     }
     RawArray<PrDrawStreamImage>& images = p.stream.images.images;
     RawArray<bool>& resolved = planner->resolved;

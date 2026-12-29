@@ -175,9 +175,9 @@ current itself, such as the color texture of a 3D view or a canvas's bitmap (`pr
   again. Each view that the owner sets has a count of its own (`PrTextureView::changes`). What the planner keeps of
   commands (fragments, the frame's plan) samples whatever the texture holds, so a change to it walks nothing: the
   frame's plan reads it again and serves as a plan of its own. What the planner keeps of pixels (kept surfaces,
-  retained layers) records the count, and is reused only while it holds. A texture whose list changes without an ask,
-  as a list that plays or a texture that a host renders into does, animates (`PrTextureFlag_Animates`): each prepare
-  reads it again, and the planner keeps no pixels made from its texels from one frame to the next.
+  retained layers) records the count, and is reused only while it holds. Every change counts, so the count alone
+  decides. A texture whose list changes without an ask, as a list that plays or a texture that a host renders into
+  does, animates (`PrTextureFlag_Animates`): a hint of what is worth keeping, which correctness never depends on.
 - **Atlases belong to the cache.** A renderer packs no images and copies no texture. The cache decides which images
   share a page. lib/draw samples only the rect of a region, whether the rect spans the whole texture or is a slot of a
   page.

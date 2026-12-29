@@ -666,8 +666,8 @@ typedef struct PrTextureView {
 
     // What the texture (PrTexture) held when the view was read from it: a count of the views that its owner set, unique
     // among the counts of every texture, so that a consumer keys what it derives from the texels by the GPU texture,
-    // `rect` and this count, and makes it again once the count differs. The texels of a texture that animates
-    // (PrTextureFlag_Animates) change within one count. Zero for a view that no texture gave.
+    // `rect` and this count, and makes it again once the count differs. Every change to what the texture holds counts,
+    // its texels in place included. Zero for a view that no texture gave.
     uint64_t changes;
 } PrTextureView;
 
@@ -690,14 +690,16 @@ PrRect prTextureViewRect(const PrTextureView* view, PrRect rect, PrTextureOrient
 // Reference counted, and any thread may read it.
 //
 // What the texture holds is the owner's to keep: a consumer reads it when it draws and depends on nothing else. The
-// owner that changes it asks for a frame, as the cache does through its arrivals. A texture that animates says so
-// (PrTextureFlag_Animates), so that a consumer keeps nothing made from its texels from one frame to the next.
+// owner that changes it sets it again, which counts the change (PrTextureView::changes), and asks for a frame, as the
+// cache does through its arrivals. A texture that animates says so (PrTextureFlag_Animates), which a consumer may weigh
+// in what it keeps made from its texels.
 typedef struct PrTexture PrTexture;
 
 // What a texture's owner says of what it holds.
 enum {
     // What the texture holds changes without an ask of the consumer's, as a picture that plays or a texture that a host
-    // renders into in each frame does. A texture without the flag changes only as a consumer that holds it learns
+    // renders into in each frame does: a hint that what a consumer makes from its texels is unlikely to serve for long.
+    // Each change counts all the same. A texture without the flag changes only as a consumer that holds it learns
     // otherwise, as when an ask of its realization is answered (prDrawAwait).
     PrTextureFlag_Animates = 1u << 0,
 };
