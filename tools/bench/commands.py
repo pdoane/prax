@@ -103,6 +103,14 @@ def run(args):
     sys.exit(0 if perf.run(names, builds.RELEASE, rest) else 1)
 
 
+def asks_help(args):
+    """Prints the usage and exits if `args`, the arguments of a subcommand that builds before it runs, ask for help
+    anywhere among them, before anything is built."""
+    for argument in args:
+        if argument in ("-h", "--help"):
+            dev.usage([argument], USAGE["bench"])
+
+
 def compare(args):
     """A/B: runs the benchmarks on the base's harnesses and on the working tree's, and reports what changed."""
     ref = directory = None
@@ -110,6 +118,7 @@ def compare(args):
     threshold = perf.THRESHOLD
     everything = False
     rest = []
+    asks_help(args)
     arguments = iter(args)
     for argument in arguments:
         if argument in ("--base", "--base-dir", "--runs", "--threshold"):
@@ -148,6 +157,7 @@ def compare(args):
 
 def kept(args):
     """What the cases of the scripted benchmarks keep, on the release build."""
+    asks_help(args)
     names, rest = split(args)
     benches = perf.scripted_named(names)
     names = [bench.name for bench in benches]
