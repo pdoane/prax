@@ -117,7 +117,7 @@ bool drawTexturesCurrent(DrawPlanStorage& storage, const DrawTextureUse* uses, u
         DrawPlanTexture& read = drawTextureOf(storage, uses[i].texture);
         storage.uses.push(DrawTextureUse{.texture = uses[i].texture, .changes = read.changes});
         read.kept = true;
-        if (read.changes != uses[i].changes)
+        if (read.changes != uses[i].changes || (prTextureFlags(uses[i].texture) & PrTextureFlag_Animates) != 0)
             return false;
     }
     return true;

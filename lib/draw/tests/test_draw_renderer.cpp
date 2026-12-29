@@ -661,6 +661,17 @@ TEST_CASE("a list source that shows a texture keeps its surface while the textur
     textureChanged(texture);
     CHECK(countSurfaces(r.prepare(play, PrUVec2{64, 64}, PrPixelFormat_Rgba8, false, other), PrDrawSurfaceKind_Kept,
         true) == 1);
+    // A texture that animates changes within one count, so each frame draws the surface again while it does.
+    auto drawn = [&] {
+        const PrDrawPlan& plan = r.prepare(play, PrUVec2{64, 64}, PrPixelFormat_Rgba8, false, other);
+        return countSurfaces(plan, PrDrawSurfaceKind_Kept, true) == 1;
+    };
+    textureChanged(texture, PrTextureFlag_Animates);
+    CHECK(drawn());
+    CHECK(drawn());
+    textureChanged(texture);
+    CHECK(drawn());
+    CHECK(!drawn());
     prDrawFrameDestroy(other);
     prTextureRelease(texture);
 }

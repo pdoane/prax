@@ -153,9 +153,9 @@ current itself, such as the color texture of a 3D view or a canvas's bitmap (`pr
   cache to realize an image's source when they record an item that draws the image (`prDrawRealize`), and make the
   item's source from the texture that the cache returns. lib/draw never opens, decodes or schedules an image, and it
   implements no cache.
-- **A renderer draws what the texture holds when it prepares.** A texture's image is fixed when it is made; the
-  texture holds a version of it, which changes. A plan names a texture and the rect of its source that a paint shows,
-  not what it holds, and each prepare reads what every texture of the plan holds: its view and its count of changes.
+- **A renderer draws what the texture holds when it prepares.** A plan names a texture and the rect of its source that
+  a paint shows, not what it holds, and each prepare reads what every texture of the plan holds: its view and its count
+  of changes.
   The texture may hold a preview, a smaller version of the image, while the full image has not arrived or where the
   producer shows the image no larger. The source's rect is mapped to the texels of the version that
   the texture holds (`prTextureViewRect`), so the drawing is the same for every version, and a list that the host

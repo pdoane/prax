@@ -162,7 +162,8 @@ const DrawPlanTexture& drawTextureRead(DrawPlanStorage& storage, const PrTexture
 // Returns a hash of what a value gives, or zero for none.
 uint64_t drawValueHash(const PrDrawValue* PR_NULLABLE value);
 
-// Returns true if each use's texture holds for the plan in progress what it held at the use, and notes the uses.
+// Returns true if each use's texture holds for the plan in progress what it held at the use, as pixels made from it
+// then show it, and notes the uses. A texture that animates holds something else in each frame.
 bool drawTexturesCurrent(DrawPlanStorage& storage, const DrawTextureUse* uses, uint32_t count);
 
 // Appends to `out` the plan's uses of textures from `first` to `end`, each texture once, with a reference of its own.
