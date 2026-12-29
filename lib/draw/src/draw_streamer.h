@@ -17,6 +17,19 @@ namespace pr_impl {
 // frame's Kept surfaces `kept`. A desc of neither plans the target's pass alone.
 void drawPlan(DrawPlanner* planner, DrawPlanStorage* storage, DrawKeptTable* kept, const DrawPlanDesc& desc);
 
+// What a plan reads again of its textures for a later prepare of the same play (drawPlanRefresh).
+enum {
+    DrawPlanRefresh_Same,     // each holds what the plan read, which serves as it is
+    DrawPlanRefresh_Resolved, // the images of those that changed sample what they hold now, a plan of its own
+    DrawPlanRefresh_Stale,    // pixels that the plan keeps show what one held, which a plan made again draws
+};
+typedef uint8_t DrawPlanRefresh;
+
+// Reads again what each texture of the storage's plan holds where it changed or animates, and resolves the images that
+// sample it, so that the plan draws what they hold with no walk of the play. A pass that samples such an image takes a
+// new id, which an executor draws as a pass of its own. Changes nothing if it returns Stale.
+DrawPlanRefresh drawPlanRefresh(DrawPlanner* planner, DrawPlanStorage* storage);
+
 } // namespace pr_impl
 
 PR_ASSUME_NONNULL_END

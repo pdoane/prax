@@ -115,14 +115,15 @@ bool sameBeneath(const PrDrawBeneath& a, const PrDrawBeneath& b) {
     return a.kind == b.kind && prMemEquals(&a.color, &b.color, sizeof(a.color)) && (a.draw == nullptr) == (b.draw == nullptr);
 }
 
-// Returns true if the frame's plan serves the play again unchanged: the same play as last time, by its signature
-// (`signature`), for the same target, with nothing in the plan that changes or that the last prepare kept.
+// Returns true if the frame's plan serves the play again: the same play as last time, by its signature (`signature`),
+// for the same target, with nothing in the plan that changes or that the last prepare kept but its textures, which
+// drawPlanRefresh reads again.
 bool steady(const DrawFrame& f, const PrDrawPlay* PR_NULLABLE play, const RawArray<uint8_t>& signature,
         const PrDrawTarget& target) {
     const DrawPlanStorage& s = f.storage;
     return f.planned && play != nullptr && signature.count == f.play.count &&
         prMemEquals(signature.data, f.play.data, signature.count) && target.extent.x == f.extent.x &&
-        target.extent.y == f.extent.y && target.format == f.format && !s.unsettled && drawPlanTexturesCurrent(s) &&
+        target.extent.y == f.extent.y && target.format == f.format && !s.unsettled &&
         s.plan.counts.keptSurfacesDrawn == 0 && sameBeneath(plannedBeneath(target), f.beneath) &&
         (f.renderer->planner.reference & PrDrawPlanReferenceFlag_Replan) == 0;
 }
@@ -150,8 +151,13 @@ PrStatus prepare(DrawFrame& f, const PrDrawPlay* PR_NULLABLE play, const DrawPar
     signature.clear();
     if (play != nullptr)
         appendSignature(signature, *play);
-    if (steady(f, play, signature, target)) {
-        // The same plan, which keeps its id: its pages changed nothing since, and its releases were freed.
+    const DrawPlanRefresh refresh =
+        steady(f, play, signature, target) ? drawPlanRefresh(&r.planner, &s) : DrawPlanRefresh_Stale;
+    if (refresh != DrawPlanRefresh_Stale) {
+        // The same plan, which keeps its id unless its images sample what their textures hold now: its pages changed
+        // nothing since, and its releases were freed.
+        if (refresh == DrawPlanRefresh_Resolved)
+            s.plan.id = ++r.nextPlan;
         for (PrDrawPlanPage& page : s.pages)
             page.changed = PrIRect{0, 0, 0, 0};
         s.releases.clear();

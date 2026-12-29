@@ -70,7 +70,6 @@ struct Walk {
                                               // zero
     bool knockout;                            // the surface drawn into is a knockout layer's
     uint32_t snapshotReads;                   // the draws so far that read a snapshot, which no fragment holds
-    uint32_t emptyReads;                      // the paints so far of an empty texture, which no fragment holds
     bool unsettled;
     uint32_t ownSpaces;
     PrDrawStats& stats;
@@ -1053,30 +1052,16 @@ bool imageInk(Walk& w, const ImagePaint& paint, PrAffine2 fromSurface, PrColor16
         return listInk(w, paint, fromSurface, color, out);
     if (paint.source.kind != PrDrawSourceKind_Texture)
         return false;
-    const DrawPlanTexture& read = drawTextureRead(w.storage, paint.source.texture);
-    const PrTextureView& view = read.view;
-    if (view.texture.id == 0) {
-        ++w.emptyReads;
+    if (prRectIsEmpty(paint.source.rect))
         return false;
-    }
-    const PrRect texels = prTextureViewRect(&view, paint.source.rect, paint.source.orientation);
-    if (prRectIsEmpty(texels))
-        return false;
+    // The paint draws whatever the texture holds when the plan is prepared (resolveImages), which a layer that keeps
+    // its pixels depends on.
+    drawTextureRead(w.storage, paint.source.texture);
     const PrDrawSampling kind = PrDrawSampling(paint.sampling & PrDrawSamplingFlag_Kind);
     const PrDrawStreamImage image{
         .texture = paint.source.texture,
-        .changes = read.changes,
-        .image = PrDrawPlanImage{
-            .texture = view.texture,
-            .format = view.format,
-            .alpha = view.alpha,
-            .extent = view.extent,
-            .levelCount = view.levelCount,
-            .layer = view.layer,
-            .ycbcr = view.ycbcr,
-            .changes = view.changes,
-        },
-        .texels = texels,
+        .rect = paint.source.rect,
+        .orientation = paint.source.orientation,
         .limit = paint.limit,
         .sampling = kind,
     };
@@ -2208,14 +2193,33 @@ void pushClip(Walk& w, const PrDrawClip& clip) {
     c.covers[c.coverCount++] = drawStreamClipShape(w.stream, fitted, fromSurface);
 }
 
-// Returns true if each texture that a fragment of the last frame samples holds what it held then, as the plan reads it.
-bool imagesCurrent(Walk& w, const DrawStreamFragment& f) {
-    for (uint32_t i = 0; i < f.imageUseCount; ++i) {
-        const PrDrawStreamImage& image = drawStreamFragmentImage(w.stream, f, i);
-        if (drawTextureRead(w.storage, image.texture).changes != image.changes)
-            return false;
-    }
-    return true;
+// Gives an image of the stream what its texture holds for the plan, `read`: its view, and the texels of the version
+// that it holds that the image's rect shows. A texture that holds nothing gives a view of no texture.
+void resolveImage(PrDrawStreamImage& image, const DrawPlanTexture& read) {
+    const PrTextureView& view = read.view;
+    image.changes = read.changes;
+    image.image = PrDrawPlanImage{
+        .texture = view.texture,
+        .format = view.format,
+        .alpha = view.alpha,
+        .extent = view.extent,
+        .levelCount = view.levelCount,
+        .layer = view.layer,
+        .ycbcr = view.ycbcr,
+        .changes = view.changes,
+    };
+    image.texels = view.texture.id != 0 ? prTextureViewRect(&view, image.rect, image.orientation) : PrRect{};
+}
+
+void resolveImages(DrawStream& stream, DrawPlanStorage& storage) {
+    for (PrDrawStreamImage& image : stream.images.images)
+        resolveImage(image, drawTextureOf(storage, image.texture));
+}
+
+// Notes the textures that a fragment of the last frame samples, which its paints draw as they hold them now.
+void noteImages(Walk& w, const DrawStreamFragment& f) {
+    for (uint32_t i = 0; i < f.imageUseCount; ++i)
+        drawTextureRead(w.storage, drawStreamFragmentImage(w.stream, f, i).texture);
 }
 
 void walkList(Walk& w, const PrDrawList* list, PrDVec2 offset) {
@@ -2234,7 +2238,6 @@ void walkList(Walk& w, const PrDrawList* list, PrDVec2 offset) {
     DrawStreamMark mark{};
     const uint32_t draws = w.stats.plan.draws;
     const uint32_t snapshotReads = w.snapshotReads;
-    const uint32_t emptyReads = w.emptyReads;
     if (kept) {
         // Where what the list covers, as misses() widens it, lies within the clips' whole pixels, no clip cuts or culls
         // what it adds, whatever the clips: they are left out of its key.
@@ -2250,8 +2253,8 @@ void walkList(Walk& w, const PrDrawList* list, PrDVec2 offset) {
                 (w.knockout ? kFragmentKnockout : 0u),
         };
         const DrawStreamFragment* f = drawStreamFragmentFind(w.stream, key);
-        if (f != nullptr && imagesCurrent(w, *f) &&
-                (f->pages == 0 || drawAtlasKeep(w.planner.atlas, f->pages, f->stamp))) {
+        if (f != nullptr && (f->pages == 0 || drawAtlasKeep(w.planner.atlas, f->pages, f->stamp))) {
+            noteImages(w, *f);
             drawStreamReplay(w.stream, *f);
             w.stats.plan.draws += f->draws;
             ++w.stats.fragmentsTaken;
@@ -2262,9 +2265,8 @@ void walkList(Walk& w, const PrDrawList* list, PrDVec2 offset) {
         mark = drawStreamMark(w.stream);
     }
     walkItems(w, prDrawListItems(list));
-    // A snapshot's box grows to what reads it, which a fragment added again would not. A texture that held nothing adds
-    // nothing that notes it, so a fragment would show it empty after it fills.
-    if (kept && w.snapshotReads == snapshotReads && w.emptyReads == emptyReads &&
+    // A snapshot's box grows to what reads it, which a fragment added again would not.
+    if (kept && w.snapshotReads == snapshotReads &&
             drawStreamFragmentAdd(w.stream, key, mark, w.stats.plan.draws - draws, drawAtlasStamp(w.planner.atlas)))
         ++w.stats.fragmentsPlanned;
     w.space = outer;
@@ -3096,6 +3098,7 @@ void drawPlan(DrawPlanner* planner, DrawPlanStorage* storage, DrawKeptTable* kep
     for (const DrawKeptDrawn& drawn : planner->keptDrawn)
         drawKeptAdd(*kept, p, drawn.key, drawn.texels, drawn.first, drawn.end, drawn.place);
     p.unsettled = w.unsettled;
+    resolveImages(stream, p);
     drawStreamFinish(stream);
     // A group that an opaque instance hid whole draws nothing: at least one draw.
     p.stats.plan.occluded += stream.occluded;
@@ -3271,6 +3274,61 @@ void drawPlan(DrawPlanner* planner, DrawPlanStorage* storage, DrawKeptTable* kep
         .releases = p.releases.data,
         .counts = p.stats.plan,
     };
+}
+
+DrawPlanRefresh drawPlanRefresh(DrawPlanner* planner, DrawPlanStorage* storage) {
+    DrawPlanStorage& p = *storage;
+    bool changed = false;
+    for (const DrawPlanTexture& t : p.textures) {
+        if (drawTextureHolds(t.texture, t.changes))
+            continue;
+        if (t.kept)
+            return DrawPlanRefresh_Stale;
+        changed = true;
+    }
+    if (!changed)
+        return DrawPlanRefresh_Same;
+    // Each texture that changed, read again, and the images that sample it resolved again.
+    RawArray<bool>& renewed = planner->renewed;
+    renewed.resize(p.textures.count);
+    for (uint32_t i = 0; i < p.textures.count; ++i) {
+        DrawPlanTexture& t = p.textures.data[i];
+        renewed.data[i] = !drawTextureHolds(t.texture, t.changes);
+        if (!renewed.data[i])
+            continue;
+        if (t.device != nullptr)
+            prGpuTextureRelease(t.device, t.view.texture);
+        t.device = prTextureHold(t.texture, &t.view);
+        t.changes = t.view.changes;
+    }
+    RawArray<PrDrawStreamImage>& images = p.stream.images.images;
+    RawArray<bool>& resolved = planner->resolved;
+    resolved.resize(images.count);
+    for (uint32_t i = 0; i < images.count; ++i) {
+        PrDrawStreamImage& image = images.data[i];
+        const uint64_t key = uint64_t(reinterpret_cast<uintptr_t>(image.texture));
+        const uint32_t at = p.textureIndex.find(key, [&](uint32_t k) {
+            return uint64_t(reinterpret_cast<uintptr_t>(p.textures.data[k].texture));
+        });
+        PR_ASSERT(at != kHashMissing && "the plan read each texture that its images sample");
+        resolved.data[i] = renewed.data[at];
+        if (resolved.data[i])
+            resolveImage(image, p.textures.data[at]);
+    }
+    // A pass that samples an image resolved again draws as a pass of its own.
+    for (PrDrawPlanPass& pass : p.passes) {
+        if (pass.kind != PrDrawPassKind_Draw)
+            continue;
+        PrDrawStreamPassData data;
+        prDrawStreamPass(&p.stream, pass.stream, &data);
+        for (uint32_t k = 0; k < data.imageCount; ++k) {
+            if (resolved.data[data.images[k]]) {
+                pass.id = ++planner->nextPass;
+                break;
+            }
+        }
+    }
+    return DrawPlanRefresh_Resolved;
 }
 
 } // namespace pr_impl

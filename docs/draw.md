@@ -153,12 +153,15 @@ current itself, such as the color texture of a 3D view or a canvas's bitmap (`pr
   cache to realize an image's source when they record an item that draws the image (`prDrawRealize`), and make the
   item's source from the texture that the cache returns. lib/draw never opens, decodes or schedules an image, and it
   implements no cache.
-- **A renderer draws what the texture holds when it plans.** The planner reads each texture once per plan: its view and
-  its count of changes. The texture may hold a preview, a smaller version of the image, while the full image has not
-  arrived or where the producer shows the image no larger. The source's rect is mapped to the texels of the version that
+- **A renderer draws what the texture holds when it prepares.** A texture's image is fixed when it is made; the
+  texture holds a version of it, which changes. A plan names a texture and the rect of its source that a paint shows,
+  not what it holds, and each prepare reads what every texture of the plan holds: its view and its count of changes.
+  The texture may hold a preview, a smaller version of the image, while the full image has not arrived or where the
+  producer shows the image no larger. The source's rect is mapped to the texels of the version that
   the texture holds (`prTextureViewRect`), so the drawing is the same for every version, and a list that the host
   keeps draws a picture that changes, as a video's does, without being recorded again.
-- **An image that has not arrived draws nothing.** Its texture holds nothing until the image arrives. A list notes
+- **An image that has not arrived draws nothing.** Its texture holds nothing until the image arrives, and a paint of
+  it draws nothing, whatever its composite. A list notes
   what it awaits (`prDrawAwait`), and a holder that keeps the list asks the cache again for what it awaits until it
   arrives (`prDrawListAwaited`), since a trim of the cache cancels a realization that no frame asks for. The cache
   calls the host's `arrived` function when the image arrives, and the host draws again. The libraries never wait for an
@@ -169,11 +172,12 @@ current itself, such as the color texture of a 3D view or a canvas's bitmap (`pr
   holds it, so a list that the host keeps can be drawn again.
 - **What a texture holds is its owner's.** A list samples what the texture holds when it renders, and depends on
   nothing else of it. The owner that changes a texture asks for a frame: the cache counts an arrival, and a host draws
-  again. Each view that the owner sets has a count of its own (`PrTextureView::changes`), and everything that the planner
-  keeps from a texture (fragments, kept surfaces, retained layers, the frame's plan) records the count, and is reused
-  only while it holds. A texture whose list changes without an ask, as a list that plays or a texture that a host
-  renders into does, animates (`PrTextureFlag_Animates`), and a plan that samples one is not settled: the planner keeps
-  nothing made from its texels from one frame to the next.
+  again. Each view that the owner sets has a count of its own (`PrTextureView::changes`). What the planner keeps of
+  commands (fragments, the frame's plan) samples whatever the texture holds, so a change to it walks nothing: the
+  frame's plan reads it again and serves as a plan of its own. What the planner keeps of pixels (kept surfaces,
+  retained layers) records the count, and is reused only while it holds. A texture whose list changes without an ask,
+  as a list that plays or a texture that a host renders into does, animates (`PrTextureFlag_Animates`): each prepare
+  reads it again, and the planner keeps no pixels made from its texels from one frame to the next.
 - **Atlases belong to the cache.** A renderer packs no images and copies no texture. The cache decides which images
   share a page. lib/draw samples only the rect of a region, whether the rect spans the whole texture or is a slot of a
   page.
@@ -433,15 +437,16 @@ is planned identically for every executor, so a CPU-against-GPU test compares id
 ### What the planner keeps
 
 The renderer keeps its planner's work from frame to frame, and every cache keys on identity: a list's id and the
-offset of its items, a texture's count of changes.
+offset of its items, and for pixels, a texture's count of changes.
 
 - **Fragments** (`DrawStreamFragment`). A fragment is what walking one list added to a frame's stream: its runs'
   instances and the records that they read. A later frame that walks the same list under the same space, clips
   where any cuts it, opacity and flags adds the fragment again instead of walking the list, while the atlas pages
-  that it reads hold its entries and every texture that it samples holds what it held. A list whose drawing the play
+  that it reads hold its entries. Its images name their textures, which sample what they hold. A list whose drawing the play
   decides, by keys or slots, or that a clip shape cuts, is walked every frame.
-- **A steady frame** (the same play, the same target, nothing changed) returns the frame's last plan with the same id,
-  so an executor may replay what it encoded.
+- **A steady frame** (the same play, the same target, nothing changed but what textures hold) returns the frame's last
+  plan. It keeps its id, so an executor may replay what it encoded, unless a texture changed: then the images that
+  sample it are resolved again, and the passes that draw them take new ids, which an executor encodes again.
 - **Kept surfaces** belong to the frame object that drew them, keyed on what they show and the textures that they show
   and their counts: list sources, rendered for the pixels that the clips let through, the pages of the color atlas,
   into which each plan draws only the glyphs that it adds, each into its own cleared box, and the retained contents of a

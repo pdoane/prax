@@ -98,12 +98,16 @@ struct DrawEnded {
 };
 
 // What a plan read of a texture: its view and count of changes, read once for the plan, with a reference to the texture
-// and to the view's GPU texture on `device` (prTextureHold), so the executor may record work that samples it.
+// and to the view's GPU texture on `device` (prTextureHold), so the executor may record work that samples it. The
+// plan's images sample whatever it holds, which a later prepare of the plan reads again (drawPlanRefresh), but pixels
+// that the plan keeps show what it held, so the plan serves again only while a texture that they show (`kept`) holds
+// it.
 struct DrawPlanTexture {
     const PrTexture* texture;
     uint64_t changes;
     PrTextureView view;
     PrGpuDevice* PR_NULLABLE device;
+    bool kept;
 };
 
 // The storage of a frame's plan, which the next plan of the frame replaces.
@@ -126,8 +130,7 @@ struct DrawPlanStorage {
     uint64_t pageMask;                       // the atlas pages that the plan reads
     PrDrawStats stats;                       // the plan's counts
 
-    // The textures that the plan read, each once (drawTextureRead), by texture. The plan serves a later prepare of the
-    // same play only while each holds what it read.
+    // The textures that the plan read, each once (drawTextureRead), by texture.
     RawArray<DrawPlanTexture> textures;
     KeyIndex textureIndex;
 
@@ -150,11 +153,10 @@ void drawPlanStorageReset(DrawPlanStorage* storage);
 // animate, so that what was made from its texels then still stands.
 bool drawTextureHolds(const PrTexture* texture, uint64_t changes);
 
-// Returns true if each texture that the plan read holds what it held then (drawTextureHolds).
-bool drawPlanTexturesCurrent(const DrawPlanStorage& storage);
+// Returns what the texture holds for the storage's plan in progress, read the first time the plan reads it.
+DrawPlanTexture& drawTextureOf(DrawPlanStorage& storage, const PrTexture* texture);
 
-// Returns what the texture holds for the storage's plan in progress, read the first time the plan reads it, and notes
-// the use (DrawPlanStorage::uses).
+// Returns what the texture holds for the plan, as drawTextureOf does, and notes the use (DrawPlanStorage::uses).
 const DrawPlanTexture& drawTextureRead(DrawPlanStorage& storage, const PrTexture* texture);
 
 // Returns a hash of what a value gives, or zero for none.
@@ -243,6 +245,8 @@ struct DrawPlanner {
     DrawRamps* ramps;              // the ramps of the gradients that plans paint
     uint64_t surfaceBudget;
     uint64_t nextPass;                        // the id of the last Draw pass planned (PrDrawPlanPass::id)
+    RawArray<bool> renewed;                   // drawPlanRefresh's by texture of the plan, true if it read it again
+    RawArray<bool> resolved;                  // drawPlanRefresh's by image of the stream, true if it resolved it again
     RawArray<DrawKernel> kernels;             // the blur kernels of the plan being made
     RawArray<float> kernel;                   // scratch: step data being made
     RawArray<DrawKeptDrawn> keptDrawn;        // scratch: the Kept surfaces that a plan draws

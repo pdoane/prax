@@ -197,12 +197,14 @@ struct TestPlan {
             .changes = image.changes,
         };
         PrTexture* texture = prTextureCreate(nullptr, &view, 0);
+        // An image resolved as a plan's prepare resolves it, of the texture as it holds `image`.
         const PrDrawStreamImage streamed{
             .texture = texture,
+            .rect = texels,
+            .sampling = sampling,
             .changes = image.changes,
             .image = image,
             .texels = texels,
-            .sampling = sampling,
         };
         // The pixels to the points of the tile from (0, 0) to (1, 1).
         const PrDrawStreamSampleRecord record = drawStreamSample(drawStreamTileMap(fromSurface, tile, PrVec2{1, 1}), 0, x, y,

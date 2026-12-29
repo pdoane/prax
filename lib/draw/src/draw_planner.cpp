@@ -73,15 +73,7 @@ bool drawTextureHolds(const PrTexture* texture, uint64_t changes) {
     return view.changes == changes;
 }
 
-bool drawPlanTexturesCurrent(const DrawPlanStorage& storage) {
-    for (const DrawPlanTexture& t : storage.textures) {
-        if (!drawTextureHolds(t.texture, t.changes))
-            return false;
-    }
-    return true;
-}
-
-const DrawPlanTexture& drawTextureRead(DrawPlanStorage& storage, const PrTexture* texture) {
+DrawPlanTexture& drawTextureOf(DrawPlanStorage& storage, const PrTexture* texture) {
     DrawPlanStorage& p = storage;
     uint64_t key = uint64_t(reinterpret_cast<uintptr_t>(texture));
     uint32_t at = p.textureIndex.find(key, [&](uint32_t i) {
@@ -96,8 +88,12 @@ const DrawPlanTexture& drawTextureRead(DrawPlanStorage& storage, const PrTexture
         p.textureIndex.insert(key, at);
         p.textures.push(read);
     }
-    const DrawPlanTexture& read = p.textures.data[at];
-    p.uses.push(DrawTextureUse{.texture = texture, .changes = read.changes});
+    return p.textures.data[at];
+}
+
+const DrawPlanTexture& drawTextureRead(DrawPlanStorage& storage, const PrTexture* texture) {
+    const DrawPlanTexture& read = drawTextureOf(storage, texture);
+    storage.uses.push(DrawTextureUse{.texture = texture, .changes = read.changes});
     return read;
 }
 
@@ -118,7 +114,10 @@ uint64_t drawValueHash(const PrDrawValue* PR_NULLABLE value) {
 
 bool drawTexturesCurrent(DrawPlanStorage& storage, const DrawTextureUse* uses, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i) {
-        if (drawTextureRead(storage, uses[i].texture).changes != uses[i].changes)
+        DrawPlanTexture& read = drawTextureOf(storage, uses[i].texture);
+        storage.uses.push(DrawTextureUse{.texture = uses[i].texture, .changes = read.changes});
+        read.kept = true;
+        if (read.changes != uses[i].changes)
             return false;
     }
     return true;
@@ -235,6 +234,8 @@ void drawKeptEvict(DrawKeptTable& kept, DrawPlanStorage& storage, uint64_t budge
 void drawPlannerReset(DrawPlanner* planner) {
     DrawPlanner& p = *planner;
     p.kernels.reset();
+    p.renewed.reset();
+    p.resolved.reset();
     p.kernel.reset();
     p.keptDrawn.reset();
     p.streamTargets.reset();

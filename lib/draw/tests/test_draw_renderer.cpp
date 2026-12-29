@@ -573,7 +573,7 @@ TEST_CASE("a keyed layer keeps its surface from its first play, which its opacit
     CHECK(steady.prepare(play, PrUVec2{96, 64}).id == id);
 }
 
-TEST_CASE("a list that samples a texture keeps its plan while the texture holds still, and replans what draws it") {
+TEST_CASE("a list that samples a texture keeps its plan, which draws what the texture holds at each prepare") {
     Fixture f;
     PrTexture* texture = hostTexture(7, PrUVec2{4, 4});
     f.list = prDrawListCreate();
@@ -598,29 +598,34 @@ TEST_CASE("a list that samples a texture keeps its plan while the texture holds 
     r.prepare(play);
     CHECK(prDrawFrameStats(r.frame).fragmentsTaken == 1);
     id = r.prepare(play).id;
-    // A texture that moves to another view replans what draws it.
+    // A texture that moves to another view is read again, with no walk of the play, and the plan samples the view as a
+    // plan of its own.
     PrTextureView moved{.texture = PrGpuTexture{8}, .extent = {8, 8}, .levelCount = 1, .rect = {0, 0, 8, 8}, .source = {4, 4}};
     prTextureSet(texture, nullptr, &moved, 0);
     const PrDrawPlan& changed = r.prepare(play);
     CHECK(changed.id != id);
+    CHECK(prDrawFrameStats(r.frame).fragmentsTaken == 0);
+    CHECK(prDrawFrameStats(r.frame).fragmentsPlanned == 0);
     REQUIRE(imagesOf(changed).count() == 1);
     CHECK(imagesOf(changed)[0].image.texture.id == 8);
+    CHECK(imagesOf(changed)[0].texels.right == 8);
     id = r.prepare(play).id;
-    // So does a change to its texels in place.
+    // So is a change to its texels in place.
     textureChanged(texture);
     CHECK(r.prepare(play).id != id);
-    // A texture that animates may change in any frame, so each prepare plans again while it does.
+    // A texture that animates may change in any frame, so each prepare reads it again while it does.
     textureChanged(texture, PrTextureFlag_Animates);
     id = r.prepare(play).id;
     CHECK(r.prepare(play).id != id);
     textureChanged(texture);
     id = r.prepare(play).id;
     CHECK(r.prepare(play).id == id);
-    // A texture that holds nothing draws nothing.
+    // A texture that holds nothing gives its image a view of no texture, which draws nothing.
     PrTextureView none{};
     prTextureSet(texture, nullptr, &none, 0);
-    CHECK(imagesOf(r.prepare(play)).count() == 0);
-    // And once it holds a view, the plan draws it, rather than what was planned while it held nothing.
+    REQUIRE(imagesOf(r.prepare(play)).count() == 1);
+    CHECK(imagesOf(r.prepare(play))[0].image.texture.id == 0);
+    // And once it holds a view, the plan draws it.
     prTextureSet(texture, nullptr, &moved, 0);
     REQUIRE(imagesOf(r.prepare(play)).count() == 1);
     CHECK(imagesOf(r.prepare(play))[0].image.texture.id == 8);

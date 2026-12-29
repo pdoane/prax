@@ -412,25 +412,25 @@ void addClipCovers(DrawStreamInstance& n, const DrawStreamClip& clip) {
     }
 }
 
-// What an image is, which two images that an executor holds alike share: its texture as read, and what its paints read
-// of it.
+// What an image is, which two images that an executor holds alike share: its texture, and what its paints read of it.
 PR_NO_PADDING_BEGIN
 struct ImageKey {
     uint64_t texture;
-    uint64_t changes;
-    PrRect texels;
+    PrRect rect;
     float limit;
     uint32_t sampling;
+    uint32_t orientation;
+    uint32_t _pad;
 };
 PR_NO_PADDING_END
 
 ImageKey imageKey(const PrDrawStreamImage& image) {
     return ImageKey{
         .texture = uint64_t(reinterpret_cast<uintptr_t>(image.texture)),
-        .changes = image.changes,
-        .texels = image.texels,
+        .rect = image.rect,
         .limit = image.limit,
         .sampling = image.sampling,
+        .orientation = image.orientation,
     };
 }
 

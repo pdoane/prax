@@ -66,6 +66,9 @@ uint32_t rampPlace(DrawGpuEncoder& e, const PrDrawRampTable& table) {
 // not held.
 bool streamFlat(DrawGpuEncoder& e, const PrDrawStreamImage& image, PrGpuTexture* out) {
     const PrDrawPlanImage& plan = image.image;
+    *out = PrGpuTexture{};
+    if (plan.texture.id == 0)
+        return false;
     PrTextureFlatAsk ask{.limit = image.limit};
     const PrRect& t = image.texels;
     const bool whole = t.left == 0 && t.top == 0 && t.right == float(plan.extent.x) && t.bottom == float(plan.extent.y);

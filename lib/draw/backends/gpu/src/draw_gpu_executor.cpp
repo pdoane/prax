@@ -1504,6 +1504,9 @@ void gatherDraws(DrawGpuExecutor* x, DrawGpuFrame* f, const PrDrawPlan* plan) {
         f->placements.push(DrawGpuPlacement{.box = box, .slots = p.firstSlot});
         f->placementIds.push(p.id);
         for (const DrawGpuRun& g : s.runs) {
+            // A run of an image that holds nothing draws nothing.
+            if (g.keys.paint != 0 && (g.keys.paint & kPrDrawStreamKeySlot) == 0 && s.images.data[g.keys.paint - 1].id == 0)
+                continue;
             f->draws.push(DrawGpuDraw{
                 .mode = g.mode,
                 .program = g.program,

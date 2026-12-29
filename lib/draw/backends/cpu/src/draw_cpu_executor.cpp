@@ -195,6 +195,8 @@ void loadPlanes(PrGpuDevice* device, const PrDrawPlanImage& image, DrawCpuTextur
 void loadImage(CpuFrame* frame, const PrDrawPlanImage& image) {
     PrGpuDevice* device = frame->executor->device;
     uint32_t id = image.texture.id;
+    if (id == 0)
+        return;
     uint32_t found = frame->imageIndex.find(id, [&](uint32_t i) { return uint64_t(frame->images.data[i].id); });
     if (found != kHashMissing)
         return;

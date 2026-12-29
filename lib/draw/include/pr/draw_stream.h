@@ -69,18 +69,24 @@ typedef struct PrDrawStreamSlot {
     bool sampled;
 } PrDrawStreamSlot;
 
-// An image that a stream's Image paints sample: the texels `texels` of a texture's first level, as the plan read the
-// texture (its view, `image`, as of its count of changes, `changes`), which the stream holds a reference to; the
-// brightest color that it paints, or zero for no limit (PrDrawImageFill::limit); and how its paints sample it, by kind
-// alone. Its paints' records (PrDrawStreamSampleRecord) map pixels to points of `texels` from (0, 0) to (1, 1),
-// whatever texture an executor holds them in.
+// An image that a stream's Image paints sample: `rect` of a texture's picture, in the texels of its source as
+// `orientation` displays it (prDrawSourceTexture), which the stream holds a reference to; the brightest color that it
+// paints, or zero for no limit (PrDrawImageFill::limit); and how its paints sample it, by kind alone. Its paints'
+// records (PrDrawStreamSampleRecord) map pixels to points of the rect from (0, 0) to (1, 1), whatever the texture
+// holds.
+//
+// What the texture holds is read for each prepare of a plan, which kept fragments of the stream do not depend on: its
+// view, `image`, as of its count of changes, `changes`, and the rect's texels of the version that it holds, `texels`
+// (prTextureViewRect). A texture that holds nothing has a view of no texture, and its paints draw nothing.
 typedef struct PrDrawStreamImage {
     const PrTexture* texture;
+    PrRect rect;
+    PrTextureOrientationFlags orientation;
+    float limit;
+    PrDrawSampling sampling;
     uint64_t changes;
     PrDrawPlanImage image;
     PrRect texels;
-    float limit;
-    PrDrawSampling sampling;
 } PrDrawStreamImage;
 
 // What a pass of a stream holds, as an executor reads it: its runs, in order, and their instances; the bytes of its
