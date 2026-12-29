@@ -8,6 +8,7 @@
 #include "pr/draw_items.h"
 #include "pr/hash.h"
 #include "pr/path.h"
+#include "pr/perf.h"
 
 #include "layout/src/layout_record.h"
 #include "layout/src/layout_scrollbar.h"
@@ -1193,6 +1194,7 @@ const PrLayoutScene* layoutScene(LayoutTree* tree) {
         prLayoutSceneRetain(tree->scene);
         return tree->scene;
     }
+    PR_PERF_SCOPE("layout.scene");
     tree->paintedFor = tree->pendingPaint;
     tree->pendingPaint = 0;
     layoutPaintBegin(tree);

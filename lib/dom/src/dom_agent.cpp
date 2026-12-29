@@ -4,6 +4,7 @@
 
 #include "pr/assert.h"
 #include "pr/memory.h"
+#include "pr/perf.h"
 #include "pr/task.h"
 #include "pr/time.h"
 
@@ -32,6 +33,7 @@ bool runPosted(PrDomAgent* agent) {
     DomAgentTask task = agent->taken.data[agent->takenAt++];
     bool outer = agent->runningTask;
     agent->runningTask = true;
+    PR_PERF_SCOPE("dom.task");
     task.fn(task.context);
     agent->runningTask = outer;
     agent->postedCount.fetchSub(1);
@@ -43,7 +45,9 @@ bool runGlobal(PrDomAgent* agent, uint32_t index) {
     DomAgentGlobal g = agent->globals.data[index];
     bool outer = agent->runningTask;
     agent->runningTask = true;
+    PR_PERF_BEGIN(running, "dom.task");
     bool ran = g.tasks->run(g.global);
+    PR_PERF_END(running);
     agent->runningTask = outer;
     if (!ran)
         return false;

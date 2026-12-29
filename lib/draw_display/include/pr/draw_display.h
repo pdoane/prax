@@ -17,6 +17,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/color.h"
 #include "pr/color_space.h"
 #include "pr/draw_play.h"
@@ -116,6 +117,9 @@ typedef struct PrDrawDisplayPresenterDesc {
     PrDrawDisplay* display;
     PrSurface surface;
     PrGpuSwapChainDesc swapChain;
+
+    // The clock that the presenter times its frames' waits on (prDrawDisplayPresenterTimes), or null to time none.
+    const PrClock* PR_NULLABLE clock;
 } PrDrawDisplayPresenterDesc;
 
 // Creates a presenter, and its swap chain on the renderer's device. Returns what prGpuSwapChainCreate returns. On
@@ -139,6 +143,18 @@ PrStatus prDrawDisplayPresenterPresent(PrDrawDisplayPresenter* presenter, const 
 
 // Returns the counts of the work that preparing the last presented frame produced (prDrawFrameStats).
 PrDrawStats prDrawDisplayPresenterStats(const PrDrawDisplayPresenter* presenter);
+
+// The milliseconds that a frame of a presenter spent where its thread can block on the display. A backend blocks in one
+// or the other: one waits for a frame of its swap chain, and one that presents within the window's display transaction
+// submits only once the GPU has scheduled the frame.
+typedef struct PrDrawDisplayPresentTimes {
+    double wait;        // in prDrawDisplayPresenterWait and the swap chain's acquire, until it took the frame
+    double submit;      // submitting the frame's commands
+} PrDrawDisplayPresentTimes;
+
+// Returns the times of the presenter's frame since its last prDrawDisplayPresenterWait, through its present, on the
+// presenter's clock, or zeros without one.
+PrDrawDisplayPresentTimes prDrawDisplayPresenterTimes(const PrDrawDisplayPresenter* presenter);
 
 // Called on the device's thread with the pixels of the frame that a capture took: 8-bit RGBA in sRGB, with straight
 // alpha and colors clamped to [0, 1]. The pixels are valid only during the call. They are empty if the frame could not

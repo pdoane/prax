@@ -60,54 +60,93 @@ String valuesOf(const StatsPart& part, PrStringView label) {
         if (row.label != label)
             continue;
         String values;
-        for (const String& value : row.values)
-            values = format("{}{}{}", values, values.isEmpty() ? "" : "/", value);
+        for (uint32_t i = 0; i < row.values.count(); ++i)
+            values = format("{}{}{}", values, i == 0 ? "" : "/", row.values[i]);
         return values;
     }
     return String();
 }
 
-} // namespace
-
-TEST_CASE("the statistics show the frame, its causes, the surfaces and the pipelines, without rows of zero") {
-    Array<StatsPart> parts = statsParts(pageFigures());
-    REQUIRE(parts.count() == 4);
-    CHECK(parts[0].heading == "Frame");
-    // The wait for a drawable, the splits and the fragments are zero, so they have no rows.
-    CHECK(labelsOf(parts[0]) == "handled,rendered,frames/s,thread ms,GPU ms,passes,draws,primitives,overdraw");
-    CHECK(valuesOf(parts[0], "handled") == "1300");
-    CHECK(valuesOf(parts[0], "rendered") == "1234");
-    CHECK(valuesOf(parts[0], "frames/s") == "59.9");
-    CHECK(valuesOf(parts[0], "thread ms") == "2.31");
-    CHECK(valuesOf(parts[0], "overdraw") == "4.00×");
-    CHECK(parts[1].heading == "Frames by cause");
-    CHECK(labelsOf(parts[1]) == "input,commit,statistics,skipped");
-    CHECK(valuesOf(parts[1], "skipped") == "40");
-    // A surface's area is a multiple of the viewport, and one too small to show at two places is shown as a bound.
-    CHECK(parts[2].heading == "Surfaces");
-    CHECK(parts[2].columns.count() == 2);
-    CHECK(labelsOf(parts[2]) == "opacity,clip mask,source,total,kept read,kept held");
-    CHECK(valuesOf(parts[2], "opacity") == "7/0.05×");
-    CHECK(valuesOf(parts[2], "source") == "1/<0.01×");
-    CHECK(valuesOf(parts[2], "total") == "31/0.10×");
-    // The surfaces that the frame read from those that it keeps, and what it keeps.
-    CHECK(valuesOf(parts[2], "kept read") == "8");
-    CHECK(valuesOf(parts[2], "kept held") == "0.04×");
-    // A pipeline that drew nothing has no row.
-    CHECK(parts[3].heading == "Pipelines");
-    CHECK(labelsOf(parts[3]) == "basic,general");
-    CHECK(parts[3].columns.count() == 3);
-    CHECK(valuesOf(parts[3], "basic") == "122/9/75.0%");
+// Returns the part with `heading`, which the parts must have.
+const StatsPart& partOf(const Array<StatsPart>& parts, PrStringView heading) {
+    for (const StatsPart& part : parts) {
+        if (part.heading == heading)
+            return part;
+    }
+    REQUIRE(false);
+    return parts[0];
 }
 
-TEST_CASE("the statistics leave out the parts that have no rows") {
+} // namespace
+
+TEST_CASE("the statistics show the time on each side, then what the frames hold, in rows that keep their places") {
+    Array<StatsPart> parts = statsParts(pageFigures());
+    REQUIRE(parts.count() == 5);
+    CHECK(parts[0].heading == "Frame time");
+    CHECK(parts[1].heading == "GPU");
+    CHECK(parts[2].heading == "Frames");
+    CHECK(parts[3].heading == "Draw");
+    CHECK(parts[4].heading == "Pipelines");
+    CHECK(parts[0].side == StatsSide_Time);
+    CHECK(parts[1].side == StatsSide_Time);
+    CHECK(parts[2].side == StatsSide_Content);
+    // The fixed parts have every row, with no value where nothing was measured.
+    CHECK(labelsOf(parts[0]) == "thread,wait,submit,GPU,skipped frame,event");
+    CHECK(valuesOf(parts[0], "thread") == "2.31/");
+    CHECK(valuesOf(parts[0], "wait") == "/");
+    CHECK(labelsOf(parts[2]) ==
+        "per second,rendered,handled,skipped,input,commit,scroll,animation,image,chrome,tab,window,statistics,other");
+    CHECK(valuesOf(parts[2], "per second") == "59.9");
+    CHECK(valuesOf(parts[2], "input") == "52");
+    CHECK(valuesOf(parts[2], "scroll") == "");
+    CHECK(labelsOf(parts[3]) == "passes,splits,draws,primitives,overdraw,fragments taken,fragments planned,kept read,"
+        "kept drawn,kept held,surface MiB");
+    CHECK(valuesOf(parts[3], "overdraw") == "4.00×");
+    CHECK(valuesOf(parts[3], "kept read") == "8");
+    CHECK(valuesOf(parts[3], "kept held") == "0.04×");
+    // A pipeline that drew nothing has no row.
+    CHECK(labelsOf(parts[4]) == "basic,general");
+    CHECK(valuesOf(parts[4], "basic") == "122/9/75.0%");
+}
+
+TEST_CASE("the statistics show the GPU's time by what it drew, with the surfaces of each, and the target's as the rest") {
+    FrameFigures f = pageFigures();
+    f.timed = 60;
+    f.averages.prepare.data = 0.05;
+    f.averages.prepare.surfaces[PrDrawSurfaceCause_Opacity] = 0.25;
+    f.averages.prepare.surfaces[PrDrawSurfaceCause_ClipMask] = 0.1;
+    f.averages.prepare.surfaces[PrDrawSurfaceCause_Source] = 0.0625;
+    Array<StatsPart> parts = statsParts(f);
+    const StatsPart& gpu = partOf(parts, "GPU");
+    CHECK(gpu.columns.count() == 3);
+    CHECK(labelsOf(gpu) == "data,backdrop,filter,layers,masks,other surfaces,target,total");
+    CHECK(valuesOf(gpu, "data") == "0.05//");
+    CHECK(valuesOf(gpu, "backdrop") == "//");
+    // A surface's area is a multiple of the viewport, and one too small to show at two places is shown as a bound.
+    CHECK(valuesOf(gpu, "layers") == "0.25/7/0.05×");
+    CHECK(valuesOf(gpu, "masks") == "0.10/23/0.05×");
+    CHECK(valuesOf(gpu, "other surfaces") == "0.06/1/<0.01×");
+    // The target is the frame's GPU time less the prepare's: 1.2 - 0.4625.
+    CHECK(valuesOf(gpu, "target") == "0.74//");
+    CHECK(valuesOf(gpu, "total") == "1.20/31/0.10×");
+
+    // Without timed prepares, only the total has a time.
+    f.timed = 0;
+    Array<StatsPart> untimedParts = statsParts(f);
+    const StatsPart& untimed = partOf(untimedParts, "GPU");
+    CHECK(valuesOf(untimed, "layers") == "/7/0.05×");
+    CHECK(valuesOf(untimed, "target") == "//");
+    CHECK(valuesOf(untimed, "total") == "1.20/31/0.10×");
+}
+
+TEST_CASE("the statistics leave out the parts that depend on what ran when nothing did") {
     FrameFigures f{};
     f.handled = 3;
     f.rendered = 3;
     f.averages.framesPerSecond = 1;
     Array<StatsPart> parts = statsParts(f);
-    REQUIRE(parts.count() == 1);
-    CHECK(labelsOf(parts[0]) == "handled,rendered,frames/s");
+    REQUIRE(parts.count() == 4);
+    CHECK(parts[3].heading == "Draw");
 }
 
 TEST_CASE("the statistics show the window thread's time handling input, which delays the frames") {
@@ -115,9 +154,37 @@ TEST_CASE("the statistics show the window thread's time handling input, which de
     f.averages.events = 21.5;
     f.longestEvent = 48.25;
     Array<StatsPart> parts = statsParts(f);
-    REQUIRE(parts.count() == 1);
-    CHECK(valuesOf(parts[0], "events ms") == "21.50");
-    CHECK(valuesOf(parts[0], "longest event ms") == "48.25");
+    CHECK(valuesOf(parts[0], "event") == "21.50/48.25");
+}
+
+TEST_CASE("the statistics split a rendered frame's time on the window's thread into its work and its waits") {
+    FrameFigures f{};
+    f.averages = FrameAverages{.cpu = 1.25, .wait = 6.5, .submit = 0.375, .skipped = 0.0625};
+    f.longestFrame = 31;
+    Array<StatsPart> parts = statsParts(f);
+    CHECK(valuesOf(parts[0], "thread") == "1.25/31.00");
+    CHECK(valuesOf(parts[0], "wait") == "6.50/");
+    CHECK(valuesOf(parts[0], "submit") == "0.38/");
+    CHECK(valuesOf(parts[0], "skipped frame") == "0.06/");
+}
+
+TEST_CASE("the statistics show the threads' work by name: how many ran, the average and the longest") {
+    FrameFigures f{};
+    f.work.push(WorkFigure{.name = "layout.scene", .count = 4, .total = 14, .longest = 9.25});
+    f.work.push(WorkFigure{.name = "dom.task", .count = 2, .total = 0.5, .longest = 0.375});
+    f.work.push(WorkFigure{.name = "css.restyle"});
+    Array<StatsPart> parts = statsParts(f);
+    const StatsPart& work = partOf(parts, "Work");
+    CHECK(work.side == StatsSide_Time);
+    CHECK(work.columns.count() == 3);
+    // A kind that did not run this second keeps its row, with no values.
+    CHECK(labelsOf(work) == "css.restyle,dom.task,layout.scene");
+    CHECK(valuesOf(work, "layout.scene") == "4/3.50/9.25");
+    CHECK(valuesOf(work, "dom.task") == "2/0.25/0.38");
+    CHECK(valuesOf(work, "css.restyle") == "//");
+    String line = statsLine(parts);
+    CHECK(prStringContains(line, "work.layout.scene=4/3.50/9.25"));
+    CHECK(!prStringContains(line, "css.restyle"));
 }
 
 TEST_CASE("the statistics change from one second to the next while frames run that render nothing") {
@@ -134,10 +201,10 @@ TEST_CASE("the statistics change from one second to the next while frames run th
 TEST_CASE("the statistics' line names each figure by its part and label") {
     String line = statsLine(statsParts(pageFigures()));
     auto has = [&](PrStringView text) { return prStringFind(line, text) != line.count(); };
-    CHECK(prStringFind(line, "frame.handled=1300 frame.rendered=1234 frame.frames/s=59.9 frame.thread-ms=2.31") == 0);
-    CHECK(has("frames.input=52 frames.commit=3"));
-    CHECK(has("surfaces.clip-mask=23/0.05×"));
-    CHECK(has("surfaces.kept-held=0.04× "));
+    CHECK(prStringFind(line, "frame.thread=2.31 frame.GPU=1.20 gpu.layers=7/0.05×") == 0);
+    CHECK(has("frames.per-second=59.9 frames.rendered=1234 frames.handled=1300 frames.skipped=40 frames.input=52"));
+    CHECK(has("gpu.masks=23/0.05×"));
+    CHECK(has("draw.kept-held=0.04× "));
     CHECK(has("pipelines.general=1177/111/25.0%"));
 }
 
@@ -159,8 +226,9 @@ TEST_CASE("the statistics panel is opaque and compact over a light page and a da
         f.frame();
         f.frame();
         PrRect box = f.bounds(panel);
-        CHECK(prRectWidth(box) < 240);
-        CHECK(prRectHeight(box) < 460);
+        // Two sides of about 240 px, each as tall as its parts.
+        CHECK(prRectWidth(box) < 540);
+        CHECK(prRectHeight(box) < 520);
         Array<uint8_t> drawn;
         REQUIRE(f.render(&drawn, KitCanvas_Unfilled));
         // The panel over each page, which is white or black, in premultiplied values over opaque pixels.

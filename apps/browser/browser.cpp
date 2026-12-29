@@ -20,6 +20,7 @@
 #include "pr/layout_tree.h"
 #include "pr/layout_unit.h"
 #include "pr/min_max.h"
+#include "pr/perf.h"
 #include "pr/print.h"
 #include "pr/status.h"
 #include "pr/string.h"
@@ -58,29 +59,51 @@ void build(void* context, PrUi*, const PrUiRound*) {
 // frame itself counts toward the next figures. The frame that the panel's refresh asks for a second after the last
 // figures may run up to kDueSlack early, and makes the figures.
 void figureStats(Browser& b, PrClockTime now) {
-    if (prClockTimeIsNone(b.statsSince))
+    if (prClockTimeIsNone(b.statsSince)) {
         b.statsSince = now;
+        b.statsCursor = prPerfCursor();
+    }
     double elapsed = now - b.statsSince;
     if (elapsed + kDueSlack < kStatsPeriod)
         return;
-    double frames = b.statsRendered != 0 ? double(b.statsRendered) : 1;
+    auto per = [](double total, uint32_t count) { return count != 0 ? total / double(count) : 0; };
     double gpu = double(b.statsGpu.exchange(0)) / 1000;
+    uint32_t timed = b.statsTimed.exchange(0);
+    PrDrawGpuTimes prepare{.untimed = b.statsUntimed.exchange(0)};
+    for (uint32_t c = 0; c < PrDrawSurfaceCause_Count; ++c)
+        prepare.surfaces[c] = per(double(b.statsPrepare[c].exchange(0)) / 1000, timed);
+    prepare.data = per(double(b.statsPrepare[PrDrawSurfaceCause_Count].exchange(0)) / 1000, timed);
+    // A kind of work that ran once stays in the figures, with no count, so that the panel's rows keep their places.
+    for (const WorkFigure& was : b.statsShown.work) {
+        bool found = false;
+        for (const WorkFigure& w : b.statsWork)
+            found = found || w.name == was.name;
+        if (!found)
+            b.statsWork.push(WorkFigure{.name = was.name});
+    }
     FrameFigures& shown = b.statsShown;
     shown = FrameFigures{
         .handled = b.framesHandled,
         .rendered = b.framesRendered,
         .averages = {
             .framesPerSecond = double(b.statsRendered) * 1000 / elapsed,
-            .cpu = b.statsCpu / frames,
-            .events = b.statsEvents / frames,
-            .wait = b.statsWait / frames,
-            .gpu = gpu / frames,
+            .cpu = per(b.statsCpu, b.statsRendered),
+            .wait = per(b.statsWait, b.statsRendered),
+            .submit = per(b.statsSubmit, b.statsRendered),
+            .gpu = per(gpu, b.statsRendered),
+            .skipped = per(b.statsSkippedCpu, b.statsSkipped),
+            .events = per(b.statsEvents, b.statsEventCount),
+            .prepare = prepare,
         },
+        .longestFrame = b.statsLongestFrame,
         .longestEvent = b.statsLongestEvent,
+        .timed = timed,
         .skipped = b.statsSkipped,
         .draw = b.statsLast,
         .pixels = b.statsPixels,
+        .work = move(b.statsWork),
     };
+    b.statsWork = {};
     for (uint32_t c = 0; c < FrameCause_Count; ++c) {
         shown.causes[c] = b.statsCauses[c];
         b.statsCauses[c] = 0;
@@ -92,10 +115,35 @@ void figureStats(Browser& b, PrClockTime now) {
     b.statsRendered = 0;
     b.statsSkipped = 0;
     b.statsOwn = 0;
+    b.statsEventCount = 0;
     b.statsCpu = 0;
     b.statsWait = 0;
+    b.statsSubmit = 0;
+    b.statsLongestFrame = 0;
+    b.statsSkippedCpu = 0;
     b.statsEvents = 0;
     b.statsLongestEvent = 0;
+}
+
+// Adds the work that the threads' profiling recorded since the last read to the statistics, by the scopes' names.
+void readWork(Browser& b) {
+    prPerfRead(&b.statsCursor, [](const PrPerfScope* scope, void* PR_NULLABLE context) {
+        Array<WorkFigure>& work = *static_cast<Array<WorkFigure>*>(context);
+        PrStringView name = scope->site->name;
+        WorkFigure* figure = nullptr;
+        for (WorkFigure& w : work) {
+            if (w.name == name)
+                figure = &w;
+        }
+        if (figure == nullptr) {
+            work.push(WorkFigure{.name = name});
+            figure = &work[work.count() - 1];
+        }
+        double took = prPerfMilliseconds(scope->end - scope->begin);
+        ++figure->count;
+        figure->total += took;
+        figure->longest = took > figure->longest ? took : figure->longest;
+    }, &b.statsWork);
 }
 
 // Counts the frame under the causes that asked for it, and as skipped if it rendered nothing because it would show what
@@ -114,6 +162,18 @@ void gpuDone(void* PR_NULLABLE context, PrGpuOutcome, double seconds) {
     static_cast<Browser*>(context)->statsGpu.fetchAdd(uint64_t(seconds * 1e6));
 }
 
+// Adds the GPU's time on a frame's prepare to the statistics. Called on the device's thread.
+void gpuTimes(void* PR_NULLABLE context, const PrDrawGpuTimes* PR_NULLABLE times) {
+    if (times == nullptr)
+        return;
+    Browser& b = *static_cast<Browser*>(context);
+    for (uint32_t c = 0; c < PrDrawSurfaceCause_Count; ++c)
+        b.statsPrepare[c].fetchAdd(uint64_t(times->surfaces[c] * 1e3));
+    b.statsPrepare[PrDrawSurfaceCause_Count].fetchAdd(uint64_t(times->data * 1e3));
+    b.statsUntimed.fetchAdd(times->untimed);
+    b.statsTimed.fetchAdd(1);
+}
+
 // Renders a frame of the window and presents it: the compositor's play over the whole window, if there is one, cleared
 // to the canvas color of the chrome's scene. The pass clears to `canvas`, in straight alpha, so the play draws no
 // canvas fill. Adds the frame's time on the GPU to the statistics while the window collects them.
@@ -122,6 +182,8 @@ void render(Browser& b, const PrDrawPlay* PR_NULLABLE play, PrColor16 canvas) {
     if (browserCollectsStats(b)) {
         present.done = gpuDone;
         present.doneContext = &b;
+        present.times = gpuTimes;
+        present.timesContext = &b;
     }
     PrStatus presented = prDrawDisplayPresenterPresent(b.presenter, &present);
     b.framePending = presented == PrStatus_Pending;
@@ -133,7 +195,6 @@ void render(Browser& b, const PrDrawPlay* PR_NULLABLE play, PrColor16 canvas) {
     b.frameRendered = true;
     ++b.framesRendered;
     ++b.statsRendered;
-    b.statsWait += b.frameWait;
     b.statsLast = prDrawDisplayPresenterStats(b.presenter);
     b.statsPixels = uint64_t(b.extent.x) * b.extent.y;
 }
@@ -237,6 +298,7 @@ bool openDevice(Browser& b) {
             .display = b.display,
             .surface = prAppWindowSurface(b.window),
             .swapChain = {.intent = PrGpuSwapChainIntent_Hdr},
+            .clock = b.clock,
         };
         created = prDrawDisplayPresenterCreate(&desc, &b.presenter) == PrStatus_Ok;
     }
@@ -309,9 +371,7 @@ PrAppOutput frameRun(void* context, PrAppWindow* window, const PrAppFrame* f) {
     if (!openDevice(b))
         return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
-    PrClockTime waiting = prClockNow(b.clock);
     prDrawDisplayPresenterWait(b.presenter);
-    b.frameWait = prClockNow(b.clock) - waiting;
     // The images that change over time, such as animated ones, play on the clock of the frames.
     prTextureCacheSetTime(b.textures, f->time);
     tabsRefresh(b);
@@ -500,8 +560,22 @@ void eventRun(void* context, PrAppWindow* window, const PrAppEvent* e) {
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     Browser& b = *static_cast<Browser*>(context);
     PrClockTime began = prClockNow(b.clock);
+    b.frameRendered = false;
+    b.frameSkipped = false;
     PrAppOutput output = frameRun(context, window, f);
-    b.statsCpu += prClockNow(b.clock) - began;
+    double took = prClockNow(b.clock) - began;
+    // A rendered frame's own work leaves out what it waited for the display and took to submit.
+    if (b.frameRendered) {
+        PrDrawDisplayPresentTimes times = prDrawDisplayPresenterTimes(b.presenter);
+        b.statsCpu += took - times.wait - times.submit;
+        b.statsWait += times.wait;
+        b.statsSubmit += times.submit;
+        b.statsLongestFrame = took > b.statsLongestFrame ? took : b.statsLongestFrame;
+    } else if (b.frameSkipped) {
+        b.statsSkippedCpu += took;
+    }
+    if (browserCollectsStats(b))
+        readWork(b);
     return output;
 }
 
@@ -510,6 +584,7 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     PrClockTime began = prClockNow(b.clock);
     eventRun(context, window, e);
     double took = prClockNow(b.clock) - began;
+    ++b.statsEventCount;
     b.statsEvents += took;
     b.statsLongestEvent = took > b.statsLongestEvent ? took : b.statsLongestEvent;
 }

@@ -404,20 +404,31 @@ struct Browser {
     // The frames' statistics. The window counts each frame under each cause that asked for it, and counts the frames
     // that it rendered and those that it skipped. The sums run for a second of frame time from `statsSince`, and then
     // become the figures that the statistics panel and --stats show. The GPU's time is added on the device's thread
-    // while the window collects it (browserCollectsStats). `framesHandled` and `framesRendered` count from the first
-    // frame.
+    // while the window collects it (browserCollectsStats), and the threads' work is read from their profiling's scopes
+    // from `statsCursor` on (prPerfRead). `framesHandled` and `framesRendered` count from the first frame.
     uint64_t framesHandled = 0;
     uint64_t framesRendered = 0;
     PrClockTime statsSince{};          // a time of PrAppFrame::time, or absent before the first frame
     uint32_t statsFrames = 0;          // every frame, whether it rendered or not
     uint32_t statsRendered = 0;
     uint32_t statsSkipped = 0;
-    double statsCpu = 0;                         // milliseconds on the window's thread in its frames
+    uint32_t statsEventCount = 0;
+    double statsCpu = 0;                         // milliseconds of the rendered frames' own work on the window's thread
+    double statsWait = 0;                        // milliseconds that the rendered frames waited for the display
+    double statsSubmit = 0;                      // milliseconds that the rendered frames took to submit
+    double statsLongestFrame = 0;
+    double statsSkippedCpu = 0;                  // milliseconds of the skipped frames on the window's thread
     double statsEvents = 0;                      // milliseconds on the window's thread handling its input
     double statsLongestEvent = 0;
-    double statsWait = 0;                        // milliseconds that frames waited for the swap chain
-    double frameWait = 0;                        // milliseconds that this frame waited for the swap chain
+    uint64_t statsCursor = 0;
+    Array<WorkFigure> statsWork;
     Atomic<uint64_t> statsGpu;                   // microseconds on the GPU, from zero as the browser is static
+
+    // The GPU's time on the renderer's prepares, in microseconds, by PrDrawSurfaceCause and then the frames' data, and
+    // the frames whose prepares were timed and the spans that were not, added on the device's thread.
+    Atomic<uint64_t> statsPrepare[PrDrawSurfaceCause_Count + 1];
+    Atomic<uint32_t> statsTimed;
+    Atomic<uint32_t> statsUntimed;
     uint32_t statsCauses[FrameCause_Count] = {}; // by FrameCause
     uint32_t statsOwn = 0;                       // frames that only the statistics' refresh asked for
     FrameFigures statsShown{};

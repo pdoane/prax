@@ -7,6 +7,7 @@
 #include "pr/bitset.h"
 #include "pr/mem.h"
 #include "pr/memory.h"
+#include "pr/perf.h"
 #include "pr/raw_string.h"
 #include "pr/search.h"
 #include "pr/sort.h"
@@ -2733,6 +2734,7 @@ uint32_t prLayoutTreeTakeScrollAdjustments(PrLayoutTree* tree, PrLayoutScrollAdj
 
 void prLayoutTreeLayout(PrLayoutTree* tree, const PrLayoutViewport* viewport, const PrLayoutRoot* PR_NULLABLE roots,
         uint32_t count) {
+    PR_PERF_SCOPE("layout.layout");
     PR_ASSERT(tree->styles->targetPixelRatio > 0);
     LayoutTree* t = tree;
     t->stats = PrLayoutTreeStats{};

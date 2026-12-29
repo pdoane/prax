@@ -3,6 +3,7 @@
 #include "layout/src/layout_query.h"
 
 #include "pr/mem.h"
+#include "pr/perf.h"
 #include "pr/search.h"
 #include "pr/sort.h"
 #include "pr/text_buffer.h"
@@ -2299,6 +2300,7 @@ bool prLayoutTextPositionFromPoint(PrLayoutTree* tree, PrLayoutNode root, PrLayo
         PrLayoutCoordinates coordinates, const PrLayoutNodeFilter* PR_NULLABLE filter, PrLayoutTextPosition* out) {
     if (!prLayoutNodeIsValid(tree, root) || tree->fragment == nullptr)
         return false;
+    PR_PERF_SCOPE("layout.hit");
     LayoutNodeIndex top = uint32_t(root);
     LayoutNodeIndex walked = top;   // the root of the walk that holds the text
     while (layoutTreeNode(tree, walked).parent != kPrLayoutNodeNone)
@@ -2619,6 +2621,7 @@ bool prLayoutNodeHoldsFixed(const PrLayoutTree* tree, PrLayoutNode node) {
 }
 
 uint32_t prLayoutTreeHitTest(PrLayoutTree* tree, PrLayoutVec point, PrLayoutNode* PR_NULLABLE out, uint32_t capacity) {
+    PR_PERF_SCOPE("layout.hit");
     RawArray<uint32_t> hits;
     HitTester tester{};
     tester.tree = tree;
@@ -2642,6 +2645,7 @@ uint32_t prLayoutNodeHitTest(PrLayoutTree* tree, PrLayoutNode root, PrLayoutVec 
     }
     if (fragment == nullptr || fragment->childCount == 0)
         return 0;
+    PR_PERF_SCOPE("layout.hit");
     RawArray<uint32_t> hits;
     HitTester tester{};
     tester.tree = tree;

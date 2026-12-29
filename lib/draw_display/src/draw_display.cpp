@@ -45,6 +45,8 @@ struct DrawPresenter {
     PrGpuTexture mapped;
     PrDrawDisplayCaptureFn PR_NULLABLE capture;
     void* PR_NULLABLE captureContext;
+    const PrClock* PR_NULLABLE clock;
+    PrDrawDisplayPresentTimes times;    // of the frame since the last wait
 };
 
 namespace {
@@ -194,6 +196,16 @@ void captured(void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo 
     DrawPresenter* presenter = static_cast<DrawPresenter*>(context);
     if (presenter->capture != nullptr)
         prDrawDisplayCaptureConvert(texels, info, presenter->capture, presenter->captureContext);
+}
+
+// Returns the time on the presenter's clock, or none without one.
+PrClockTime presenterNow(const DrawPresenter* presenter) {
+    return presenter->clock != nullptr ? prClockNow(presenter->clock) : prClockTimeNone();
+}
+
+// Returns the milliseconds from `since` until now on the presenter's clock, or 0 without one.
+double presenterSince(const DrawPresenter* presenter, PrClockTime since) {
+    return presenter->clock != nullptr ? prClockNow(presenter->clock) - since : 0;
 }
 
 } // namespace
@@ -357,6 +369,7 @@ PrStatus prDrawDisplayPresenterCreate(const PrDrawDisplayPresenterDesc* desc,
     presenter->renderer = desc->renderer;
     presenter->display = desc->display;
     presenter->swapChain = swapChain;
+    presenter->clock = desc->clock;
     // A presenter's thread goes on with its events while pipelines compile, and shows the frame before meanwhile.
     presenter->frame = prDrawFrameCreate(desc->renderer);
     prDrawFrameSetWaits(presenter->frame, false);
@@ -374,7 +387,9 @@ void prDrawDisplayPresenterDestroy(PrDrawDisplayPresenter* PR_NULLABLE presenter
 }
 
 void prDrawDisplayPresenterWait(PrDrawDisplayPresenter* presenter) {
+    PrClockTime began = presenterNow(presenter);
     prGpuSwapChainWait(presenter->swapChain);
+    presenter->times = PrDrawDisplayPresentTimes{.wait = presenterSince(presenter, began)};
 }
 
 PrStatus prDrawDisplayPresenterPresent(PrDrawDisplayPresenter* presenter, const PrDrawDisplayPresentDesc* desc) {
@@ -387,20 +402,29 @@ PrStatus prDrawDisplayPresenterPresent(PrDrawDisplayPresenter* presenter, const 
     // the next one.
     PrStatus status = prDrawDisplayPrepare(presenter->display, presenter->frame, commands, info, desc);
     PrGpuSwapChainFrame acquired{};
-    if (status == PrStatus_Ok)
+    if (status == PrStatus_Ok) {
+        PrClockTime acquiring = presenterNow(presenter);
         status = prGpuSwapChainAcquire(presenter->swapChain, desc->extent, &acquired);
+        presenter->times.wait += presenterSince(presenter, acquiring);
+    }
     if (status == PrStatus_Ok) {
         status = prDrawDisplayRender(presenter->display, presenter->frame, &presenter->mapped, commands, acquired.color,
             info, desc);
     }
     if (status == PrStatus_Ok)
         prGpuSwapChainPresent(presenter->swapChain, commands);
+    PrClockTime submitting = presenterNow(presenter);
     prGpuCommandsSubmit(commands);
+    presenter->times.submit += presenterSince(presenter, submitting);
     return status;
 }
 
 PrDrawStats prDrawDisplayPresenterStats(const PrDrawDisplayPresenter* presenter) {
     return prDrawFrameStats(presenter->frame);
+}
+
+PrDrawDisplayPresentTimes prDrawDisplayPresenterTimes(const PrDrawDisplayPresenter* presenter) {
+    return presenter->times;
 }
 
 void prDrawDisplayCaptureConvert(PrPixelView texels, PrGpuSwapChainInfo info, PrDrawDisplayCaptureFn capture,

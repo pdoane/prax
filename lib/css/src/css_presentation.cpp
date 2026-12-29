@@ -23,6 +23,7 @@
 #include "pr/layout_scroller.h"
 #include "pr/locale.h"
 #include "pr/mem.h"
+#include "pr/perf.h"
 #include "pr/sort.h"
 #include "pr/string_ops.h"
 #include "pr/string_trim.h"
@@ -8744,6 +8745,7 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent) {
     bool resized = extent != r->extent;
     if (!r->changed && !resized)
         return false;
+    PR_PERF_SCOPE("css.restyle");
     // The shadow trees of the uses that the document's changes reached are brought up to date, which marks what they
     // change for the walk. A change that makes a use stale is a change of the document, which the presentation has
     // heard.
