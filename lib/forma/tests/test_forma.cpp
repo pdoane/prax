@@ -1769,7 +1769,7 @@ TEST_CASE("a sidebar's items are one stop of Tab, at the current item, and the a
     };
     f.frame();
     f.click(before);
-    auto focused = [&] { return Declared(f)(prUiFocus(f.ui)).name; };
+    auto focused = [&] { return String(Declared(f)(prUiFocus(f.ui)).name); };
     f.key(PrAppKey_Tab);
     f.frame();
     CHECK(prUiFocus(f.ui) == items[1]);

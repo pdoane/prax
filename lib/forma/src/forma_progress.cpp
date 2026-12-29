@@ -61,7 +61,7 @@ PrLayoutNode prFormaProgress(PrUiBuilder* builder, PrLayoutNode parent, PrFormaP
     PrStringView percent = formatToBuffer(Span<char>(buffer), "{}%", uint32_t(value * 100 + 0.5f));
     PrSemanticNodeDesc semantics{
         .role = PrSemanticRole_ProgressBar,
-        .states = progress.indeterminate ? PrSemanticStateFlag_Busy : PrSemanticStateFlag_Ranged,
+        .states = progress.indeterminate ? PrSemanticStateFlags(PrSemanticStateFlag_Busy) : PrSemanticStateFlag_Ranged,
         .name = progress.label,
     };
     if (!progress.indeterminate) {
