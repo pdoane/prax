@@ -3,6 +3,7 @@
 #include "pr/ui_builder.h"
 
 #include "pr/alloc.h"
+#include "pr/arena.h"
 #include "pr/assert.h"
 #include "pr/bit_cast.h"
 #include "pr/count_of.h"
@@ -15,7 +16,6 @@
 #include "pr/min_max.h"
 #include "pr/path_data.h"
 #include "pr/raw_array.h"
-#include "pr/raw_string.h"
 #include "pr/text_font.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -79,12 +79,6 @@ struct UiFontEntry {
     PrTextFont* font;
 };
 
-// A family that text is set in, whose name the resources own.
-struct UiFamilyEntry {
-    PrFontFamily family;
-    PrRawString name;
-};
-
 // A feature set that the resources made (featuresFor).
 struct UiFeatureEntry {
     UiFeatureKey key;
@@ -95,7 +89,8 @@ struct UiFeatureEntry {
 // the monospaced one, at indices 0, 1 and 2, and a family that a style names joins them on its first use.
 struct UiResourcesState {
     PrFontSet* PR_NULLABLE set;
-    RawArray<UiFamilyEntry> families;   // by family index
+    RawArray<PrFontFamily> families;    // by family index, with their names in `names`
+    Arena names;                        // keeps a name in place as `families` grows
     RawArray<UiFontEntry> made;
     RawArray<UiFeatureEntry> features;  // made on first use
     PrPathCache* paths;
@@ -455,7 +450,7 @@ PrTextFont* PR_NULLABLE fontFor(UiBuilderState& b, const UiFontKey& key) {
     style.width = key.width;
     if (key.italic)
         style.slope = PrFontSlope_Italic;
-    const PrFontFamily& family = fonts->families.data[key.family < fonts->families.count ? key.family : 0].family;
+    const PrFontFamily& family = fonts->families.data[key.family < fonts->families.count ? key.family : 0];
     PrTextFontDesc desc{
         .set = fonts->set,
         .families = &family,
@@ -2571,16 +2566,24 @@ void memoDestroy(void* inputs) {
 
 constexpr PrUiMemoType kMemoType = {.build = memoBuild, .equal = memoEqual, .copy = memoCopy, .destroy = memoDestroy};
 
+// Adds `family` to the resources' families, with a copy of its name that stays in place until the resources are freed.
+void addFamily(UiResourcesState& r, PrFontFamily family) {
+    PrStringView name = family.name;
+    if (name.size != 0)
+        family.name = PrStringView{r.names.copy(name.data, uint32_t(name.size)), name.size};
+    else
+        family.name = PrStringView{};
+    r.families.push(family);
+}
+
 // Returns the index of `family` among the resources' families, which it joins on its first use.
 uint16_t familyIndex(UiResourcesState& r, PrFontFamily family) {
     for (uint32_t i = 0; i < r.families.count; ++i) {
-        const PrFontFamily& f = r.families.data[i].family;
+        const PrFontFamily& f = r.families.data[i];
         if (f.generic == family.generic && f.name == family.name)
             return uint16_t(i);
     }
-    UiFamilyEntry entry{.name = prRawStringCopy(family.name)};
-    entry.family = PrFontFamily{.name = prRawStringView(&entry.name), .generic = family.generic};
-    r.families.push(entry);
+    addFamily(r, family);
     return uint16_t(r.families.count - 1);
 }
 
@@ -2712,11 +2715,8 @@ PrUiResources* prUiResourcesCreate(const PrUiResourcesDesc* desc) {
     resources->paths = desc->paths != nullptr ? desc->paths : prPathCacheCreate();
     // The default, serif and monospaced families are always the first three, even when two of them are the same.
     const PrFontFamily first[] = {desc->sans, desc->serif, desc->mono};
-    for (const PrFontFamily& family : first) {
-        UiFamilyEntry entry{.name = prRawStringCopy(family.name)};
-        entry.family = PrFontFamily{.name = prRawStringView(&entry.name), .generic = family.generic};
-        resources->families.push(entry);
-    }
+    for (const PrFontFamily& family : first)
+        addFamily(*resources, family);
     return resources;
 }
 
@@ -2725,12 +2725,11 @@ void prUiResourcesDestroy(PrUiResources* PR_NULLABLE resources) {
         return;
     for (uint32_t i = 0; i < resources->made.count; ++i)
         prTextFontRelease(resources->made.data[i].font);
-    for (uint32_t i = 0; i < resources->families.count; ++i)
-        prRawStringReset(&resources->families.data[i].name);
     for (uint32_t i = 0; i < resources->features.count; ++i)
         prTextFeatureSetRelease(resources->features.data[i].features);
     resources->made.reset();
     resources->families.reset();
+    resources->names.reset();
     resources->features.reset();
     if (resources->ownsPaths)
         prPathCacheDestroy(resources->paths);
@@ -2742,15 +2741,15 @@ const PrPath* prUiResourcesPath(PrUiResources* resources, PrStringView data) {
 }
 
 PrFontFamily prUiResourcesSans(const PrUiResources* resources) {
-    return resources->families.data[0].family;
+    return resources->families.data[0];
 }
 
 PrFontFamily prUiResourcesSerif(const PrUiResources* resources) {
-    return resources->families.data[1].family;
+    return resources->families.data[1];
 }
 
 PrFontFamily prUiResourcesMono(const PrUiResources* resources) {
-    return resources->families.data[2].family;
+    return resources->families.data[2];
 }
 
 PrUiBuilderDesc prUiBuilderDescDefault(PrUi* ui) {
