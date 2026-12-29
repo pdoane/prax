@@ -38,6 +38,8 @@ FrameFigures pageFigures() {
     s.plan.surfaceCauses[PrDrawSurfaceCause_ClipMask] = {.count = 23, .pixels = f.pixels / 20 - 100};
     s.plan.surfaceCauses[PrDrawSurfaceCause_Source] = {.count = 1, .pixels = 100};
     s.plan.keptSurfaces = 8;
+    s.images.inPlace = 30;
+    s.images.extracted = 2;
     s.keptTexels = f.pixels / 25;
     s.pipelineCount = 3;
     s.pipelines[0] = {.name = "basic", .primitives = 122, .draws = 9, .pixels = 3 * f.pixels};
@@ -81,15 +83,17 @@ const StatsPart& partOf(const Array<StatsPart>& parts, PrStringView heading) {
 
 TEST_CASE("the statistics show the time on each side, then what the frames hold, in rows that keep their places") {
     Array<StatsPart> parts = statsParts(pageFigures());
-    REQUIRE(parts.count() == 5);
+    REQUIRE(parts.count() == 6);
     CHECK(parts[0].heading == "Frame time");
     CHECK(parts[1].heading == "GPU");
     CHECK(parts[2].heading == "Frames");
     CHECK(parts[3].heading == "Draw");
-    CHECK(parts[4].heading == "Pipelines");
+    CHECK(parts[4].heading == "Images");
+    CHECK(parts[5].heading == "Pipelines");
     CHECK(parts[0].side == StatsSide_Time);
     CHECK(parts[1].side == StatsSide_Time);
     CHECK(parts[2].side == StatsSide_Content);
+    CHECK(parts[4].side == StatsSide_Time);
     // The fixed parts have every row, with no value where nothing was measured.
     CHECK(labelsOf(parts[0]) == "thread,wait,submit,GPU,skipped frame,event");
     CHECK(valuesOf(parts[0], "thread") == "2.31/");
@@ -104,9 +108,14 @@ TEST_CASE("the statistics show the time on each side, then what the frames hold,
     CHECK(valuesOf(parts[3], "overdraw") == "4.00×");
     CHECK(valuesOf(parts[3], "kept read") == "8");
     CHECK(valuesOf(parts[3], "kept held") == "0.04×");
+    // The images read in place, and those read through a copy by its reason.
+    CHECK(labelsOf(parts[4]) == "in place,extracted,limited,premultiplied,resolved");
+    CHECK(valuesOf(parts[4], "in place") == "30");
+    CHECK(valuesOf(parts[4], "extracted") == "2");
+    CHECK(valuesOf(parts[4], "limited") == "");
     // A pipeline that drew nothing has no row.
-    CHECK(labelsOf(parts[4]) == "basic,general");
-    CHECK(valuesOf(parts[4], "basic") == "122/9/75.0%");
+    CHECK(labelsOf(parts[5]) == "basic,general");
+    CHECK(valuesOf(parts[5], "basic") == "122/9/75.0%");
 }
 
 TEST_CASE("the statistics show the GPU's time by what it drew, with the surfaces of each, and the target's as the rest") {
@@ -145,8 +154,9 @@ TEST_CASE("the statistics leave out the parts that depend on what ran when nothi
     f.rendered = 3;
     f.averages.framesPerSecond = 1;
     Array<StatsPart> parts = statsParts(f);
-    REQUIRE(parts.count() == 4);
+    REQUIRE(parts.count() == 5);
     CHECK(parts[3].heading == "Draw");
+    CHECK(parts[4].heading == "Images");
 }
 
 TEST_CASE("the statistics show the window thread's time handling input, which delays the frames") {

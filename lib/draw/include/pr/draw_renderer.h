@@ -124,6 +124,18 @@ typedef struct PrDrawPipelineStats {
     uint64_t pixels;            // of the primitives' boxes within their clips' rectangles
 } PrDrawPipelineStats;
 
+// How the executor read the images that a frame's draws sample, each once: in place, where their textures hold them, or
+// through a copy, counted by the first of these that makes one: part of a texture whose paints would read past it, a
+// limit of brightness that its texels may pass, straight alpha that a filter reads, or a picture of Y'CbCr resolved
+// into RGB.
+typedef struct PrDrawImageStats {
+    uint32_t inPlace;
+    uint32_t extracted;
+    uint32_t limited;
+    uint32_t premultiplied;
+    uint32_t resolved;
+} PrDrawImageStats;
+
 // Counts of what preparing a frame did: the counts of its plan, which a steady prepare reports as the plan that it
 // keeps does; what this prepare did to make the plan; and the executor's counts, which it fills.
 typedef struct PrDrawStats {
@@ -142,6 +154,7 @@ typedef struct PrDrawStats {
     uint32_t primitives;
     uint64_t uploadBytes;
     uint64_t surfaceBytes;          // bytes of the textures that the executor keeps for surfaces, over every frame
+    PrDrawImageStats images;
     uint32_t devicePipelines;       // the device's pipelines that the frame draws with, each of which a cold device
                                     // compiles before the frame draws
     uint32_t compilingPipelines;    // pipelines that the frame drew by others while they compile, which a later frame

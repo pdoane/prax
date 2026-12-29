@@ -69,11 +69,28 @@ typedef struct PrDrawStreamSlot {
     bool sampled;
 } PrDrawStreamSlot;
 
+// What the paints of a stream's image read of its texture past its rect (PrDrawStreamImage::flags). An executor samples
+// the rect where its texture holds it, unless the paints' taps would read texels around it that they may not.
+enum {
+    // The paints' taps lie within the rect, where the version of the picture that the texture holds has at least the
+    // source's texels along each axis: the stream holds a point that a filter would read past the rect's edge texels at
+    // their centers, drawn apart from the rest (drawStreamImageWithin).
+    PrDrawStreamImageFlag_Within = 1u << 0,
+
+    // The paints may read the texels around the rect (PrDrawSamplingFlag_Oversample).
+    PrDrawStreamImageFlag_Oversample = 1u << 1,
+
+    // The paints' samplers extend the rect past its edges, by Repeat or Reflect, or as copies that are each filtered on
+    // their own (kPrDrawStreamCopies), which they read as the whole of a texture.
+    PrDrawStreamImageFlag_Whole = 1u << 2,
+};
+typedef uint8_t PrDrawStreamImageFlags;
+
 // An image that a stream's Image paints sample: `rect` of a texture's picture, in the texels of its source as
 // `orientation` displays it (prDrawSourceTexture), which the stream holds a reference to; the brightest color that it
-// paints, or zero for no limit (PrDrawImageFill::limit); and how its paints sample it, by kind alone. Its paints'
-// records (PrDrawStreamSampleRecord) map pixels to points of the rect from (0, 0) to (1, 1), whatever the texture
-// holds.
+// paints, or zero for no limit (PrDrawImageFill::limit); how its paints sample it, by kind alone; and what they read
+// past the rect (`flags`). Its paints' records (PrDrawStreamSampleRecord) map pixels to points of the rect from (0, 0)
+// to (1, 1), whatever the texture holds.
 //
 // What the texture holds is read for each prepare of a plan, which kept fragments of the stream do not depend on: its
 // view, `image`, as of its count of changes, `changes`, and the rect's texels of the version that it holds, `texels`
@@ -84,6 +101,7 @@ typedef struct PrDrawStreamImage {
     PrTextureOrientationFlags orientation;
     float limit;
     PrDrawSampling sampling;
+    PrDrawStreamImageFlags flags;
     uint64_t changes;
     PrDrawPlanImage image;
     PrRect texels;
@@ -147,10 +165,21 @@ void prDrawStreamInstanceRead(PrDrawStreamProgram program, const uint8_t* at, Pr
 void prDrawStreamWriteInstances(const PrDrawStream* stream, uint32_t pass, uint32_t white,
     const uint32_t* PR_NULLABLE textures, uint8_t* out, uint32_t* firsts);
 
-// Writes the records of pass `pass` into `out`, which has room for its recordBytes. Its Image paints' records name
+// Where an executor holds a stream's image for its paints' records (prDrawStreamWriteRecords): the handle that names
+// its texture, the part of that texture, in its coordinates from 0 to 1, that the records' points from 0 to 1 map to,
+// and whether the texture holds straight alpha, which the paints premultiply after one tap
+// (kPrDrawStreamSampleStraight).
+typedef struct PrDrawStreamImagePlace {
+    PrRect rect;
+    uint32_t texture;
+    bool straight;
+} PrDrawStreamImagePlace;
+
+// Writes the records of pass `pass` into `out`, which has room for its recordBytes. Its Image paints' records are of
 // images[k] for the pass's image k, and its Ramp paints' records name ramps[k] for its ramp k, and their ramp's first
-// piece where prDrawStreamWriteRamps writes it; each names k where `images` or `ramps` is null.
-void prDrawStreamWriteRecords(const PrDrawStream* stream, uint32_t pass, const uint32_t* PR_NULLABLE images,
+// piece where prDrawStreamWriteRamps writes it; each names k where `images` or `ramps` is null, with its points as the
+// stream holds them.
+void prDrawStreamWriteRecords(const PrDrawStream* stream, uint32_t pass, const PrDrawStreamImagePlace* PR_NULLABLE images,
     const uint32_t* PR_NULLABLE ramps, uint8_t* out);
 
 // Writes the pieces of the ramps that pass `pass` paints into `pieces`, in the order of its ramps, and their colors,

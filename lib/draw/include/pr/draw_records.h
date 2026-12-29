@@ -390,9 +390,10 @@ PR_CONSTANT uint32_t kPrDrawStreamGlyphCover = 24;          // the byte offset o
 // y, which a pixel divides by its third coordinate, so that a projective brush is sampled as an affine one is. The
 // texture is a segment's image, whose handle `texture` is and whose texture coordinates the points are, or a view, the
 // segment's slot plus one with kPrDrawStreamImageView set, whose surface's texels the points are, as the frame places
-// them. Its sampler extends the texture along each axis, but for copies that are each filtered on their own (`copies`,
-// of kPrDrawStreamCopiesRepeatX and the others): the texture holds one copy, from 0 to 1 along each axis, and each
-// point reads its copy's texels alone, through a sampler that clamps.
+// them. Its sampler extends the texture along each axis, but for copies that are each filtered on their own (`flags` of
+// kPrDrawStreamCopies, kPrDrawStreamCopiesRepeatX and the others): the texture holds one copy, from 0 to 1 along each
+// axis, and each point reads its copy's texels alone, through a sampler that clamps. A texture of straight alpha that
+// its sampler reads in one tap, as Nearest does, is premultiplied after it (kPrDrawStreamSampleStraight).
 PR_NO_PADDING_BEGIN
 PR_DRAW_RECORD(PrDrawStreamSampleRecord) {
     float uv[3];
@@ -400,7 +401,7 @@ PR_DRAW_RECORD(PrDrawStreamSampleRecord) {
     float dy[3];
     uint32_t texture;
     uint32_t sampler;
-    uint32_t copies;
+    uint32_t flags;
 };
 PR_NO_PADDING_END
 PR_CONSTANT uint32_t kPrDrawStreamSampleTexture = 36;      // the byte offset of `texture`
@@ -409,6 +410,8 @@ PR_CONSTANT uint32_t kPrDrawStreamCopiesRepeatX = 1u << 0;
 PR_CONSTANT uint32_t kPrDrawStreamCopiesReflectX = 1u << 1;  // every other copy along x is reflected
 PR_CONSTANT uint32_t kPrDrawStreamCopiesRepeatY = 1u << 2;
 PR_CONSTANT uint32_t kPrDrawStreamCopiesReflectY = 1u << 3;
+PR_CONSTANT uint32_t kPrDrawStreamCopies = 0xfu;            // the bits of copies, of the four above
+PR_CONSTANT uint32_t kPrDrawStreamSampleStraight = 1u << 4;
 
 // A Ramp paint: the map from the segment's pixels to brush space; the gradient's parameters, by its form
 // (PrDrawStreamGradient): Linear's start, then what its parameter changes by along each axis of brush space, then 1

@@ -139,7 +139,7 @@ typedef uint8_t PrTextureCacheState;
 
 // Whether the cache packs small sources into shared pages.
 enum {
-    PrTextureCachePack_Auto,        // on a device that draws through a GPU without bindless
+    PrTextureCachePack_Auto,        // on a device that draws through a GPU
     PrTextureCachePack_Never,
     PrTextureCachePack_Always,      // every source that fits a page
 };

@@ -149,7 +149,8 @@ struct DrawStreamClip {
 // lies at the byte offset `at` of the stream's records, of the gradient `gradient` (PrDrawStreamRampRecord::form) for a
 // Ramp, and for an Image or a View, of the texture of `texture` (PrDrawStreamKeys::paint: the stream's image plus one,
 // or a slot's view), read through the sampler `sampler` less one; and how it composites: blended, added, or by reading
-// the destination as `facts` say (PrDrawStreamInstanceQuad::facts), with a color or a View paint alone.
+// the destination as `facts` say (PrDrawStreamInstanceQuad::facts), with a color or a View paint alone. An Image paint
+// whose taps stay within its image's rect names the stream's edges of it plus one (`edges`, drawStreamImageWithin).
 struct DrawStreamInk {
     PrColor16 color;
     PrDrawStreamPaintForm paint;
@@ -159,6 +160,25 @@ struct DrawStreamInk {
     uint32_t sampler;
     PrDrawStreamMode mode;
     uint32_t facts;
+    uint32_t edges;
+};
+
+// The edges of an Image paint whose image keeps its taps within its rect (PrDrawStreamImageFlag_Within), which cut the
+// pass's pixels into three columns and three rows: the first column holds the pixels whose point a filter would read
+// past the rect's low edge, and the last those past its high edge, which `x` begins; so do the rows, which `y` begins.
+// A pixel lies in a part by its center. The middle part samples as `record` does, and the others hold the point along
+// the axes that they lie past at the edge texels' centers, `u` and `v` in the rect's points; their records are written
+// as draws first reach them (`at`, by row and column, ~0u until then). Draws that are not cut at the edges paint the
+// image without the flag (`loose`, whose `at` is ~0u until a draw does).
+struct DrawStreamEdges {
+    int32_t x[2];
+    int32_t y[2];
+    float u[2];
+    float v[2];
+    PrDrawStreamSampleRecord record;
+    uint32_t image;
+    uint32_t at[9];
+    DrawStreamInk loose;
 };
 
 // Returns the ink of a color alone.
@@ -426,6 +446,7 @@ struct DrawStream {
 
     DrawStreamRamps ramps;
     DrawStreamImages images;
+    RawArray<DrawStreamEdges> edges;    // the edges of the frame's Image paints within their rects
     RawArray<uint32_t> imageScratch;    // what each image of a fragment replayed became, in pairs
     RawArray<PrIRect> watched;          // the boxes that the watched passes drew, innermost pass's last
 
@@ -465,6 +486,17 @@ DrawStreamInk drawStreamRamp(DrawStream& s, PrDrawStreamRampRecord record, const
 // in `color`.
 DrawStreamInk drawStreamImage(DrawStream& s, PrDrawStreamSampleRecord record, const PrDrawStreamImage& image, PrColor16 color);
 
+// Writes the record of an Image paint that pads `image` and keeps its taps within the rect, as drawStreamImage does,
+// with the image flagged so (PrDrawStreamImageFlag_Within), and returns its ink, whose draws the stream cuts at its
+// edges (DrawStreamEdges). Its record maps the pixels upright, and its sampler reads one level, through a filter of one
+// or four taps. A draw that is not cut at the edges paints the ink as drawStreamLoose gives it.
+DrawStreamInk drawStreamImageWithin(DrawStream& s, PrDrawStreamSampleRecord record, const PrDrawStreamImage& image,
+    PrColor16 color);
+
+// Returns the ink as a draw that the stream does not cut at its edges paints it: an Image paint within its rect, of its
+// image without PrDrawStreamImageFlag_Within, and any other ink as it is.
+DrawStreamInk drawStreamLoose(DrawStream& s, const DrawStreamInk& ink);
+
 // Writes the record of the Ramp paint of a gradient, whose brush space `fromSurface` maps the pass's pixels to, but for
 // its ramp's place, which drawStreamRamp names, to `out`. Returns false if it paints nothing anywhere: a linear
 // gradient whose ends are one point, a radial one whose circles are one, or a diamond without area.
@@ -497,15 +529,16 @@ PrDrawStreamCoverRef drawStreamClipWedge(DrawStream& s, const PrDrawPlanWedge& w
 // draws otherwise.
 bool drawStreamDraw(DrawStream& s, const DrawStreamDraw& d, const DrawStreamClip& clip);
 
-// Draws atlas entries, each an instance that reads its page, in `ink` under the clips in force.
-void drawStreamAtlas(DrawStream& s, const PrDrawPlanAtlasEntry* entries, uint32_t count, const DrawStreamInk& ink,
+// Draws atlas entries, each an instance that reads its page, in `given` under the clips in force, as a draw that is not
+// cut at an image's edges paints it (drawStreamLoose).
+void drawStreamAtlas(DrawStream& s, const PrDrawPlanAtlasEntry* entries, uint32_t count, const DrawStreamInk& given,
     const DrawStreamClip& clip);
 
-// Fills the polyline, in the pass's pixels, by `rule` in `ink` under the clips in force: the spans of pixels that it
-// covers whole as instances of their own, and each tile that its edges cross as an instance that reads its cell, whose
-// coverage the executor computes from the tile's segments. With `aliased` a pixel is covered if its cell covers at
-// least half of it.
-void drawStreamPath(DrawStream& s, const PrPathPolyline& polyline, PrPathFillRule rule, const DrawStreamInk& ink,
+// Fills the polyline, in the pass's pixels, by `rule` in `given`, as a draw that is not cut at an image's edges paints
+// it (drawStreamLoose), under the clips in force: the spans of pixels that it covers whole as instances of their own,
+// and each tile that its edges cross as an instance that reads its cell, whose coverage the executor computes from the
+// tile's segments. With `aliased` a pixel is covered if its cell covers at least half of it.
+void drawStreamPath(DrawStream& s, const PrPathPolyline& polyline, PrPathFillRule rule, const DrawStreamInk& given,
     bool aliased, const DrawStreamClip& clip);
 
 // Begins a pass, into which instances go until drawStreamPassEnd, and returns the pass that they went into.

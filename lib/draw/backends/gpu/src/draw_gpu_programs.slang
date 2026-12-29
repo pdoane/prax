@@ -377,9 +377,9 @@ float3 samplePoint(Placed p, PrDrawStreamSampleRecord s, uint record, float2 at,
     return float3((uv.xy + float2(w.at - w.origin) * uv.z) / float2(w.size), uv.z);
 }
 
-// The point that an Image paint whose copies are each filtered on their own (PrDrawStreamSampleRecord::copies) reads of
-// its texture at `t`, a point of its copies: the same point of the copy that holds it, reflected for every other copy
-// where they reflect.
+// The point that an Image paint whose copies are each filtered on their own (kPrDrawStreamCopies) reads of its texture
+// at `t`, a point of its copies: the same point of the copy that holds it, reflected for every other copy where they
+// reflect.
 float2 copyPoint(float2 t, uint copies) {
     float2 k = floor(t);
     float2 f = t - k;
@@ -392,12 +392,14 @@ float2 copyPoint(float2 t, uint copies) {
 
 // An Image paint's color at `t`, its texture's point, read through the record `s`: of its copy alone where its copies
 // are each filtered on their own, with the footprint of the copies' point, so that it reads the levels that the point
-// does across a copy's edge.
+// does across a copy's edge; premultiplied where the texture holds straight alpha.
 float4 sampleImage(Texture2D texture, PrDrawStreamSampleRecord s, float2 t) {
     SamplerState sampler = frameSampler(slotPaint, s.sampler);
-    if (s.copies == 0)
-        return texture.Sample(sampler, t);
-    return texture.SampleGrad(sampler, copyPoint(t, s.copies), ddx(t), ddy(t));
+    const uint copies = s.flags & kPrDrawStreamCopies;
+    float4 c = copies == 0 ? texture.Sample(sampler, t) : texture.SampleGrad(sampler, copyPoint(t, copies), ddx(t), ddy(t));
+    if ((s.flags & kPrDrawStreamSampleStraight) != 0)
+        c.rgb *= c.a;
+    return c;
 }
 
 // A View paint's point of its view's texture at the point `at` of the segment's pixels, and where its handle lies.

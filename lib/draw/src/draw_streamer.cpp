@@ -1076,16 +1076,27 @@ bool imageInk(Walk& w, const ImagePaint& paint, PrAffine2 fromSurface, PrColor16
     // its pixels depends on.
     drawTextureRead(w.storage, paint.source.texture);
     const PrDrawSampling kind = PrDrawSampling(paint.sampling & PrDrawSamplingFlag_Kind);
+    auto wraps = [](PrDrawExtend mode) { return mode == PrDrawExtend_Repeat || mode == PrDrawExtend_Reflect; };
+    const bool whole = wraps(paint.x) || wraps(paint.y);
+    const bool oversample = (paint.sampling & PrDrawSamplingFlag_Oversample) != 0;
     const PrDrawStreamImage image{
         .texture = paint.source.texture,
         .rect = paint.source.rect,
         .orientation = paint.source.orientation,
         .limit = paint.limit,
         .sampling = kind,
+        .flags = PrDrawStreamImageFlags((whole ? PrDrawStreamImageFlag_Whole : 0) |
+            (oversample ? PrDrawStreamImageFlag_Oversample : 0)),
     };
     const PrDrawStreamSampleRecord record = drawStreamSample(drawStreamTileMap(fromSurface, tile, PrVec2{1, 1}), 0, paint.x,
         paint.y, paint.clamped, kind);
-    *out = drawStreamImage(w.stream, record, image, color);
+    // A paint that pads its rect, upright and from one level, keeps its taps within the rect by holding the point at
+    // the edge texels where a filter would read past them, so that the rect is sampled wherever its texture holds it.
+    const bool upright = record.dx[1] == 0 && record.dy[0] == 0 && record.dx[0] != 0 && record.dy[1] != 0;
+    if (!whole && !oversample && kind != PrDrawSampling_Mipmap && upright)
+        *out = drawStreamImageWithin(w.stream, record, image, color);
+    else
+        *out = drawStreamImage(w.stream, record, image, color);
     return true;
 }
 

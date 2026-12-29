@@ -123,8 +123,8 @@ A list (`pr/draw_list.h`) is drawing recorded once and never changed, which any 
   anisotropic: the level comes from the minor axis of the pixel's footprint, and up to 16 taps spread along its major
   axis, so a plane seen at a steep angle stays sharp across it, while a footprint whose axes differ by rounding alone
   takes one tap (`kPrDrawMaxAnisotropy`), which the GPU's hardware anisotropy approximates. A sampling with
-  `PrDrawSamplingFlag_Gutter` lets a consumer sample the whole texture, so filtering reads the texels around a
-  sub-rectangle; without the flag, every tap stays within the rectangle.
+  `PrDrawSamplingFlag_Oversample` lets a draw read the texels around a sub-rectangle as it filters; without the flag,
+  every tap stays within the rectangle.
 - **A plan's image paints fit fixed-function sampling.** The planner bounds a tile that extends by None by the clips,
   so its edge antialiases as coverage does and its paint extends by Pad; renders one period of tiles spaced apart, a tile
   and its transparent gap, into a source that repeats with no gap; draws a nine-slice (`DrawNineSliceMap`) as draws of
@@ -178,15 +178,20 @@ current itself, such as the color texture of a 3D view or a canvas's bitmap (`pr
   retained layers) records the count, and is reused only while it holds. Every change counts, so the count alone
   decides. A texture whose list changes without an ask, as a list that plays or a texture that a host renders into
   does, animates (`PrTextureFlag_Animates`): a hint of what is worth keeping, which correctness never depends on.
-- **Atlases belong to the cache.** A renderer packs no images and copies no texture. The cache decides which images
-  share a page. lib/draw samples only the rect of a region, whether the rect spans the whole texture or is a slot of a
-  page.
+- **Atlases belong to the cache.** A renderer packs no images. The cache decides which images share a page, and
+  lib/draw samples the rect of a region where it lies, whether the rect spans the whole texture or is a slot of a page.
+  A draw keeps its taps within the rect, as CSS requires, unless it may oversample (`PrDrawSamplingFlag_Oversample`), as
+  Canvas 2D may: the plan holds the point of an upright paint at the rect's edge texels where a filter would read past
+  them, drawn as parts of its own. What the rect alone cannot serve is copied: a turned or projected paint of part of
+  a texture, one that repeats or reflects it, one that reads levels of a page, and a preview of fewer texels than its
+  source.
 - **lib/draw samples encoded values.** Colors in lib/draw are encoded extended sRGB. A producer asks the cache for
   `Encoded` values (`prTextureCacheAskEncoded`), and the cache returns a texture that a sampler reads as stored. A
   texture of a planar format is a picture of Y'CbCr, whose planes the executors sample and convert themselves.
 - **lib/draw samples straight and premultiplied alpha.** A texture is opaque, straight or premultiplied
   (`PrTexture::alpha`). Straight texels are premultiplied before filtering, so the colors of their transparent texels
-  never bleed into their edges.
+  never bleed into their edges: a sampler that reads one tap premultiplies it as it reads it, and a filter reads a
+  premultiplied copy.
 - **The producer applies orientation.** A texture carries no orientation. A producer that shows an image upright turns
   the brush (`prDrawBrushImageUpright`) by the orientation that the image's source states, and sizes the image by its
   displayed extent (`prTextureDescDisplayedExtent`).
@@ -527,10 +532,11 @@ offset of its items, and for pixels, a texture's count of changes.
   for slots alone. Instance colors and ramps are half floats, so one record layout serves 8-bit and half-float targets.
   Images, list sources and projected layers are textures with real mip levels, which the hardware's samplers alone
   filter: a shader moves a tap into its copy, or clamps it within a part of a texture, and reads no texels of an image
-  itself. Whatever depends on a texture alone is a flat texture (`pr/texture_flat.h`), made once and keyed by the
-  texture's count of changes: a picture of straight alpha premultiplied, a picture of Y'CbCr resolved into RGB, a limit
-  applied to its texels, and a part of a texture that repeats or is minified on its own extracted with levels of its
-  own. Blends that the API lacks read the destination, by a
+  itself. An image is sampled where its texture holds it, and a record of its paint maps its points into its rect
+  there. A copy is the slow path, which the stats count by its reason (`PrDrawImageStats`): a flat texture
+  (`pr/texture_flat.h`), made once and keyed by the texture's count of changes, of part of a texture that the paints
+  would read past, a limit applied to its texels, a picture of straight alpha that a filter reads, premultiplied, or a
+  picture of Y'CbCr resolved into RGB. Blends that the API lacks read the destination, by a
   Read program of a color or a view's paint (the walk draws any other paint into a view first), through framebuffer
   fetch or a snapshot. A head reads its input through the sampler anywhere: every surface that a step reads at other
   pixels than its own has a transparent gutter of a texel around its box, and a head's taps clamp to the gutter; what

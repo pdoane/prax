@@ -59,10 +59,17 @@ typedef struct PrTextureFlatAsk {
     // (prTextureFlatPlaceParts), padded by their edge texels, so that filtering a part at any level of the copy reads
     // nothing of another part. The copy then has at most kPrTextureFlatPartLevels levels, and `extent` is the layout's.
     bool parts;
-    uint8_t _pad;
+
+    // Whether the consumer reads straight alpha itself, premultiplying what one tap reads, as a sampler that does not
+    // filter does: a picture of straight alpha is then its texels as they are, unless the rest of the ask copies it.
+    bool straight;
     float cutsX[2];             // in texels of the view's texture, within the region
     float cutsY[2];
 } PrTextureFlatAsk;
+
+// Returns true if a flat texture of a picture of `format` is limited to `limit` (PrTextureFlatAsk::limit): its texels
+// may be brighter.
+bool prTextureFlatLimits(PrGpuFormat format, float limit);
 
 // Takes a reference to the flat texture of the picture that `view` holds, as `ask` asks for it, or as it is if `ask` is
 // null: its texture, a view of its layer, its resolve into RGB, or a copy, made on the first take and recorded as

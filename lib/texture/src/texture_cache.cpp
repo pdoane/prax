@@ -635,13 +635,12 @@ bool viewsSrgb(const PrGpuDevice* device) {
         PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_SrgbViews);
 }
 
-// Returns true if the cache packs sources on its device by default: on a device that draws through a GPU and binds
-// textures to slots. There a texture of its own costs a renderer a bind, and a draw where the renderer batches by
-// texture. A device with bindless reaches every texture by handle, so a page would only take hardware sampling and mip
-// levels from its slots. A memory device reads texels in place, so a page would only add a copy.
+// Returns true if the cache packs sources on its device by default: on a device that draws through a GPU. Draws that
+// sample one texture share it, so a device that binds textures to slots binds it once for them all, and one with
+// bindless reads one texture across the lanes of a wave rather than a texture a lane. A memory device reads texels in
+// place, so a page would only add a copy.
 bool packsByDefault(const TextureCache& c) {
-    return !prGpuDeviceHasNativeTexture(c.desc.device, PrGpuNativeTextureKind_Pixels) &&
-        (prGpuDeviceInfo(c.desc.device).features & PrGpuFeatureFlag_Bindless) == 0;
+    return !prGpuDeviceHasNativeTexture(c.desc.device, PrGpuNativeTextureKind_Pixels);
 }
 
 // Returns true if a page can hold the pixels of `chain` for an ask with `flags`.

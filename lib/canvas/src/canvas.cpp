@@ -2108,7 +2108,7 @@ void prCanvasDrawImage(PrCanvas* canvas, const PrCanvasImageSource* source,
     float texelsY = float(pixels.y) / source->extent.y;
     PrRect texels{float(left) * texelsX, float(top) * texelsY, float(right) * texelsX, float(bottom) * texelsY};
     PrRect destination{float(destLeft), float(destTop), float(destRight), float(destBottom)};
-    PrDrawSampling sampling = PrDrawSampling(samplingOf(canvas->state) | PrDrawSamplingFlag_Gutter);
+    PrDrawSampling sampling = PrDrawSampling(samplingOf(canvas->state) | PrDrawSamplingFlag_Oversample);
     PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(image->texture, texels, desc.orientation), destination, sampling);
     prDrawBrushImageUpright(&brush, desc.orientation, PrRect{0, 0, float(desc.extent.x), float(desc.extent.y)});
     brush.opacity = float(canvas->state.globalAlpha);

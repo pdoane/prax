@@ -1823,8 +1823,14 @@ void placeSegments(DrawGpuExecutor* x, DrawGpuFrame* f, PrGpuCommands* commands)
     RawArray<PrByteView>& parts = x->streamParts;
     RawArray<uint64_t>& offsets = x->streamOffsets;
     parts.clear();
+    PrDrawImageStats& images = f->stats.images;
     for (const DrawGpuSegmentKey& k : f->segments) {
         DrawGpuSegment& s = x->segments.data[segmentIndex(x, k.id)];
+        images.inPlace += s.imageReads.inPlace;
+        images.extracted += s.imageReads.extracted;
+        images.limited += s.imageReads.limited;
+        images.premultiplied += s.imageReads.premultiplied;
+        images.resolved += s.imageReads.resolved;
         if (s.store != kArrayMissing)
             s.buffer = x->stores.data[s.store].buffer.id;
         else
@@ -2536,6 +2542,7 @@ void frameStats(const PrDrawExecutorFrame* frame, PrDrawStats* out) {
     out->primitives = f->stats.primitives;
     out->uploadBytes = f->stats.uploadBytes;
     out->surfaceBytes = f->stats.surfaceBytes;
+    out->images = f->stats.images;
     out->devicePipelines = f->stats.devicePipelines;
     out->compilingPipelines = f->stats.compilingPipelines;
     out->pipelineCount = f->stats.pipelineCount;

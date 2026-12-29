@@ -6,6 +6,7 @@
 
 #include "pr/base.h"
 #include "pr/draw_plan.h"
+#include "pr/draw_renderer.h"
 #include "pr/draw_stream.h"
 #include "pr/gpu.h"
 #include "pr/hash_index.h"
@@ -76,6 +77,7 @@ struct DrawGpuSegment {
     // marks it.
     RawArray<PrGpuTexture> images;
     RawArray<bool> heldImages;
+    PrDrawImageStats imageReads;         // how its images are read (PrDrawStats::images)
 };
 
 // The ramps that segments paint, each once in a buffer of the device under its key (PrDrawRampTable::key), however many
@@ -105,10 +107,10 @@ struct DrawGpuEncoder {
     PrTextureFlats* flats;
 
     // What encoding a segment works in, kept from segment to segment so that each reuses the storage of the last.
-    RawArray<uint32_t> textures;            // the pass's coverage textures' handles
-    RawArray<uint32_t> rampPlaces;          // by the pass's ramp: its place in the buffer of ramps
-    RawArray<uint32_t> imageHandles;        // by the pass's image: its texture's handle
-    RawArray<uint32_t> firsts;              // by the pass's run: its first instance's offset in the instances
+    RawArray<uint32_t> textures;                  // the pass's coverage textures' handles
+    RawArray<uint32_t> rampPlaces;                // by the pass's ramp: its place in the buffer of ramps
+    RawArray<PrDrawStreamImagePlace> imagePlaces; // by the pass's image: where its paints sample it
+    RawArray<uint32_t> firsts;                    // by the pass's run: its first instance's offset in the instances
 
     // The ramps' places, the first of which is the neutral ramp, of one piece, which an instance of the instance's
     // color paints with in a run of gradients.

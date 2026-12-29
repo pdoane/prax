@@ -392,14 +392,14 @@ bool prepareImage(const DrawCpuStream& s, PrDrawStreamSampleRecord& r, DrawCpuIm
         .tileY = extendOf(address % PrDrawStreamAddress_Count),
     };
     // Copies that are each filtered on their own extend as their record says, through a sampler that clamps.
-    if (r.copies != 0) {
+    if ((r.flags & kPrDrawStreamCopies) != 0) {
         auto extend = [](uint32_t copies, uint32_t repeat, uint32_t reflect) {
             if ((copies & reflect) != 0)
                 return PrDrawExtend_Reflect;
             return (copies & repeat) != 0 ? PrDrawExtend_Repeat : PrDrawExtend_Pad;
         };
-        source.tileX = extend(r.copies, kPrDrawStreamCopiesRepeatX, kPrDrawStreamCopiesReflectX);
-        source.tileY = extend(r.copies, kPrDrawStreamCopiesRepeatY, kPrDrawStreamCopiesReflectY);
+        source.tileX = extend(r.flags, kPrDrawStreamCopiesRepeatX, kPrDrawStreamCopiesReflectX);
+        source.tileY = extend(r.flags, kPrDrawStreamCopiesRepeatY, kPrDrawStreamCopiesReflectY);
         source.tileFlags = PrDrawTileFlag_Clamped;
     }
     *limit = 0;

@@ -791,4 +791,101 @@ TEST_CASE("draw gpu: a texture of straight alpha is filtered premultiplied, as t
     });
 }
 
+TEST_CASE("draw gpu: part of a texture is sampled where it lies, and copied only where its taps would read past it") {
+    // A 4 by 4 picture, red over its left half and blue over its right, at (4, 0) of a texture whose other texels are
+    // green, as a slot of a page lies among others: green that shows anywhere was read past the picture.
+    uint8_t texels[12 * 4 * 4];
+    for (uint32_t y = 0; y < 4; ++y) {
+        for (uint32_t x = 0; x < 12; ++x) {
+            uint8_t* t = texels + (y * 12 + x) * 4;
+            const bool inside = x >= 4 && x < 8;
+            t[0] = inside && x < 6 ? 255 : 0;
+            t[1] = inside ? 0 : 255;
+            t[2] = inside && x >= 6 ? 255 : 0;
+            t[3] = 255;
+        }
+    }
+    onEachTier([&](PrGpuDevice* device) {
+        PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba8, PrUVec2{12, 4}, PrGpuTextureUsageFlag_Sampled);
+        PrGpuTexture texture{};
+        REQUIRE(prGpuTextureCreate(device, &desc, &texture) == PrStatus_Ok);
+        prGpuTextureWrite(device, texture, PrIVec2{0, 0}, PrPixelView{texels, 12 * 4, {12, 4}});
+        auto slot = [&](PrRect rect, PrTextureAlpha alpha) {
+            PrTextureView view = prTextureViewWhole(device, texture, alpha);
+            view.rect = rect;
+            view.source = PrUVec2{4, 4};
+            return prTextureCreate(device, &view, 0);
+        };
+        const PrUVec2 extent{64, 48};
+        // Draws the picture over (8, 8, 56, 40), magnified, within a shape that the brush pads past it, turned if
+        // `turn`, and returns how the frame read its image and whether green showed.
+        auto draw = [&](PrTexture* handle, PrDrawSampling sampling, float turn, PrDrawImageStats* reads) {
+            PrDrawList* list = prDrawListCreate();
+            if (turn != 0)
+                prDrawPushTransform(list, PrDrawTransform{
+                    .affine = prDAffine2FromAffine2(prAffine2Concat(prAffine2Translate(PrVec2{-32, -24}),
+                        prAffine2Concat(prAffine2Rotate(turn), prAffine2Translate(PrVec2{32, 24})))),
+                });
+            PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(handle, PrRect{0, 0, 4, 4}, 0),
+                PrRect{8, 8, 56, 40}, sampling);
+            prDrawShape(list, prDrawGeometryRect(PrRect{0, 0, 64, 48}), PrDrawPaint{
+                .color = PrColor{1, 1, 1, 1},
+                .brush = &brush,
+            });
+            if (turn != 0)
+                prDrawPop(list);
+            const PrDrawList* frozen = prDrawListFreeze(list);
+            GpuRender render(device, extent);
+            Array<uint8_t> pixels = render.run(frozen);
+            *reads = prDrawFrameStats(render.frame).images;
+            bool green = false;
+            for (uint32_t i = 0; i < extent.x * extent.y; ++i)
+                green = green || pixels[i * 4 + 1] > 2;
+            prDrawListRelease(frozen);
+            return green;
+        };
+        PrDrawImageStats reads{};
+        PrTexture* picture = slot(PrRect{4, 0, 8, 4}, PrTextureAlpha_None);
+        // Upright, the edges hold the points that a filter would read past, so the texture is read as it is.
+        CHECK(!draw(picture, PrDrawSampling_Linear, 0, &reads));
+        CHECK(reads.inPlace == 1);
+        CHECK(reads.extracted == 0);
+        CHECK(!draw(picture, PrDrawSampling_Nearest, 0, &reads));
+        CHECK(reads.inPlace == 1);
+        // Turned, a filter's taps cross the edges, so the picture is copied apart.
+        CHECK(!draw(picture, PrDrawSampling_Linear, 0.3f, &reads));
+        CHECK(reads.extracted == 1);
+        CHECK(reads.inPlace == 0);
+        // So is a preview of fewer texels than the source, whose half texels the edges do not cover.
+        PrTexture* preview = slot(PrRect{4, 0, 6, 2}, PrTextureAlpha_None);
+        draw(preview, PrDrawSampling_Linear, 0, &reads);
+        CHECK(reads.extracted == 1);
+        // Straight alpha read in one tap is premultiplied as it is read, and copied for a filter.
+        PrTexture* straight = slot(PrRect{4, 0, 8, 4}, PrTextureAlpha_Straight);
+        draw(straight, PrDrawSampling_Nearest, 0, &reads);
+        CHECK(reads.inPlace == 1);
+        CHECK(reads.premultiplied == 0);
+        const PrTextureView all = prTextureViewWhole(device, texture, PrTextureAlpha_Straight);
+        PrTexture* whole = prTextureCreate(device, &all, 0);
+        PrDrawList* list = prDrawListCreate();
+        PrDrawImageDraw image{
+            .source = prDrawSourceTexture(whole, PrRect{0, 0, 12, 4}, 0),
+            .destination = PrRect{0, 0, 64, 48},
+            .sampling = PrDrawSampling_Linear,
+        };
+        prDrawImage(list, &image, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
+        const PrDrawList* frozen = prDrawListFreeze(list);
+        {
+            GpuRender render(device, extent);
+            render.run(frozen);
+            CHECK(prDrawFrameStats(render.frame).images.premultiplied == 1);
+        }
+        prDrawListRelease(frozen);
+        PrTexture* const made[] = {picture, preview, straight, whole};
+        for (PrTexture* t : made)
+            prTextureRelease(t);
+        prGpuTextureRelease(device, texture);
+    });
+}
+
 TEST_SUITE_END();

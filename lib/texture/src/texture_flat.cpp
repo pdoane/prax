@@ -97,7 +97,7 @@ bool passes(PrGpuFormat format, float limit) {
 
 // Returns true if the view's picture, as `ask` asks for it, is a copy.
 bool copied(const PrTextureView& view, const PrTextureFlatAsk* PR_NULLABLE ask) {
-    if (view.alpha == PrTextureAlpha_Straight)
+    if (view.alpha == PrTextureAlpha_Straight && (ask == nullptr || !ask->straight))
         return true;
     return ask != nullptr && (!prRectIsEmpty(ask->region) || passes(view.format, ask->limit));
 }
@@ -419,6 +419,10 @@ void prTextureFlatsDestroy(PrTextureFlats* PR_NULLABLE flats) {
     prGpuShaderLibraryDestroy(flats->library);
     prTextureYcbcrResolverDestroy(flats->resolver);
     prMemoryFree(flats);
+}
+
+bool prTextureFlatLimits(PrGpuFormat format, float limit) {
+    return passes(format, limit);
 }
 
 PrStatus prTextureFlatsTake(PrTextureFlats* flats, const PrTextureView* view, const PrTextureFlatAsk* PR_NULLABLE ask,

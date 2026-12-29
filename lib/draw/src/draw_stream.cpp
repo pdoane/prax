@@ -388,6 +388,32 @@ void occlude(DrawStream& s, PrIRect hidden) {
     }
 }
 
+// Writes an Image paint's record, of the stream's image `index`, to the stream's records, and returns its offset.
+uint32_t imageRecord(DrawStream& s, PrDrawStreamSampleRecord record, uint32_t index) {
+    record.texture = index;
+    const uint32_t at = drawStreamRecord(s, &record, sizeof(record));
+    s.images.uses.push(DrawStreamImageUse{.at = at, .image = index});
+    return at;
+}
+
+// Returns the record of the part of `e` at `row` and `column`, written as a draw first reaches it.
+uint32_t edgeRecord(DrawStream& s, DrawStreamEdges& e, uint32_t row, uint32_t column) {
+    uint32_t& at = e.at[row * 3 + column];
+    if (at != ~0u)
+        return at;
+    PrDrawStreamSampleRecord record = e.record;
+    if (column != 1) {
+        record.uv[0] = e.u[column / 2];
+        record.dx[0] = 0;
+    }
+    if (row != 1) {
+        record.uv[1] = e.v[row / 2];
+        record.dy[1] = 0;
+    }
+    at = imageRecord(s, record, e.image);
+    return at;
+}
+
 // Returns an instance of the ink, blended, with no quad and no covers.
 DrawStreamInstance inkInstance(const DrawStreamInk& ink) {
     return DrawStreamInstance{
@@ -420,7 +446,7 @@ struct ImageKey {
     float limit;
     uint32_t sampling;
     uint32_t orientation;
-    uint32_t _pad;
+    uint32_t flags;
 };
 PR_NO_PADDING_END
 
@@ -431,6 +457,7 @@ ImageKey imageKey(const PrDrawStreamImage& image) {
         .limit = image.limit,
         .sampling = image.sampling,
         .orientation = image.orientation,
+        .flags = image.flags,
     };
 }
 
@@ -955,6 +982,7 @@ void DrawStream::clear() {
     cells.clear();
     cellNext.clear();
     patches.clear();
+    edges.clear();
     index.pass = ~0u;
     pages = 0;
     sealed = 0;
@@ -987,6 +1015,7 @@ void DrawStream::reset() {
     cells.reset();
     cellNext.reset();
     patches.reset();
+    edges.reset();
     watched.reset();
     index.runs.reset();
     index.cells.reset();
@@ -1032,16 +1061,64 @@ DrawStreamInk drawStreamRamp(DrawStream& s, PrDrawStreamRampRecord record, const
 
 DrawStreamInk drawStreamImage(DrawStream& s, PrDrawStreamSampleRecord record, const PrDrawStreamImage& image, PrColor16 color) {
     const uint32_t index = addImage(s.images, image);
-    record.texture = index;
-    const uint32_t at = drawStreamRecord(s, &record, sizeof(record));
-    s.images.uses.push(DrawStreamImageUse{.at = at, .image = index});
     return DrawStreamInk{
         .color = color,
         .paint = PrDrawStreamPaintForm_Image,
-        .at = at,
+        .at = imageRecord(s, record, index),
         .texture = index + 1,
         .sampler = record.sampler + 1,
     };
+}
+
+DrawStreamInk drawStreamImageWithin(DrawStream& s, PrDrawStreamSampleRecord record, const PrDrawStreamImage& image,
+        PrColor16 color) {
+    PR_ASSERT(record.dx[0] != 0 && record.dy[1] != 0 && record.dx[1] == 0 && record.dy[0] == 0 && record.uv[2] == 1 &&
+        record.dx[2] == 0 && record.dy[2] == 0 && "a paint within its rect maps the pixels upright");
+    PrDrawStreamImage within = image;
+    within.flags |= PrDrawStreamImageFlag_Within;
+    DrawStreamInk ink = drawStreamImage(s, record, within, color);
+    DrawStreamEdges e{.record = record, .image = ink.texture - 1, .loose = DrawStreamInk{.at = ~0u}};
+    for (uint32_t& at : e.at)
+        at = ~0u;
+    e.at[4] = ink.at;
+    // Along an axis of `extent` source texels, whose point is `origin` at pixel 0 and changes by `step` a pixel: the
+    // pixels whose centers' points lie within half a texel of the rect's edges, which a filter of four taps reads past.
+    auto cut = [](float origin, float step, float extent, int32_t* edges, float* held) {
+        float low = 0.5f / extent;
+        float high = 1 - low;
+        if (low > high)
+            low = high = 0.5f;
+        const double a = (double(low) - double(origin)) / double(step) - 0.5;
+        const double b = (double(high) - double(origin)) / double(step) - 0.5;
+        const double most = double(1 << 30);
+        const double first = prF64Clamp(prF64Ceil(prF64Min(a, b)), -most, most);
+        const double last = prF64Clamp(prF64Floor(prF64Max(a, b)) + 1, first, most);
+        edges[0] = int32_t(first);
+        edges[1] = int32_t(last);
+        held[0] = step > 0 ? low : high;
+        held[1] = step > 0 ? high : low;
+    };
+    cut(record.uv[0], record.dx[0], prRectWidth(image.rect), e.x, e.u);
+    cut(record.uv[1], record.dy[1], prRectHeight(image.rect), e.y, e.v);
+    s.edges.push(e);
+    ink.edges = s.edges.count;
+    return ink;
+}
+
+DrawStreamInk drawStreamLoose(DrawStream& s, const DrawStreamInk& ink) {
+    if (ink.edges == 0)
+        return ink;
+    DrawStreamEdges& e = s.edges.data[ink.edges - 1];
+    if (e.loose.at == ~0u) {
+        PrDrawStreamImage loose = s.images.images.data[e.image];
+        loose.flags &= PrDrawStreamImageFlags(~PrDrawStreamImageFlag_Within);
+        e.loose = drawStreamImage(s, e.record, loose, ink.color);
+    }
+    DrawStreamInk out = ink;
+    out.at = e.loose.at;
+    out.texture = e.loose.texture;
+    out.edges = 0;
+    return out;
 }
 
 bool drawStreamGradient(const PrDrawBrush& brush, PrAffine2 fromSurface, PrDrawStreamRampRecord* out) {
@@ -1139,7 +1216,7 @@ PrDrawStreamSampleRecord drawStreamSample(PrAffine2 m, uint32_t texture, PrDrawE
         .dy = {m.c, m.d, 0},
         .texture = texture,
         .sampler = sampler,
-        .copies = copies,
+        .flags = copies,
     };
 }
 
@@ -1224,8 +1301,9 @@ bool drawStreamDraw(DrawStream& s, const DrawStreamDraw& d, const DrawStreamClip
             };
     }
     uint32_t ownAt = ~0u;
-    auto emit = [&](PrIRect at, uint32_t ownKind) {
+    auto emitPart = [&](PrIRect at, uint32_t ownKind, uint32_t paintAt) {
         DrawStreamInstance n = inkInstance(d.ink);
+        n.q.paintAt = paintAt;
         if (opaque && ownKind == PrDrawStreamCover_None && d.coverage != PrDrawCoverage_Rect &&
                 uint64_t(prIRectArea(at)) >= kOpaqueMinPixels) {
             n.mode = PrDrawStreamMode_Opaque;
@@ -1244,6 +1322,23 @@ bool drawStreamDraw(DrawStream& s, const DrawStreamDraw& d, const DrawStreamClip
         }
         addClipCovers(n, clip);
         place(s, n, rect, at);
+    };
+    // An Image paint within its rect draws each part of its box that its edges cut with the part's record.
+    auto emit = [&](PrIRect at, uint32_t ownKind) {
+        if (d.ink.edges == 0) {
+            emitPart(at, ownKind, d.ink.at);
+            return;
+        }
+        DrawStreamEdges& e = s.edges.data[d.ink.edges - 1];
+        const int32_t xs[4] = {at.left, e.x[0], e.x[1], at.right};
+        const int32_t ys[4] = {at.top, e.y[0], e.y[1], at.bottom};
+        for (uint32_t row = 0; row < 3; ++row) {
+            for (uint32_t column = 0; column < 3; ++column) {
+                const PrIRect part = prIRectIntersect(at, PrIRect{xs[column], ys[row], xs[column + 1], ys[row + 1]});
+                if (!prIRectIsEmpty(part))
+                    emitPart(part, ownKind, edgeRecord(s, e, row, column));
+            }
+        }
     };
     if ((s.flags & DrawStreamFlag_Slabs) != 0 && kind != PrDrawStreamCover_None) {
         DrawSlab slabs[kDrawMaxSlabs];
@@ -1264,8 +1359,9 @@ bool drawStreamDraw(DrawStream& s, const DrawStreamDraw& d, const DrawStreamClip
     return true;
 }
 
-void drawStreamAtlas(DrawStream& s, const PrDrawPlanAtlasEntry* entries, uint32_t count, const DrawStreamInk& ink,
+void drawStreamAtlas(DrawStream& s, const PrDrawPlanAtlasEntry* entries, uint32_t count, const DrawStreamInk& given,
         const DrawStreamClip& clip) {
+    const DrawStreamInk ink = drawStreamLoose(s, given);
     auto boxOf = [&](const PrDrawPlanAtlasEntry& e) { return prIRectIntersect(prIRectAt(e.origin, e.extent), clip.box); };
     auto instanceOf = [&](const PrDrawPlanAtlasEntry& e, PrIRect box) {
         DrawStreamInstance n = inkInstance(ink);
@@ -1345,10 +1441,11 @@ void drawStreamAtlas(DrawStream& s, const PrDrawPlanAtlasEntry* entries, uint32_
     }
 }
 
-void drawStreamPath(DrawStream& s, const PrPathPolyline& polyline, PrPathFillRule rule, const DrawStreamInk& ink,
+void drawStreamPath(DrawStream& s, const PrPathPolyline& polyline, PrPathFillRule rule, const DrawStreamInk& given,
         bool aliased, const DrawStreamClip& clip) {
     if (polyline.pointCount == 0 || polyline.contourCount == 0)
         return;
+    const DrawStreamInk ink = drawStreamLoose(s, given);
     const PrRect bounds = prPathPolylineBounds(&polyline);
     if (!prRectIsFinite(bounds))
         return;
@@ -1834,7 +1931,7 @@ void prDrawStreamWriteInstances(const PrDrawStream* stream, uint32_t pass, uint3
         firsts[k] -= x.runs.data[k].count * instanceBytes(x.runs.data[k].program);
 }
 
-void prDrawStreamWriteRecords(const PrDrawStream* stream, uint32_t pass, const uint32_t* PR_NULLABLE images,
+void prDrawStreamWriteRecords(const PrDrawStream* stream, uint32_t pass, const PrDrawStreamImagePlace* PR_NULLABLE images,
         const uint32_t* PR_NULLABLE ramps, uint8_t* out) {
     const DrawStream& s = *stream;
     const DrawStreamPass& p = s.passes.data[pass];
@@ -1848,8 +1945,26 @@ void prDrawStreamWriteRecords(const PrDrawStream* stream, uint32_t pass, const u
         uint8_t* record = out + (patch.at - p.recordLo);
         if (!patch.ramp) {
             const uint32_t local = placeOf(x.images.data, x.images.count, patch.item);
-            const uint32_t named = images != nullptr ? images[local] : local;
-            prMemCopy(record + kPrDrawStreamSampleTexture, &named, sizeof(named));
+            if (images == nullptr) {
+                prMemCopy(record + kPrDrawStreamSampleTexture, &local, sizeof(local));
+                continue;
+            }
+            // Its points, from 0 to 1 of the image, mapped to the part of the texture that holds it: each of the
+            // homogeneous point and its changes scales by the part's extent and moves by its origin times its third
+            // coordinate.
+            const PrDrawStreamImagePlace& place = images[local];
+            PrDrawStreamSampleRecord r;
+            prMemCopy(&r, record, sizeof(r));
+            const PrRect& part = place.rect;
+            float* const points[3] = {r.uv, r.dx, r.dy};
+            for (float* v : points) {
+                v[0] = part.left * v[2] + prRectWidth(part) * v[0];
+                v[1] = part.top * v[2] + prRectHeight(part) * v[1];
+            }
+            r.texture = place.texture;
+            if (place.straight)
+                r.flags |= kPrDrawStreamSampleStraight;
+            prMemCopy(record, &r, sizeof(r));
         } else {
             const uint32_t local = placeOf(x.ramps.data, x.ramps.count, patch.item);
             const uint32_t named = ramps != nullptr ? ramps[local] : local;

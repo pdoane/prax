@@ -60,30 +60,58 @@ uint32_t rampPlace(DrawGpuEncoder& e, const PrDrawRampTable& table) {
     return at;
 }
 
-// Takes the flat texture of a stream's image (pr/texture_flat.h) that its paints sample: its texels alone, so that the
-// sampler extends them as their paints' samplers say (draw_streamer.cpp); limited; and with levels where its paints
-// read them. An image whose flat texture cannot be made samples a texture of none. Returns false if the flat texture is
-// not held.
-bool streamFlat(DrawGpuEncoder& e, const PrDrawStreamImage& image, PrGpuTexture* out) {
+// Takes the texture that the paints of a stream's image sample, and writes where they sample it to `place`: the texture
+// that holds the image, at the image's texels in it, wherever its paints may read it there, and otherwise a flat
+// texture made of it (pr/texture_flat.h) that holds what they read alone. A copy is made only for what the paints
+// cannot read in place: part of a texture that they would read past (PrDrawStreamImageFlags), straight alpha that a
+// filter reads, or a limit that the texels may pass; and a picture of Y'CbCr is resolved into RGB. A copy keeps levels
+// where the paints read them. Counts how the image is read in `reads`. An image whose texture cannot be taken samples a
+// texture of none. Returns false if the texture is not held.
+bool streamImage(DrawGpuEncoder& e, const PrDrawStreamImage& image, PrGpuTexture* out, PrDrawStreamImagePlace* place,
+        PrDrawImageStats& reads) {
     const PrDrawPlanImage& plan = image.image;
     *out = PrGpuTexture{};
+    *place = PrDrawStreamImagePlace{.rect = PrRect{0, 0, 1, 1}};
     if (plan.texture.id == 0)
         return false;
-    PrTextureFlatAsk ask{.limit = image.limit};
     const PrRect& t = image.texels;
-    const bool whole = t.left == 0 && t.top == 0 && t.right == float(plan.extent.x) && t.bottom == float(plan.extent.y);
-    const bool levels = plan.levelCount > 1 && image.sampling == PrDrawSampling_Mipmap;
-    if (!whole) {
+    const PrVec2 size{float(plan.extent.x), float(plan.extent.y)};
+    const bool whole = t.left == 0 && t.top == 0 && t.right == size.x && t.bottom == size.y;
+    const bool planar = prGpuFormatFamily(plan.format) == PrGpuFormatFamily_Planar;
+    // Within its rect, its paints' taps reach no further than half a texel of the source past a point at an edge
+    // texel's center, which a version of at least the source's texels holds to its own edge texels.
+    const bool covers = prRectWidth(t) >= prRectWidth(image.rect) - 1e-3f && prRectHeight(t) >= prRectHeight(image.rect) - 1e-3f;
+    const bool within = (image.flags & PrDrawStreamImageFlag_Oversample) != 0 ||
+        ((image.flags & PrDrawStreamImageFlag_Within) != 0 && covers);
+    const bool extract = !whole && (planar || (image.flags & PrDrawStreamImageFlag_Whole) != 0 || !within);
+    const bool nearest = image.sampling == PrDrawSampling_Nearest;
+    const bool straight = plan.alpha == PrTextureAlpha_Straight;
+    const bool limited = prTextureFlatLimits(plan.format, image.limit);
+    PrTextureFlatAsk ask{.limit = image.limit, .straight = nearest};
+    if (extract) {
         ask.region = t;
         ask.extent = PrUVec2{
             uint32_t(prF32Max(prF32Round(prRectWidth(t)), 1)),
             uint32_t(prF32Max(prF32Round(prRectHeight(t)), 1)),
         };
     }
-    // A copy of straight texels, which the set makes whatever the ask, keeps levels for a paint that reads them.
-    ask.levels = levels;
-    const bool asks = !whole || image.limit > 0 || (levels && plan.alpha == PrTextureAlpha_Straight);
-    PrTextureView view{
+    ask.levels = plan.levelCount > 1 && image.sampling == PrDrawSampling_Mipmap;
+    const bool copied = extract || limited || (straight && !nearest);
+    if (extract)
+        ++reads.extracted;
+    else if (limited)
+        ++reads.limited;
+    else if (straight && !nearest)
+        ++reads.premultiplied;
+    else if (planar)
+        ++reads.resolved;
+    else
+        ++reads.inPlace;
+    if (!copied) {
+        place->rect = PrRect{t.left / size.x, t.top / size.y, t.right / size.x, t.bottom / size.y};
+        place->straight = straight;
+    }
+    const PrTextureView view{
         .texture = plan.texture,
         .format = plan.format,
         .alpha = plan.alpha,
@@ -91,11 +119,10 @@ bool streamFlat(DrawGpuEncoder& e, const PrDrawStreamImage& image, PrGpuTexture*
         .extent = plan.extent,
         .layer = plan.layer,
         .levelCount = plan.levelCount,
-        .rect = PrRect{0, 0, float(plan.extent.x), float(plan.extent.y)},
+        .rect = PrRect{0, 0, size.x, size.y},
         .changes = plan.changes,
     };
-    *out = PrGpuTexture{};
-    return plan.texture.id != 0 && prTextureFlatsTake(e.flats, &view, asks ? &ask : nullptr, out) == PrStatus_Ok;
+    return prTextureFlatsTake(e.flats, &view, &ask, out) == PrStatus_Ok;
 }
 
 // Each program's vertex and fragment entry points (draw_gpu_programs.slang). Read's vertices are Generic's.
@@ -144,7 +171,7 @@ void drawGpuEncoderReset(DrawGpuEncoder& e) {
     e.flats = nullptr;
     e.textures.reset();
     e.rampPlaces.reset();
-    e.imageHandles.reset();
+    e.imagePlaces.reset();
     e.firsts.reset();
 }
 
@@ -185,15 +212,16 @@ bool drawGpuSegmentFromStream(DrawGpuEncoder& e, const PrDrawPlan& plan, const P
         places.push(place);
     }
     // Its images' flat textures, which it holds, after its coverage textures; its records name their handles.
-    RawArray<uint32_t>& handles = e.imageHandles;
-    handles.resize(data.imageCount);
+    RawArray<PrDrawStreamImagePlace>& placed = e.imagePlaces;
+    placed.resize(data.imageCount);
     const uint32_t coverageCount = out.images.count;
     for (uint32_t k = 0; k < data.imageCount; ++k) {
         PrGpuTexture texture{};
-        const bool held = streamFlat(e, *prDrawStreamImage(stream, data.images[k]), &texture);
+        const bool held =
+            streamImage(e, *prDrawStreamImage(stream, data.images[k]), &texture, &placed.data[k], out.imageReads);
         out.images.push(texture);
         out.heldImages.push(held);
-        handles.data[k] = texture.id;
+        placed.data[k].texture = texture.id;
     }
     // The parts: its instances in the order of their runs, its ramps' pieces and colors, its paths' tiles and cells,
     // and its records.
@@ -221,7 +249,7 @@ bool drawGpuSegmentFromStream(DrawGpuEncoder& e, const PrDrawPlan& plan, const P
         reinterpret_cast<PrColor16*>(base + out.parts[DrawGpuSegmentPart_RampColors]));
     prMemCopy(base + out.parts[DrawGpuSegmentPart_Tiles], data.tiles, data.tileCount * sizeof(float));
     prMemCopy(base + out.parts[DrawGpuSegmentPart_Cells], data.cells, cells);
-    prDrawStreamWriteRecords(stream, pass, handles.data, places.data, base + out.parts[DrawGpuSegmentPart_Shapes]);
+    prDrawStreamWriteRecords(stream, pass, placed.data, places.data, base + out.parts[DrawGpuSegmentPart_Shapes]);
     // Its runs, whose keys name its images where it holds them.
     out.runs.resize(data.runCount);
     for (uint32_t k = 0; k < data.runCount; ++k) {

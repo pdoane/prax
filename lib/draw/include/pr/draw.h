@@ -222,9 +222,9 @@ enum {
 
     PrDrawSamplingFlag_Kind = 0x0f,    // the sampling, one of the values above
 
-    // The caller allows hardware sampling of a source whose rect is part of its texels: filtering reads the texels
-    // around the rect. Without this flag, every tap stays within the rect.
-    PrDrawSamplingFlag_Gutter = 0x10,
+    // The draw may oversample a source whose rect is part of its texels: filtering reads the texels around the rect.
+    // Without this flag, every tap stays within the rect, as CSS requires.
+    PrDrawSamplingFlag_Oversample = 0x10,
 };
 typedef uint8_t PrDrawSampling;
 

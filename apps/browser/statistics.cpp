@@ -196,6 +196,16 @@ Array<StatsPart> statsParts(const FrameFigures& figures) {
     addRow(draw, "surface MiB", s.surfaceBytes != 0 ? format("{:.1f}", double(s.surfaceBytes) / double(1u << 20)) : String());
     parts.push(move(draw));
 
+    // How the executor read the images that the last frame sampled: in place, or through a copy by its reason, the slow
+    // paths that a page should rarely take. They sit beside the times, the shorter side.
+    StatsPart images{.heading = "Images", .side = StatsSide_Time};
+    addRow(images, "in place", count(s.images.inPlace));
+    addRow(images, "extracted", count(s.images.extracted));
+    addRow(images, "limited", count(s.images.limited));
+    addRow(images, "premultiplied", count(s.images.premultiplied));
+    addRow(images, "resolved", count(s.images.resolved));
+    parts.push(move(images));
+
     StatsPart pipelines{.heading = "Pipelines", .side = StatsSide_Content};
     pipelines.columns.push("instances");
     pipelines.columns.push("draws");
