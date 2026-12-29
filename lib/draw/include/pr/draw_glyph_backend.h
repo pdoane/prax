@@ -18,7 +18,7 @@ extern "C" {
 struct PrDrawGlyphDecoder {
     void (*PR_NULLABLE destroyFn)(PrDrawGlyphDecoder* decoder);
     bool (*decodeFn)(PrDrawGlyphDecoder* decoder, const PrFont* font, uint16_t glyph, float pixelsPerEm,
-        const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawRecorder* recorder);
+        const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawList* list);
 };
 
 #if defined(__cplusplus)

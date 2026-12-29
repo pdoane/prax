@@ -6,8 +6,8 @@
 // time that the device spent executing it. A render on a device waits for the device before the next render, so that
 // what the engine does is the same from run to run. A frame prepared while the device works on another frame can find
 // the resources it reuses busy, and would then make them anew. A row also reports what the render made (PrDrawStats). A
-// drawing is recorded into a picture of lib/draw, which each render plays. A page's scene is played into a play of
-// lib/draw. The subject's first row also reports what recording it cost, and each row the bytes of a drawing's picture.
+// drawing is recorded into a list of lib/draw, which each render plays. A page's scene is played into a play of
+// lib/draw. The subject's first row also reports what recording it cost, and each row the bytes of a drawing's list.
 // Recording and rendering are measured by harnessMeasure, as the engine's other benchmarks measure theirs, after a
 // render that warms the caches that a steady frame finds warm (fonts, glyph lists, textures). A device's draw, frames
 // and scroll measures start once its frame draws with every pipeline that it asked for
@@ -29,7 +29,7 @@
 // collection, which `--collection pages` measures. A page loads without its scripts, as the page-changes benchmark
 // loads it, and is laid out in a viewport of kPageViewport at the pixel ratio. Its record measure plays its scene, and
 // it renders at the viewport's size times the pixel ratio, over its canvas's color, as a browser's pass clears to it. A
-// picture draws the textures of one device, so the page loads again for each cache that the renderers draw from.
+// list draws the textures of one device, so the page loads again for each cache that the renderers draw from.
 //
 // A renderer on a device renders each drawing twice, each in a row of its own: to 8 bits, and to half floats (`kHdr`),
 // whose rows end in "hdr". A renderer in memory renders to 8 bits. A row on a device also has a draw measure and a
@@ -55,7 +55,7 @@
 #include "pr/assert.h"
 #include "pr/compress_select.h"
 #include "pr/css_presentation.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_writer_pdf.h"
 #include "pr/draw_writer_svg.h"
@@ -110,18 +110,18 @@ constexpr uint32_t kGalleryMaxScenes = 16;
 // Draws the gallery's scene `index` as a drawing draws, with the drawing's shaper and cache, and with the pointer away
 // from the scene, which then moves a pointer of its own.
 template <uint32_t index>
-void drawScene(PrDrawRecorder* recorder, float width, float height, double time) {
+void drawScene(PrDrawList* list, float width, float height, double time) {
     scenes::scenesOpen(drawingShaper(), drawingResources());
     scenes::scenesSetTextures(drawingTextures());
     uint32_t count = 0;
     const scenes::Scene* all = scenes::allScenes(&count);
-    all[index].draw(recorder, width, height, time, scenes::SceneInput{});
+    all[index].draw(list, width, height, time, scenes::SceneInput{});
 }
 
 // Returns the scenes of examples/draw_gallery as drawings, over their own backdrops.
 const Array<Drawing>& galleryDrawings() {
     static const Array<Drawing> drawings = [] {
-        constexpr void (*draws[kGalleryMaxScenes])(PrDrawRecorder*, float, float, double) = {
+        constexpr void (*draws[kGalleryMaxScenes])(PrDrawList*, float, float, double) = {
             drawScene<0>, drawScene<1>, drawScene<2>, drawScene<3>, drawScene<4>, drawScene<5>, drawScene<6>,
             drawScene<7>, drawScene<8>, drawScene<9>, drawScene<10>, drawScene<11>, drawScene<12>, drawScene<13>,
             drawScene<14>, drawScene<15>,
@@ -179,7 +179,7 @@ void makeVideoFrame(PrGpuDevice* PR_NULLABLE device) {
 }
 
 // Draws the video frame as examples/video draws it: fitted to the target, filtered, with rounded corners.
-void drawVideoFrame(PrDrawRecorder* recorder, float width, float height, double) {
+void drawVideoFrame(PrDrawList* list, float width, float height, double) {
     if (gVideoFrame == nullptr)
         return;
     float scale = prF32Min(width / float(kVideoExtent.x), height / float(kVideoExtent.y));
@@ -188,7 +188,7 @@ void drawVideoFrame(PrDrawRecorder* recorder, float width, float height, double)
     PrRect placed{(width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2};
     PrDrawSource source = prDrawSourceTexture(gVideoFrame, PrRect{0, 0, float(kVideoExtent.x), float(kVideoExtent.y)}, 0);
     PrDrawBrush brush = prDrawBrushImage(source, placed, PrDrawSampling_Linear);
-    prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(placed, 12)), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryCornerRect(prCornerRectRound(placed, 12)), {.brush = &brush});
 }
 
 // A video frame, which measures what drawing a picture in planes of Y'CbCr costs.
@@ -309,7 +309,7 @@ public:
     // Returns the play of what `record` last recorded, for `config`'s renderer.
     virtual PrDrawPlay play(const RendererConfig& config) = 0;
 
-    // Returns the bytes of the picture that `record` last recorded, or zero for a play of a scene.
+    // Returns the bytes of the list that `record` last recorded, or zero for a play of a scene.
     virtual uint64_t bytes() const = 0;
 
     // The color that the target is cleared to before the play renders. A subject has it once it is ready.
@@ -324,10 +324,9 @@ public:
 class DrawingSubject : public Subject {
 public:
     DrawingSubject(const Drawing& drawing, PrTextShaperBackend shaper, float pixelRatio) :
-            drawing_(drawing), shaper_(prTextShaperCreate(shaper), prTextShaperDestroy), pixelRatio_(pixelRatio),
-            recorder_(prDrawRecorderCreate(), prDrawRecorderDestroy) {}
+            drawing_(drawing), shaper_(prTextShaperCreate(shaper), prTextShaperDestroy), pixelRatio_(pixelRatio) {}
 
-    ~DrawingSubject() override { prDrawPictureRelease(picture_); }
+    ~DrawingSubject() override { prDrawListRelease(list_); }
 
     bool ready(PrTextureCache* textures) override {
         textures_ = textures;
@@ -335,21 +334,20 @@ public:
     }
 
     void record() override {
-        PrDrawRecorder* recorder = recorder_.get();
-        prDrawRecorderBegin(recorder);
+        PrDrawList* list = prDrawListCreate();
         double ratio = double(pixelRatio_);
-        prDrawPushTransform(recorder, PrDrawTransform{.affine = PrDAffine2{ratio, 0, 0, ratio, 0, 0}});
+        prDrawPushTransform(list, PrDrawTransform{.affine = PrDAffine2{ratio, 0, 0, ratio, 0, 0}});
         PrAppDisplay display = prAppDisplayDefault();
         display.pixelRatio = pixelRatio_;
-        drawDrawing(drawing_, recorder, shaper_.get(), nullptr, display, textures_, kWidth, kHeight, 0);
-        prDrawPop(recorder);
-        prDrawPictureRelease(picture_);
-        picture_ = prDrawRecorderFinish(recorder);
+        drawDrawing(drawing_, list, shaper_.get(), nullptr, display, textures_, kWidth, kHeight, 0);
+        prDrawPop(list);
+        prDrawListRelease(list_);
+        list_ = prDrawListFreeze(list);
     }
 
-    PrDrawPlay play(const RendererConfig&) override { return PrDrawPlay{.picture = picture_}; }
+    PrDrawPlay play(const RendererConfig&) override { return PrDrawPlay{.list = list_}; }
 
-    uint64_t bytes() const override { return picture_ != nullptr ? prDrawPictureBytes(picture_) : 0; }
+    uint64_t bytes() const override { return list_ != nullptr ? prDrawListBytes(list_) : 0; }
 
     PrColor canvas() const override { return drawingCanvas(drawing_); }
 
@@ -357,8 +355,7 @@ private:
     const Drawing& drawing_;
     std::unique_ptr<PrTextShaper, decltype(&prTextShaperDestroy)> shaper_;
     float pixelRatio_;
-    std::unique_ptr<PrDrawRecorder, decltype(&prDrawRecorderDestroy)> recorder_;
-    const PrDrawPicture* PR_NULLABLE picture_ = nullptr;
+    const PrDrawList* PR_NULLABLE list_ = nullptr;
     PrTextureCache* PR_NULLABLE textures_ = nullptr;
 };
 
@@ -467,7 +464,7 @@ struct BenchTarget {
 
 // Renders the subject over the background onto the target, and waits for completion. In memory, the host fills the
 // pixels with the background first. On the device, the pass clears the texture to the background, and the texture lies
-// beneath the picture for backdrops. On a device, `frame` holds the render's frame, which it keeps for the next render
+// beneath the list for backdrops. On a device, `frame` holds the render's frame, which it keeps for the next render
 // with the same renderer.
 Times render(const RendererConfig& config, PrDrawFrame* PR_NULLABLE& frame, BenchTarget& target, PrColor color,
         const std::vector<uint8_t>& background, Subject& subject, PrStatus* status) {
@@ -831,9 +828,9 @@ void measureSubject(Run& run, const std::string& name, Subject& subject, Targets
     }
     PrColor clear = subject.canvas();
     std::vector<uint8_t> backgroundPixels = pixelsOf(clear, size_t(width) * height);
-    // A picture draws the textures of one device. The subject is therefore recorded once for each cache that a
-    // requested renderer draws from. The first recording is measured. An unmeasured recording precedes it and realizes
-    // the subject's images, so that neither the measured recording nor a render measures their decoding. This matches a
+    // A list draws the textures of one device. The subject is therefore recorded once for each cache that a requested
+    // renderer draws from. The first recording is measured. An unmeasured recording precedes it and realizes the
+    // subject's images, so that neither the measured recording nor a render measures their decoding. This matches a
     // host whose images arrived before the frame.
     Times recordTimes{};
     HarnessCounters recorded{};

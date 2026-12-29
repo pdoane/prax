@@ -3420,32 +3420,32 @@ TEST_CASE("a PDF keeps the recordings of the thumbnails asked for most recently,
     CHECK_FALSE(current);
     // A drawn thumbnail is current, and draws the page: red, the second's lower half blue.
     prHtmlPdfThumbnailDraw(shown, 1);
-    const PrDrawPicture* second = prHtmlPdfThumbnail(shown, 1, &current);
+    const PrDrawList* second = prHtmlPdfThumbnail(shown, 1, &current);
     REQUIRE(second != nullptr);
     CHECK(current);
-    CHECK(prDrawPictureFacts(second).bounds.right == doctest::Approx(12));
-    prDrawPictureRelease(second);
+    CHECK(prDrawListFacts(second).bounds.right == doctest::Approx(12));
+    prDrawListRelease(second);
 
     // Past the bound, the thumbnail asked for least recently goes first: the first page's, and not the second's, which
     // was asked for again once the PDF kept as many as it bounds them to.
     for (uint32_t i = 0; i < pages; ++i) {
         prHtmlPdfThumbnailDraw(shown, i);
         if (i == kPrHtmlPdfThumbnails - 1) {
-            prDrawPictureRelease(prHtmlPdfThumbnail(shown, 1, &current));
+            prDrawListRelease(prHtmlPdfThumbnail(shown, 1, &current));
             CHECK(current);
         }
     }
     uint32_t kept = 0;
     for (uint32_t i = 0; i < pages; ++i) {
-        const PrDrawPicture* recording = prHtmlPdfThumbnail(shown, i, &current);
+        const PrDrawList* recording = prHtmlPdfThumbnail(shown, i, &current);
         kept += recording != nullptr ? 1 : 0;
-        prDrawPictureRelease(recording);
+        prDrawListRelease(recording);
     }
     CHECK(kept == kPrHtmlPdfThumbnails);
     CHECK(prHtmlPdfThumbnail(shown, 0, &current) == nullptr);
     second = prHtmlPdfThumbnail(shown, 1, &current);
     CHECK(second != nullptr);
-    prDrawPictureRelease(second);
+    prDrawListRelease(second);
 
     // The PDF outlives its viewer's document for its host.
     PrHtmlResponseHeaders html{.contentType = "text/html"};
@@ -3454,7 +3454,7 @@ TEST_CASE("a PDF keeps the recordings of the thumbnails asked for most recently,
     CHECK(prHtmlWindowPdfViewer(prHtmlPageWindow(page.page)) == nullptr);
     second = prHtmlPdfThumbnail(shown, 1, &current);
     CHECK(second != nullptr);
-    prDrawPictureRelease(second);
+    prDrawListRelease(second);
     prHtmlPdfRelease(shown);
 }
 

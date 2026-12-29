@@ -170,10 +170,9 @@ void drawTexturesKeep(const DrawPlanStorage& storage, uint32_t first, uint32_t e
 // if the frame keeps none, or if a texture that it shows has changed since it was drawn.
 uint32_t drawKeptFind(DrawKeptTable& kept, DrawPlanStorage& storage, uint64_t key);
 
-// Returns the hash of what a surface of a picture source holds, `area` of `picture` in `extent` texels of `format`, the
-// key that it is kept under.
-uint64_t drawSourceKey(const PrDrawPicture* picture, PrRect area, PrUVec2 extent, PrDrawSurfaceFormat format,
-    bool mipmapped);
+// Returns the hash of what a surface of a list source holds, `area` of `list` in `extent` texels of `format`, the key
+// that it is kept under.
+uint64_t drawSourceKey(const PrDrawList* list, PrRect area, PrUVec2 extent, PrDrawSurfaceFormat format, bool mipmapped);
 
 // Returns the hash of what a surface of one period of spaced tiles holds, the tile of `image` and the gap after it, of
 // `period` in brush space, in `extent` texels of `format`, the key that it is kept under.
@@ -240,7 +239,7 @@ struct DrawPlanner {
     PrDrawPlanReferenceFlags reference;
     DrawStreamFlags streamFlags;   // how the executor draws streams, from its capabilities
     DrawAtlas* atlas;
-    DrawGlyphCache* glyphs;        // the pictures of glyphs that paint themselves
+    DrawGlyphCache* glyphs;        // the lists of glyphs that paint themselves
     DrawRamps* ramps;              // the ramps of the gradients that plans paint
     uint64_t surfaceBudget;
     uint64_t nextPass;                        // the id of the last Draw pass planned (PrDrawPlanPass::id)
@@ -257,7 +256,7 @@ struct DrawPlanner {
     KeyIndex retainedIndex;
     uint64_t plans;
 
-    // What the scopes of the pictures that plans read hold of keyed scopes (draw_keyed.h).
+    // What the scopes of the lists that plans read hold of keyed scopes (draw_keyed.h).
     DrawKeyedScopes keyed;
 
     // Scratch for lowering.
@@ -297,12 +296,12 @@ void drawRetainDrawn(DrawPlanner& planner, const DrawPlanStorage& storage, uint6
 // Begins a plan: forgets the retained contents that no plan drew or read for a while.
 void drawRetainedBegin(DrawPlanner& planner);
 
-// A part of a picture to render on its own: sibling items that close every scope that they open, played in `space`,
-// which maps their space to the render's pixels and snaps as the walk that found them does, and `target`, which maps
-// the space of the target that they are drawn for, which Target brushes are in, to those pixels. No scope around them
-// plays. A translator renders the part of a picture that its format cannot draw this way, without copying it.
+// A part of a list to render on its own: sibling items that close every scope that they open, played in `space`, which
+// maps their space to the render's pixels and snaps as the walk that found them does, and `target`, which maps the
+// space of the target that they are drawn for, which Target brushes are in, to those pixels. No scope around them
+// plays. A translator renders the part of a list that its format cannot draw this way, without copying it.
 struct DrawPart {
-    const PrDrawPicture* picture;      // the picture that holds the items, which keeps them alive
+    const PrDrawList* list;      // the list that holds the items, which keeps them alive
     PrDrawItems items;
     DrawSpace space;
     PrAffine2 target{1, 0, 0, 1, 0, 0};

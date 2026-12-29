@@ -75,20 +75,18 @@ TEST_CASE("a dotLottie archive's animation reads, with the images it names from 
     options.textures = harnessMemoryTextures();
     PrLottieAnimation* animation = nullptr;
     REQUIRE(prLottieAnimationCreateFromArchive(archive, 0, &options, &animation) == PrStatus_Ok);
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    prLottieAnimationDraw(animation, 0, recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
+    PrDrawList* list = prDrawListCreate();
+    prLottieAnimationDraw(animation, 0, list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     uint32_t drawn = 0;
-    harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace&) {
+    harnessWalkList(frozen, [&](PrDrawItem item, const PrDrawPlace&) {
         if (prDrawItemKind(item) != PrDrawItemKind_Shape)
             return;
         const PrDrawBrush* brush = prDrawItemBrush(item);
         drawn += brush != nullptr && brush->kind == PrDrawBrushKind_Image;
     });
     CHECK(drawn == 1);
-    prDrawPictureRelease(picture);
+    prDrawListRelease(frozen);
     prLottieAnimationDestroy(animation);
     prLottieArchiveDestroy(archive);
     prImageCodecSetDestroy(imageCodec);

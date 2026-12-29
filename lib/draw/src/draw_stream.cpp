@@ -1682,7 +1682,7 @@ void drawStreamReplay(DrawStream& s, const DrawStreamFragment& f) {
         }
         return key;
     };
-    // Its groups join this frame's runs as they would if its picture were walked anew.
+    // Its groups join this frame's runs as they would if its list were walked anew.
     s.quads.count = quadAt;
     for (uint32_t i = 0; i < f.groupCount; ++i) {
         const DrawStreamGroup& g = s.prior.groups.data[f.firstGroup + i];

@@ -4,7 +4,7 @@
 
 #include "pr/array.h"
 #include "pr/draw_items.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/layout_query.h"
 #include "pr/layout_scene.h"
 #include "pr/layout_style.h"
@@ -271,13 +271,11 @@ inline PrLayoutNode replaced(Fixture& f, PrLayoutNode parent, const PrLayoutBoxS
 
 // Returns content of `color` filling a natural space of `width` by `height` pixels, with a reference for the caller.
 inline PrLayoutContent solid(PrColor color, float width, float height) {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, width, height}), {.color = color});
+    PrDrawList* list = prDrawListCreate();
+    prDrawShape(list, prDrawGeometryRect(PrRect{0, 0, width, height}), {.color = color});
     PrLayoutContent content{};
-    content.kind = PrLayoutContentKind_Picture;
-    content.picture = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
+    content.kind = PrLayoutContentKind_DrawList;
+    content.list = prDrawListFreeze(list);
     return content;
 }
 
@@ -289,17 +287,17 @@ inline void checkRect(PrRect actual, double left, double top, double right, doub
     CHECK(double(actual.bottom) == doctest::Approx(bottom));
 }
 
-// A picture that a test paints, which it releases when it goes.
+// A list that a test paints, which it releases when it goes.
 struct Painting {
-    const PrDrawPicture* picture;
+    const PrDrawList* list;
 
-    explicit Painting(const PrDrawPicture* painted) : picture(painted) {}
-    ~Painting() { prDrawPictureRelease(picture); }
+    explicit Painting(const PrDrawList* painted) : list(painted) {}
+    ~Painting() { prDrawListRelease(list); }
     Painting(const Painting&) = delete;
     Painting& operator=(const Painting&) = delete;
 
-    // Returns what the picture draws as text (prDrawPictureDump).
-    String dump() const { return harnessPictureDump(picture); }
+    // Returns what the list draws as text (prDrawListDump).
+    String dump() const { return harnessListDump(list); }
 };
 
 // Returns what the tree paints (prLayoutTreePaint).
@@ -307,7 +305,7 @@ inline Painting paintTree(PrLayoutTree* tree) {
     return Painting(prLayoutTreePaint(tree));
 }
 
-// A glyph that a picture draws: its id, its origin in the root's space, and the em size of its run.
+// A glyph that a list draws: its id, its origin in the root's space, and the em size of its run.
 struct DrawnGlyph {
     uint16_t id;
     double x;
@@ -316,10 +314,10 @@ struct DrawnGlyph {
     const PrFont* font;
 };
 
-// Appends the glyphs that `picture` draws, in the order it draws them, including through the pictures it plays.
-// Transforms compose as a renderer composes them, snapping included (prDrawPlacePush).
-inline void appendGlyphs(const PrDrawPicture* picture, Array<DrawnGlyph>& out) {
-    harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace& space) {
+// Appends the glyphs that `list` draws, in the order it draws them, including through the lists it plays. Transforms
+// compose as a renderer composes them, snapping included (prDrawPlacePush).
+inline void appendGlyphs(const PrDrawList* list, Array<DrawnGlyph>& out) {
+    harnessWalkList(list, [&](PrDrawItem item, const PrDrawPlace& space) {
         if (prDrawItemKind(item) != PrDrawItemKind_Glyphs)
             return;
         const PrFontGlyphRun& run = prDrawItemGlyphs(item)->run;
@@ -338,7 +336,7 @@ inline void appendGlyphs(const PrDrawPicture* picture, Array<DrawnGlyph>& out) {
 inline Array<DrawnGlyph> drawnGlyphs(PrLayoutTree* tree) {
     Painting painted = paintTree(tree);
     Array<DrawnGlyph> drawn;
-    appendGlyphs(painted.picture, drawn);
+    appendGlyphs(painted.list, drawn);
     return drawn;
 }
 
@@ -408,7 +406,7 @@ inline Array<uint8_t> render(PrLayoutTree* tree, uint32_t width, uint32_t height
     Painting painted = paintTree(tree);
     Array<uint8_t> bytes(size_t(width) * height * 4);
     PrPixels into{bytes.data(), size_t(width) * 4, {width, height}};
-    REQUIRE(harnessRenderPicture(painted.picture, into) == PrStatus_Ok);
+    REQUIRE(harnessRenderList(painted.list, into) == PrStatus_Ok);
     return bytes;
 }
 

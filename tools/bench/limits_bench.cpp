@@ -3,7 +3,7 @@
 //
 // ./dev.sh bench limits runs this over every document of the corpus and prints its rows, a row for each document. An
 // SVG document is parsed and drawn, a Lottie animation read and its first frame drawn, and an HTML document loaded,
-// paginated and its pages painted. What each drew, in the bytes of its pictures and in pages, goes to standard error,
+// paginated and its pages painted. What each drew, in the bytes of its lists and in pages, goes to standard error,
 // where a blow-up of a bound shows beside its time.
 //
 // Usage: limits_bench <path>... [--only <path>]
@@ -14,7 +14,7 @@
 #include "pr/blob_ref.h"
 #include "pr/dom.h"
 #include "pr/dom_xml.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/file.h"
 #include "pr/font.h"
 #include "pr/font_set.h"
@@ -49,16 +49,14 @@ struct Drawn {
     uint32_t pages = 0;
 };
 
-// Returns the bytes of the picture that `record` records.
+// Returns the bytes of the list that `record` records.
 template <typename Record>
 size_t recordedBytes(Record record) {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    record(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    size_t bytes = prDrawPictureBytes(picture);
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    PrDrawList* list = prDrawListCreate();
+    record(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    size_t bytes = prDrawListBytes(frozen);
+    prDrawListRelease(frozen);
     return bytes;
 }
 
@@ -93,9 +91,9 @@ Drawn drawSvg(PrStringView source) {
     Drawn drawn;
     PrDomDocument* document = prDomParseXml(source, "image/svg+xml", nullptr);
     PrSvgElement* root = prSvgElementQuery(prDomElementAsEventTarget(prDomDocumentElement(document)));
-    drawn.bytes = recordedBytes([&](PrDrawRecorder* recorder) {
+    drawn.bytes = recordedBytes([&](PrDrawList* list) {
         if (root != nullptr)
-            prSvgElementDraw(root, kViewport, nullptr, recorder);
+            prSvgElementDraw(root, kViewport, nullptr, list);
     });
     prDomDocumentRelease(document);
     return drawn;
@@ -106,7 +104,7 @@ Drawn drawLottie(PrStringView source) {
     PrLottieAnimation* animation = nullptr;
     if (prLottieAnimationCreate(source, nullptr, &animation) != PrStatus_Ok)
         return drawn;
-    drawn.bytes = recordedBytes([&](PrDrawRecorder* recorder) { prLottieAnimationDraw(animation, 0, recorder); });
+    drawn.bytes = recordedBytes([&](PrDrawList* list) { prLottieAnimationDraw(animation, 0, list); });
     prLottieAnimationDestroy(animation);
     return drawn;
 }
@@ -125,7 +123,7 @@ Drawn printHtml(PrStringView source, const Text& text) {
     drawn.pages = prHtmlViewPageCount(view);
     PrLayoutPlayer* player = prLayoutPlayerCreate();
     for (uint32_t i = 0; i < drawn.pages; ++i)
-        drawn.bytes += prDrawPictureBytes(prHtmlViewPaintPage(view, i, player).picture);
+        drawn.bytes += prDrawListBytes(prHtmlViewPaintPage(view, i, player).list);
     prLayoutPlayerDestroy(player);
     prHtmlViewDestroy(view);
     prHtmlPageDestroy(page);

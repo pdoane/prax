@@ -1,4 +1,4 @@
-// Plays: their indexes, and their flattening into pictures.
+// Plays: their indexes, and their flattening into lists.
 
 #include "draw/src/draw_play.h"
 
@@ -7,20 +7,20 @@
 #include "pr/memory.h"
 
 #include "draw/src/draw_keyed.h"
-#include "draw/src/draw_picture.h"
+#include "draw/src/draw_list.h"
 
 namespace pr_impl {
 
 namespace {
 
-// Returns the depth that a play's picture nests to, or zero for none.
+// Returns the depth that a play's list nests to, or zero for none.
 uint32_t depthOf(const PrDrawPlay& play) {
-    return play.picture != nullptr ? prDrawPictureDepth(play.picture) : 0;
+    return play.list != nullptr ? prDrawListDepth(play.list) : 0;
 }
 
-// Indexes a play whose picture nests within `depth`, and the plays that fill its slots that nest within what is left of
-// it: a slot nests its fill one deeper than the scopes around it, which are at most as deep as its picture nests. A
-// fill that nests deeper is not indexed, and its slot draws nothing.
+// Indexes a play whose list nests within `depth`, and the plays that fill its slots that nest within what is left of
+// it: a slot nests its fill one deeper than the scopes around it, which are at most as deep as its list nests. A fill
+// that nests deeper is not indexed, and its slot draws nothing.
 DrawPlayIndex* indexOf(DrawPlays& plays, const PrDrawPlay& play, uint32_t depth) {
     if (plays.used == plays.indexes.count)
         plays.indexes.push(allocZeroed<DrawPlayIndex>());
@@ -31,7 +31,7 @@ DrawPlayIndex* indexOf(DrawPlays& plays, const PrDrawPlay& play, uint32_t depth)
     index->fills.clear();
     for (uint32_t i = 0; i < play.valueCount; ++i)
         index->values.insert(play.values[i].key, i);
-    index->flags = play.picture != nullptr ? prDrawPictureFacts(play.picture).flags : 0;
+    index->flags = play.list != nullptr ? prDrawListFacts(play.list).flags : 0;
     uint32_t used = depthOf(play) + 1;
     uint32_t left = depth > used ? depth - used : 0;
     for (uint32_t i = 0; i < play.slotCount; ++i) {
@@ -45,27 +45,27 @@ DrawPlayIndex* indexOf(DrawPlays& plays, const PrDrawPlay& play, uint32_t depth)
     return index;
 }
 
-// Records the items of a play into `recorder`, flattened (prDrawPlayRecord).
-void recordItems(PrDrawRecorder* recorder, const DrawPlayIndex* play, PrDrawItems items);
+// Records the items of a play into `list`, flattened (prDrawPlayRecord).
+void recordItems(PrDrawList* list, const DrawPlayIndex* play, PrDrawItems items);
 
-void recordPlay(PrDrawRecorder* recorder, const DrawPlayIndex* play) {
-    const PrDrawPicture* picture = play->play->picture;
-    if (picture == nullptr)
+void recordPlay(PrDrawList* list, const DrawPlayIndex* play) {
+    const PrDrawList* played = play->play->list;
+    if (played == nullptr)
         return;
-    if ((prDrawPictureFacts(picture).flags & (PrDrawPictureFlag_Keyed | PrDrawPictureFlag_Slots)) == 0) {
-        prDrawEmbed(recorder, picture, PrDVec2{0, 0});
+    if ((prDrawListFacts(played).flags & (PrDrawListFlag_Keyed | PrDrawListFlag_Slots)) == 0) {
+        prDrawEmbed(list, played, PrDVec2{0, 0});
         return;
     }
-    recordItems(recorder, play, prDrawPictureItems(picture));
-    // What the picture awaits, the recording awaits; its embedded pictures add theirs as they are embedded.
-    for (uint32_t i = 0; i < prDrawPictureAwaitedCount(picture); ++i) {
-        PrDrawAwaited awaited = prDrawPictureAwaited(picture, i);
-        prDrawAwait(recorder, awaited.source, awaited.ask);
+    recordItems(list, play, prDrawListItems(played));
+    // What the list awaits, the recording awaits; its embedded lists add theirs as they are embedded.
+    for (uint32_t i = 0; i < prDrawListAwaitedCount(played); ++i) {
+        PrDrawAwaited awaited = prDrawListAwaited(played, i);
+        prDrawAwait(list, awaited.source, awaited.ask);
     }
 }
 
-void recordItems(PrDrawRecorder* recorder, const DrawPlayIndex* play, PrDrawItems items) {
-    const PrDrawPictureFlags keyed = PrDrawPictureFlag_Keyed | PrDrawPictureFlag_Slots;
+void recordItems(PrDrawList* list, const DrawPlayIndex* play, PrDrawItems items) {
+    const PrDrawListFlags keyed = PrDrawListFlag_Keyed | PrDrawListFlag_Slots;
     for (PrDrawItem item : items) {
         switch (prDrawItemKind(item)) {
             case PrDrawItemKind_Slot: {
@@ -73,22 +73,22 @@ void recordItems(PrDrawRecorder* recorder, const DrawPlayIndex* play, PrDrawItem
                 const DrawPlayIndex* fill = drawPlaySlot(play, slot.key);
                 if (fill == nullptr)
                     break;
-                prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(slot.bounds)});
-                recordPlay(recorder, fill);
-                prDrawPop(recorder);
+                prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryRect(slot.bounds)});
+                recordPlay(list, fill);
+                prDrawPop(list);
                 break;
             }
             case PrDrawItemKind_Embed: {
                 const PrDrawItemEmbedDraw& embed = *prDrawItemEmbed(item);
-                if ((prDrawPictureFacts(embed.picture).flags & keyed) == 0) {
-                    drawRecordItem(recorder, item);
+                if ((prDrawListFacts(embed.list).flags & keyed) == 0) {
+                    drawRecordItem(list, item);
                     break;
                 }
-                prDrawPushTransform(recorder, PrDrawTransform{
+                prDrawPushTransform(list, PrDrawTransform{
                     .affine = prDAffine2Translate(embed.offset.x, embed.offset.y),
                 });
-                recordItems(recorder, play, prDrawPictureItems(embed.picture));
-                prDrawPop(recorder);
+                recordItems(list, play, prDrawListItems(embed.list));
+                prDrawPop(list);
                 break;
             }
             case PrDrawItemKind_Scroll: {
@@ -96,36 +96,36 @@ void recordItems(PrDrawRecorder* recorder, const DrawPlayIndex* play, PrDrawItem
                 PrDVec2 scroll{0, 0};
                 if (value != nullptr && (value->flags & PrDrawValueFlag_Scroll) != 0)
                     scroll = value->scroll;
-                prDrawPushTransform(recorder, PrDrawTransform{.affine = prDAffine2Translate(-scroll.x, -scroll.y)});
-                recordItems(recorder, play, prDrawItemChildren(item));
-                prDrawPop(recorder);
+                prDrawPushTransform(list, PrDrawTransform{.affine = prDAffine2Translate(-scroll.x, -scroll.y)});
+                recordItems(list, play, prDrawItemChildren(item));
+                prDrawPop(list);
                 break;
             }
             case PrDrawItemKind_Layer: {
                 const PrDrawLayer& layer = *prDrawItemLayer(item);
                 if (layer.key == 0 && (prDrawItemFacts(item).flags & keyed) == 0) {
-                    drawRecordItem(recorder, item);
+                    drawRecordItem(list, item);
                     break;
                 }
                 const PrDrawTransform* transform = nullptr;
                 PrDrawLayer played = drawLayerPlayed(layer, drawPlayValue(play, layer.key), &transform);
                 if (transform != nullptr)
-                    prDrawPushTransform(recorder, *transform);
-                prDrawPushLayer(recorder, &played);
-                recordItems(recorder, play, prDrawItemChildren(item));
-                prDrawPop(recorder);
+                    prDrawPushTransform(list, *transform);
+                prDrawPushLayer(list, &played);
+                recordItems(list, play, prDrawItemChildren(item));
+                prDrawPop(list);
                 if (transform != nullptr)
-                    prDrawPop(recorder);
+                    prDrawPop(list);
                 break;
             }
             default:
                 if (!prDrawItemIsScope(item) || (prDrawItemFacts(item).flags & keyed) == 0) {
-                    drawRecordItem(recorder, item);
+                    drawRecordItem(list, item);
                     break;
                 }
-                drawPushScope(recorder, item);
-                recordItems(recorder, play, prDrawItemChildren(item));
-                prDrawPop(recorder);
+                drawPushScope(list, item);
+                recordItems(list, play, prDrawItemChildren(item));
+                prDrawPop(list);
                 break;
         }
     }
@@ -165,9 +165,9 @@ const DrawPlayIndex* PR_NULLABLE drawPlaySlot(const DrawPlayIndex* index, uint64
     return at != kHashMissing ? index->fills.data[at] : nullptr;
 }
 
-PrDrawPictureFlags drawPlayFlags(const PrDrawPlay& play) {
+PrDrawListFlags drawPlayFlags(const PrDrawPlay& play) {
     DrawPlays plays{};
-    PrDrawPictureFlags flags = drawPlaysBegin(&plays, &play)->flags;
+    PrDrawListFlags flags = drawPlaysBegin(&plays, &play)->flags;
     drawPlaysReset(&plays);
     return flags;
 }
@@ -192,33 +192,31 @@ PrDrawLayer drawLayerPlayed(const PrDrawLayer& layer, const PrDrawValue* PR_NULL
 
 using namespace pr_impl;
 
-void prDrawPlayRecord(PrDrawRecorder* recorder, const PrDrawPlay* play) {
+void prDrawPlayRecord(PrDrawList* list, const PrDrawPlay* play) {
     DrawPlays plays{};
-    recordPlay(recorder, drawPlaysBegin(&plays, play));
+    recordPlay(list, drawPlaysBegin(&plays, play));
     drawPlaysReset(&plays);
 }
 
-const PrDrawPicture* PR_NULLABLE prDrawPlayPicture(const PrDrawPlay* play) {
-    if (play->picture == nullptr)
+const PrDrawList* PR_NULLABLE prDrawPlayList(const PrDrawPlay* play) {
+    if (play->list == nullptr)
         return nullptr;
-    if ((prDrawPictureFacts(play->picture).flags & (PrDrawPictureFlag_Keyed | PrDrawPictureFlag_Slots)) == 0) {
-        prDrawPictureRetain(play->picture);
-        return play->picture;
+    if ((prDrawListFacts(play->list).flags & (PrDrawListFlag_Keyed | PrDrawListFlag_Slots)) == 0) {
+        prDrawListRetain(play->list);
+        return play->list;
     }
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    prDrawPlayRecord(recorder, play);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
-    return picture;
+    PrDrawList* list = prDrawListCreate();
+    prDrawPlayRecord(list, play);
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    return frozen;
 }
 
-PrDrawPictureFacts prDrawPlayFacts(const PrDrawPlay* play) {
-    if (play->picture == nullptr)
-        return PrDrawPictureFacts{};
-    return drawKeyedPlayFacts(*play, play->picture, nullptr);
+PrDrawListFacts prDrawPlayFacts(const PrDrawPlay* play) {
+    if (play->list == nullptr)
+        return PrDrawListFacts{};
+    return drawKeyedPlayFacts(*play, play->list, nullptr);
 }
 
-PrDrawPictureFacts prDrawPlayItemFacts(const PrDrawPlay* play, const PrDrawPicture* picture, PrDrawItem item) {
-    return drawKeyedPlayFacts(*play, picture, &item);
+PrDrawListFacts prDrawPlayItemFacts(const PrDrawPlay* play, const PrDrawList* list, PrDrawItem item) {
+    return drawKeyedPlayFacts(*play, list, &item);
 }

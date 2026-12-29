@@ -1,22 +1,22 @@
-// What lib/draw's planner costs to plan draw_features' features and workloads: each drawing is recorded into a picture
-// as the draw benchmark records it, and planned for its target at the pixel ratio. A row's plan measure plans the
-// picture anew in each frame (PrDrawPlanReferenceFlag_Replan), as a cold frame does; its steady measure prepares the
-// same picture again, which reuses the frame's plan. The executor runs nothing, so the measures are the planner's and
-// the renderer core's alone. The row also counts what the plan holds.
+// What lib/draw's planner costs to plan draw_features' features and workloads: each drawing is recorded into a list as
+// the draw benchmark records it, and planned for its target at the pixel ratio. A row's plan measure plans the list
+// anew in each frame (PrDrawPlanReferenceFlag_Replan), as a cold frame does; its steady measure prepares the same list
+// again, which reuses the frame's plan. The executor runs nothing, so the measures are the planner's and the renderer
+// core's alone. The row also counts what the plan holds.
 //
 // Where the build has lib/draw's GPU executor and the platform has a GPU device, a row's gpu frames measure renders the
-// picture with the GPU renderer as lib/draw's draw benchmark measures its frames: kSteadyFrames frames, each prepared
-// and rendered in a command buffer of its own and submitted without waiting, per frame, with the device's mean time for
-// one frame.
+// list with the GPU renderer as lib/draw's draw benchmark measures its frames: kSteadyFrames frames, each prepared and
+// rendered in a command buffer of its own and submitted without waiting, per frame, with the device's mean time for one
+// frame.
 //
-// The scenes rows measure steady frames of scenes built of every drawing's picture (Scenes): a grid in which one node's
-// picture changes each frame, the drawings in a scroll container that scrolls by whole pixels, and the grid in a layer
+// The scenes rows measure steady frames of scenes built of every drawing's list (Scenes): a grid in which one node's
+// list changes each frame, the drawings in a scroll container that scrolls by whole pixels, and the grid in a layer
 // whose opacity an override animates. A row's plan measure plans the scene anew; its steady measure prepares each
 // frame's play after the first few, which plans what the frame changes; its gpu frames measure renders the frames.
 //
-// `--images DIR` also renders each drawing's picture with the CPU renderer over the drawing's canvas, and writes it
-// into DIR as a PNG named for the row. `--plans DIR` writes the plan that the GPU renderer's frames ran for each
-// drawing into DIR (prDrawPlanDump), as a text file named for the row.
+// `--images DIR` also renders each drawing's list with the CPU renderer over the drawing's canvas, and writes it into
+// DIR as a PNG named for the row. `--plans DIR` writes the plan that the GPU renderer's frames ran for each drawing
+// into DIR (prDrawPlanDump), as a text file named for the row.
 
 #include "pr/app_display.h"
 #include "pr/draw.h"
@@ -24,7 +24,7 @@
 #if defined(PR_DRAW_PLAN_BENCH_GPU)
 #include "pr/draw_gpu.h"
 #endif
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_plan.h"
 #include "pr/draw_play.h"
 #include "pr/draw_renderer.h"
@@ -73,8 +73,8 @@ PrDrawExecutorFrame* nullFrame(PrDrawExecutor*) {
     return &frame;
 }
 
-// Renders the picture over `canvas` with the CPU renderer, and writes it to `path`.
-void writeImage(PrGpuDevice* device, const PrDrawPicture* picture, PrUVec2 extent, PrColor canvas, const std::string& path) {
+// Renders the list over `canvas` with the CPU renderer, and writes it to `path`.
+void writeImage(PrGpuDevice* device, const PrDrawList* list, PrUVec2 extent, PrColor canvas, const std::string& path) {
     PrDrawExecutor* executor = nullptr;
     PrDrawRenderer* renderer = nullptr;
     if (prDrawCpuCreate(device, nullptr, &executor) != PrStatus_Ok ||
@@ -88,7 +88,7 @@ void writeImage(PrGpuDevice* device, const PrDrawPicture* picture, PrUVec2 exten
         bytes[i + 3] = 255;
     }
     PrPixels pixels{.data = bytes.data(), .stride = size_t(extent.x) * 4, .extent = extent};
-    PrDrawPlay play{.picture = picture};
+    PrDrawPlay play{.list = list};
     if (prDrawRendererRenderPixels(renderer, &play, pixels, PrPixelFormat_Rgba8) == PrStatus_Ok)
         harnessWritePng(path.c_str(), PrPixelView{.data = bytes.data(), .stride = pixels.stride, .extent = extent});
     prDrawRendererDestroy(renderer);
@@ -166,64 +166,62 @@ struct GpuRender {
 
 #endif
 
-// The plays of the steady measures, built of draw_features' pictures, each of which a frame plays in a state of its
-// own: a grid of every drawing in which one picture changes from frame to frame; the drawings one below another in a
-// scroll scope that scrolls by whole pixels; and the grid inside a keyed layer whose opacity a compositor animates.
+// The plays of the steady measures, built of draw_features' lists, each of which a frame plays in a state of its own: a
+// grid of every drawing in which one list changes from frame to frame; the drawings one below another in a scroll scope
+// that scrolls by whole pixels; and the grid inside a keyed layer whose opacity a compositor animates.
 struct Scenes {
     static constexpr uint64_t kLayer = 1;
     static constexpr uint64_t kScroll = 2;
 
     // The grid, the grid with its first drawing changed, the scroll, and the grid in the layer.
-    const PrDrawPicture* pictures[4] = {};
+    const PrDrawList* lists[4] = {};
     PrDrawValue value{};
     PrDrawPlay play{};
 
     ~Scenes() {
-        for (const PrDrawPicture* picture : pictures)
-            prDrawPictureRelease(picture);
+        for (const PrDrawList* frozen : lists)
+            prDrawListRelease(frozen);
     }
 
-    // Records the pictures of the plays.
-    void build(const std::vector<const PrDrawPicture*>& drawings, float width, float height) {
-        PrDrawRecorder* recorder = prDrawRecorderCreate();
+    // Records the lists of the plays.
+    void build(const std::vector<const PrDrawList*>& drawings, float width, float height) {
         // A grid of every drawing, an eighth of its size.
         const uint32_t columns = 8;
         for (uint32_t s = 0; s < 2; ++s) {
-            prDrawRecorderBegin(recorder);
+            PrDrawList* list = prDrawListCreate();
             for (uint32_t i = 0; i < drawings.size(); ++i) {
                 PrDAffine2 place{
                     0.125, 0, 0, 0.125, double(i % columns) * double(width) / 8, double(i / columns) * double(height) / 8,
                 };
-                prDrawPushTransform(recorder, PrDrawTransform{.affine = place});
-                prDrawEmbed(recorder, drawings[i == 0 && s == 1 ? 1 : i], PrDVec2{0, 0});
-                prDrawPop(recorder);
+                prDrawPushTransform(list, PrDrawTransform{.affine = place});
+                prDrawEmbed(list, drawings[i == 0 && s == 1 ? 1 : i], PrDVec2{0, 0});
+                prDrawPop(list);
             }
-            pictures[s] = prDrawRecorderFinish(recorder);
+            lists[s] = prDrawListFreeze(list);
         }
         // The drawings one below another, scrolled within the render.
-        prDrawRecorderBegin(recorder);
-        prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, width, height})});
-        prDrawPushScroll(recorder, kScroll, PrRect{0, 0, 0, 700});
+        PrDrawList* list = prDrawListCreate();
+        prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, width, height})});
+        prDrawPushScroll(list, kScroll, PrRect{0, 0, 0, 700});
         for (uint32_t i = 0; i < drawings.size(); ++i)
-            prDrawEmbed(recorder, drawings[i], PrDVec2{0, double(i) * double(height)});
-        prDrawPop(recorder);
-        prDrawPop(recorder);
-        pictures[2] = prDrawRecorderFinish(recorder);
+            prDrawEmbed(list, drawings[i], PrDVec2{0, double(i) * double(height)});
+        prDrawPop(list);
+        prDrawPop(list);
+        lists[2] = prDrawListFreeze(list);
         // The grid under a layer that is a backdrop root, as a compositor's layer of animated opacity is.
-        prDrawRecorderBegin(recorder);
+        list = prDrawListCreate();
         PrDrawLayer layer = prDrawLayerDefault();
         layer.key = kLayer;
         layer.backdropRoot = true;
-        prDrawPushLayer(recorder, &layer);
-        prDrawEmbed(recorder, pictures[0], PrDVec2{0, 0});
-        prDrawPop(recorder);
-        pictures[3] = prDrawRecorderFinish(recorder);
-        prDrawRecorderDestroy(recorder);
+        prDrawPushLayer(list, &layer);
+        prDrawEmbed(list, lists[0], PrDVec2{0, 0});
+        prDrawPop(list);
+        lists[3] = prDrawListFreeze(list);
     }
 
-    // Returns the play of frame `frame` of a measure: 0 changes one picture, 1 scrolls, 2 animates the layer's opacity.
+    // Returns the play of frame `frame` of a measure: 0 changes one list, 1 scrolls, 2 animates the layer's opacity.
     const PrDrawPlay& at(uint32_t measure, uint32_t frame) {
-        play = PrDrawPlay{.picture = pictures[measure == 0 ? frame % 2 : measure == 1 ? 2 : 3]};
+        play = PrDrawPlay{.list = lists[measure == 0 ? frame % 2 : measure == 1 ? 2 : 3]};
         if (measure == 1) {
             // Down and back by 7 pixels a frame, within a viewport.
             uint32_t step = frame % 200;
@@ -285,14 +283,13 @@ int main(int argc, char** argv) {
 #endif
     std::printf("[");
     bool first = true;
-    // The features, whose pictures the scenes are built of, then the workloads.
+    // The features, whose lists the scenes are built of, then the workloads.
     struct Collection {
         const char* name;
         const Array<Drawing>& drawings;
     };
     const Collection collections[] = {{"features", allFeatures()}, {"workloads", workloadDrawings()}};
-    std::vector<const PrDrawPicture*> pictures;
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    std::vector<const PrDrawList*> lists;
     for (const Collection& collection : collections) {
         for (uint32_t d = 0; d < collection.drawings.count(); ++d) {
             const Drawing& drawing = collection.drawings[d];
@@ -300,21 +297,21 @@ int main(int argc, char** argv) {
             bool wanted = names.empty();
             for (const char* name : names)
                 wanted = wanted || row.find(name) != std::string::npos;
-            prDrawRecorderBegin(recorder);
+            PrDrawList* list = prDrawListCreate();
             double ratio = double(pixelRatio);
-            prDrawPushTransform(recorder, PrDrawTransform{.affine = PrDAffine2{ratio, 0, 0, ratio, 0, 0}});
+            prDrawPushTransform(list, PrDrawTransform{.affine = PrDAffine2{ratio, 0, 0, ratio, 0, 0}});
             PrAppDisplay display = prAppDisplayDefault();
             display.pixelRatio = pixelRatio;
-            drawDrawing(drawing, recorder, shaper, nullptr, display, nullptr, kWidth, kHeight, 0);
-            prDrawPop(recorder);
-            const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-        // Every feature is a picture of the scenes, which the rows that are not wanted measure no more of.
-            pictures.push_back(picture);
+            drawDrawing(drawing, list, shaper, nullptr, display, nullptr, kWidth, kHeight, 0);
+            prDrawPop(list);
+            const PrDrawList* frozen = prDrawListFreeze(list);
+        // Every feature is a list of the scenes, which the rows that are not wanted measure no more of.
+            lists.push_back(frozen);
             if (!wanted)
                 continue;
-            PrDrawPlay play{.picture = picture};
+            PrDrawPlay play{.list = frozen};
             if (images != nullptr)
-                writeImage(device, picture, extent, drawingCanvas(drawing), std::string(images) + "/" + row + ".png");
+                writeImage(device, frozen, extent, drawingCanvas(drawing), std::string(images) + "/" + row + ".png");
             auto prepare = [&] {
                 PrGpuCommands* commands = nullptr;
                 prGpuCommandsBegin(device, nullptr, &commands);
@@ -371,7 +368,7 @@ int main(int argc, char** argv) {
     // the frame changes.
     const char* sceneRows[3] = {"scenes 01 one-change", "scenes 02 scroll", "scenes 03 opacity"};
     Scenes scenes;
-    scenes.build(std::vector<const PrDrawPicture*>(pictures.begin(), pictures.begin() + allFeatures().count()),
+    scenes.build(std::vector<const PrDrawList*>(lists.begin(), lists.begin() + allFeatures().count()),
         kWidth * pixelRatio, kHeight * pixelRatio);
     for (uint32_t m = 0; m < 3; ++m) {
         std::string row = sceneRows[m];
@@ -432,9 +429,8 @@ int main(int argc, char** argv) {
             row.c_str(), plan.instructions, steady.instructions, stats.plan.draws, stats.plan.passes,
             stats.plan.surfaces, stats.plan.keptSurfaces);
     }
-    for (const PrDrawPicture* picture : pictures)
-        prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    for (const PrDrawList* frozen : lists)
+        prDrawListRelease(frozen);
     std::printf("]\n");
     prTextShaperDestroy(shaper);
     prDrawFrameDestroy(frame);

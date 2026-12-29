@@ -31,7 +31,7 @@ constexpr PrDrawColorStop kTwo[] = {
     {.offset = 1, .color = PrColor{1, 0.85f, 0.3f, 1}},
 };
 
-void linearGradients(PrDrawRecorder* recorder, float width, float height, double) {
+void linearGradients(PrDrawList* list, float width, float height, double) {
     Grid grid{width, height, 4, 3};
     PrDrawExtend extends[] = {PrDrawExtend_Pad, PrDrawExtend_Reflect, PrDrawExtend_Repeat, PrDrawExtend_None};
     for (uint32_t i = 0; i < 4; ++i) {
@@ -39,7 +39,7 @@ void linearGradients(PrDrawRecorder* recorder, float width, float height, double
         float third = prRectWidth(c) / 3;
         PrDrawBrush brush = prDrawBrushLinear(PrVec2{c.left + third, c.top}, PrVec2{c.left + 2 * third, c.top}, kTwo, 2);
         brush.extend = extends[i];
-        prDrawShape(recorder, prDrawGeometryRect(c), {.brush = &brush});
+        prDrawShape(list, prDrawGeometryRect(c), {.brush = &brush});
     }
     // Hard stops, hints, many stops.
     PrRect c = grid.at(4);
@@ -52,7 +52,7 @@ void linearGradients(PrDrawRecorder* recorder, float width, float height, double
         {.offset = 1, .color = kBlue},
     };
     PrDrawBrush brush = prDrawBrushLinear(PrVec2{c.left, c.top}, PrVec2{c.right, c.top}, hard, 6);
-    prDrawShape(recorder, prDrawGeometryRect(c), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryRect(c), {.brush = &brush});
     c = grid.at(5);
     for (uint32_t k = 0; k < 4; ++k) {
         float band = prRectHeight(c) / 4;
@@ -62,31 +62,31 @@ void linearGradients(PrDrawRecorder* recorder, float width, float height, double
         };
         PrRect r{c.left, c.top + band * float(k), c.right, c.top + band * float(k + 1)};
         brush = prDrawBrushLinear(PrVec2{c.left, 0}, PrVec2{c.right, 0}, hinted, 2);
-        prDrawShape(recorder, prDrawGeometryRect(r), {.brush = &brush});
+        prDrawShape(list, prDrawGeometryRect(r), {.brush = &brush});
     }
     c = grid.at(6);
     brush = prDrawBrushLinear(PrVec2{c.left, c.bottom}, PrVec2{c.right, c.top}, kRainbow, 5);
-    prDrawShape(recorder, prDrawGeometryEllipse(prRectCenter(c), PrVec2{extentOf(c) / 2, extentOf(c) / 2}), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryEllipse(prRectCenter(c), PrVec2{extentOf(c) / 2, extentOf(c) / 2}), {.brush = &brush});
     // Transparency, opacity, a stroke.
     c = grid.at(7);
     const PrDrawColorStop fade[] = {{.offset = 0, .color = withAlpha(kBlue, 0)}, {.offset = 1, .color = kBlue}};
     for (float x = c.left; x < c.right; x += 20)
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{x, c.top, x + 10, c.bottom}), {.color = kGold});
+        prDrawShape(list, prDrawGeometryRect(PrRect{x, c.top, x + 10, c.bottom}), {.color = kGold});
     brush = prDrawBrushLinear(PrVec2{c.left, 0}, PrVec2{c.right, 0}, fade, 2);
-    prDrawShape(recorder, prDrawGeometryRect(c), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryRect(c), {.brush = &brush});
     c = grid.at(8);
     for (float x = c.left; x < c.right; x += 20)
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{x, c.top, x + 10, c.bottom}), {.color = kGold});
+        prDrawShape(list, prDrawGeometryRect(PrRect{x, c.top, x + 10, c.bottom}), {.color = kGold});
     brush = prDrawBrushLinear(PrVec2{c.left, 0}, PrVec2{c.right, 0}, kRainbow, 5);
     brush.opacity = 0.5f;
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{c.left, c.top, c.right, (c.top + c.bottom) / 2}), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryRect(PrRect{c.left, c.top, c.right, (c.top + c.bottom) / 2}), {.brush = &brush});
     brush.opacity = 0.25f;
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{c.left, (c.top + c.bottom) / 2, c.right, c.bottom}), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryRect(PrRect{c.left, (c.top + c.bottom) / 2, c.right, c.bottom}), {.brush = &brush});
     c = grid.at(9);
     PrDrawStroke stroke = strokeOf(20, PrPathJoin_Round, PrPathCap_Round);
     PrPath* path = star(prRectCenter(c), extentOf(c) / 2 - 10, 5, 2);
     brush = prDrawBrushLinear(PrVec2{c.left, c.top}, PrVec2{c.right, c.bottom}, kRainbow, 5);
-    prDrawShape(recorder, prDrawGeometryPath(path, PrPathFillRule_NonZero), {.brush = &brush, .stroke = &stroke});
+    prDrawShape(list, prDrawGeometryPath(path, PrPathFillRule_NonZero), {.brush = &brush, .stroke = &stroke});
     prPathDestroy(path);
     const char* captions[] = {
         "pad over the middle third",  "reflect",
@@ -99,29 +99,29 @@ void linearGradients(PrDrawRecorder* recorder, float width, float height, double
         grid.captionAt(i, captions[i]);
 }
 
-void radialGradients(PrDrawRecorder* recorder, float width, float height, double) {
+void radialGradients(PrDrawList* list, float width, float height, double) {
     Grid grid{width, height, 3, 2};
     PrDrawExtend extends[] = {PrDrawExtend_Pad, PrDrawExtend_Reflect, PrDrawExtend_Repeat};
     for (uint32_t i = 0; i < 3; ++i) {
         PrRect c = grid.at(i);
         PrDrawBrush brush = prDrawBrushRadial(prRectCenter(c), 0, prRectCenter(c), extentOf(c) / 4, kRainbow, 5);
         brush.extend = extends[i];
-        prDrawShape(recorder, prDrawGeometryRect(c), {.brush = &brush});
+        prDrawShape(list, prDrawGeometryRect(c), {.brush = &brush});
     }
     // An off-center focal point, a cone of two circles, and an ellipse by the brush transform.
     PrRect c = grid.at(3);
     PrVec2 focal{prRectCenter(c).x - 50, prRectCenter(c).y - 50};
     PrDrawBrush brush = prDrawBrushRadial(focal, 0, prRectCenter(c), extentOf(c) / 2, kTwo, 2);
-    prDrawShape(recorder, prDrawGeometryEllipse(prRectCenter(c), PrVec2{extentOf(c) / 2, extentOf(c) / 2}), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryEllipse(prRectCenter(c), PrVec2{extentOf(c) / 2, extentOf(c) / 2}), {.brush = &brush});
     c = grid.at(4);
     brush = prDrawBrushRadial(PrVec2{c.left + 40, prRectCenter(c).y}, 15, PrVec2{c.right - 60, prRectCenter(c).y}, 50,
         kRainbow, 5);
-    prDrawShape(recorder, prDrawGeometryRect(c), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryRect(c), {.brush = &brush});
     c = grid.at(5);
     brush = prDrawBrushRadial(PrVec2{0.5f, 0.5f}, 0, PrVec2{0.5f, 0.5f}, 0.5f, kRainbow, 5);
     brush.space = PrDrawBrushSpace_ObjectBounds;
     brush.extend = PrDrawExtend_Reflect;
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{c.left, c.top + 40, c.right, c.bottom - 40}), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryRect(PrRect{c.left, c.top + 40, c.right, c.bottom - 40}), {.brush = &brush});
     const char* captions[] = {
         "pad", "reflect", "repeat", "focal point up and left",
         "a cone between two circles", "in object bounds, reflecting",
@@ -130,7 +130,7 @@ void radialGradients(PrDrawRecorder* recorder, float width, float height, double
         grid.captionAt(i, captions[i]);
 }
 
-void conicAndDiamond(PrDrawRecorder* recorder, float width, float height, double) {
+void conicAndDiamond(PrDrawList* list, float width, float height, double) {
     Grid grid{width, height, 3, 2};
     PrRect c = grid.at(0);
     PrDrawColorStop wheel[7];
@@ -143,7 +143,7 @@ void conicAndDiamond(PrDrawRecorder* recorder, float width, float height, double
         wheel[i] = PrDrawColorStop{.offset = float(i) / 6, .color = PrColor{clamp(r), clamp(g), clamp(b), 1}};
     }
     PrDrawBrush brush = prDrawBrushConic(prRectCenter(c), 0, wheel, 7);
-    prDrawShape(recorder, prDrawGeometryEllipse(prRectCenter(c), PrVec2{extentOf(c) / 2, extentOf(c) / 2}), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryEllipse(prRectCenter(c), PrVec2{extentOf(c) / 2, extentOf(c) / 2}), {.brush = &brush});
     c = grid.at(1);
     const PrDrawColorStop pie[] = {
         {.offset = 0, .color = kRed},
@@ -154,7 +154,7 @@ void conicAndDiamond(PrDrawRecorder* recorder, float width, float height, double
         {.offset = 1, .color = kBlue},
     };
     brush = prDrawBrushConic(prRectCenter(c), -kPi / 2, pie, 6);
-    prDrawShape(recorder, prDrawGeometryEllipse(prRectCenter(c), PrVec2{extentOf(c) / 2, extentOf(c) / 2}), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryEllipse(prRectCenter(c), PrVec2{extentOf(c) / 2, extentOf(c) / 2}), {.brush = &brush});
     c = grid.at(2);
     const PrDrawColorStop spokes[] = {
         {.offset = 0, .color = kInk},
@@ -162,13 +162,13 @@ void conicAndDiamond(PrDrawRecorder* recorder, float width, float height, double
         {.offset = 1, .color = kInk},
     };
     brush = prDrawBrushConic(PrVec2{c.left + 60, c.top + 60}, kPi / 4, spokes, 3);
-    prDrawShape(recorder, prDrawGeometryRect(c), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryRect(c), {.brush = &brush});
     PrDrawExtend extends[] = {PrDrawExtend_Pad, PrDrawExtend_Reflect, PrDrawExtend_Repeat};
     for (uint32_t i = 0; i < 3; ++i) {
         c = grid.at(3 + i);
         brush = prDrawBrushDiamond(prRectCenter(c), PrVec2{80, 50}, kRainbow, 5);
         brush.extend = extends[i];
-        prDrawShape(recorder, prDrawGeometryRect(c), {.brush = &brush});
+        prDrawShape(list, prDrawGeometryRect(c), {.brush = &brush});
     }
     const char* captions[] = {
         "conic color wheel", "conic hard stops from the top",
@@ -179,7 +179,7 @@ void conicAndDiamond(PrDrawRecorder* recorder, float width, float height, double
         grid.captionAt(i, captions[i]);
 }
 
-void interpolation(PrDrawRecorder* recorder, float width, float height, double) {
+void interpolation(PrDrawList* list, float width, float height, double) {
     // Rows of one gradient in each space, from a saturated blue to a saturated yellow, then red to cyan in each hue
     // direction.
     struct Row {
@@ -214,38 +214,38 @@ void interpolation(PrDrawRecorder* recorder, float width, float height, double) 
         PrDrawBrush brush = prDrawBrushLinear(PrVec2{r.left, 0}, PrVec2{r.right, 0}, stops, 2);
         brush.interpolationSpace = rows[i].space;
         brush.hueMethod = rows[i].hueMethod;
-        prDrawShape(recorder, prDrawGeometryRect(r), {.brush = &brush});
+        prDrawShape(list, prDrawGeometryRect(r), {.brush = &brush});
     }
 }
 
-void brushSpaces(PrDrawRecorder* recorder, float width, float height, double) {
+void brushSpaces(PrDrawList* list, float width, float height, double) {
     Grid grid{width, height, 3, 2};
     // One gradient in user space spanning three shapes, then in each shape's bounds, then in target pixels under a
     // rotation.
     PrDrawBrush user = prDrawBrushLinear(PrVec2{40, 0}, PrVec2{width - 40, 0}, kRainbow, 5);
     for (uint32_t i = 0; i < 3; ++i) {
         PrRect c = grid.at(i, 40);
-        prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(c, 20)), {.brush = &user});
+        prDrawShape(list, prDrawGeometryCornerRect(prCornerRectRound(c, 20)), {.brush = &user});
     }
     PrDrawBrush bounds = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{1, 0}, kRainbow, 5);
     bounds.space = PrDrawBrushSpace_ObjectBounds;
     PrRect c = grid.at(3, 40);
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{c.left, c.top, c.left + 60, c.bottom}), {.brush = &bounds});
-    prDrawShape(recorder, prDrawGeometryEllipse(PrVec2{c.left + 150, prRectCenter(c).y}, PrVec2{70, 90}), {.brush = &bounds});
+    prDrawShape(list, prDrawGeometryRect(PrRect{c.left, c.top, c.left + 60, c.bottom}), {.brush = &bounds});
+    prDrawShape(list, prDrawGeometryEllipse(PrVec2{c.left + 150, prRectCenter(c).y}, PrVec2{70, 90}), {.brush = &bounds});
     // The bounds brush turned a quarter by its transform about the unit square's center.
     c = grid.at(4, 40);
     bounds.transform = prAffine2Concat(prAffine2Concat(prAffine2Translate(PrVec2{-0.5f, -0.5f}), prAffine2Rotate(kPi / 2)),
         prAffine2Translate(PrVec2{0.5f, 0.5f}));
-    prDrawShape(recorder, prDrawGeometryRect(c), {.brush = &bounds});
+    prDrawShape(list, prDrawGeometryRect(c), {.brush = &bounds});
     c = grid.at(5, 40);
     PrDrawBrush inTarget = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{40, 0}, kTwo, 2);
     inTarget.space = PrDrawBrushSpace_Target;
     inTarget.extend = PrDrawExtend_Reflect;
-    prDrawPushTransform(recorder, PrDrawTransform{
+    prDrawPushTransform(list, PrDrawTransform{
         .affine = prDAffine2FromAffine2(prAffine2Concat(prAffine2Rotate(0.4f), prAffine2Translate(prRectCenter(c)))),
     });
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{-80, -80, 80, 80}), {.brush = &inTarget});
-    prDrawPop(recorder);
+    prDrawShape(list, prDrawGeometryRect(PrRect{-80, -80, 80, 80}), {.brush = &inTarget});
+    prDrawPop(list);
     for (uint32_t i = 0; i < 3; ++i)
         grid.captionAt(i, "one user-space gradient across three shapes", 40);
     grid.captionAt(3, "in each shape's bounds", 40);
@@ -253,7 +253,7 @@ void brushSpaces(PrDrawRecorder* recorder, float width, float height, double) {
     grid.captionAt(5, "target space: still under a rotation", 40);
 }
 
-void images(PrDrawRecorder* recorder, float width, float height, double) {
+void images(PrDrawList* list, float width, float height, double) {
     const PrTextureSource* card = testCard();
     Grid grid{width, height, 4, 3};
     PrRect whole{0, 0, 64, 64};
@@ -263,40 +263,40 @@ void images(PrDrawRecorder* recorder, float width, float height, double) {
         PrDrawSampling_Cubic, PrDrawSampling_Mipmap,
     };
     for (uint32_t i = 0; i < 4; ++i)
-        drawImage(recorder, card, PrRect{16, 16, 40, 40}, squareIn(grid.at(i, 10), 200), samplings[i], 1);
+        drawImage(list, card, PrRect{16, 16, 40, 40}, squareIn(grid.at(i, 10), 200), samplings[i], 1);
     // Downscaled: linear aliases where mipmap does not.
     PrRect c = grid.at(4, 10);
-    drawImage(recorder, card, whole, prRectAt(PrVec2{c.left, c.top}, PrVec2{32, 32}), PrDrawSampling_Linear, 1);
-    drawImage(recorder, card, whole, PrRect{c.left, c.top + 40, c.left + 20, c.top + 60}, PrDrawSampling_Linear, 1);
-    drawImage(recorder, card, whole, PrRect{c.left + 60, c.top, c.left + 92, c.top + 32}, PrDrawSampling_Mipmap, 1);
-    drawImage(recorder, card, whole, PrRect{c.left + 60, c.top + 40, c.left + 80, c.top + 60}, PrDrawSampling_Mipmap, 1);
-    drawImage(recorder, card, whole, PrRect{c.left + 120, c.top, c.left + 240, c.top + 120}, PrDrawSampling_Linear, 1);
+    drawImage(list, card, whole, prRectAt(PrVec2{c.left, c.top}, PrVec2{32, 32}), PrDrawSampling_Linear, 1);
+    drawImage(list, card, whole, PrRect{c.left, c.top + 40, c.left + 20, c.top + 60}, PrDrawSampling_Linear, 1);
+    drawImage(list, card, whole, PrRect{c.left + 60, c.top, c.left + 92, c.top + 32}, PrDrawSampling_Mipmap, 1);
+    drawImage(list, card, whole, PrRect{c.left + 60, c.top + 40, c.left + 80, c.top + 60}, PrDrawSampling_Mipmap, 1);
+    drawImage(list, card, whole, PrRect{c.left + 120, c.top, c.left + 240, c.top + 120}, PrDrawSampling_Linear, 1);
     // Rotated, tinted, translucent, a source rectangle, stretched.
     c = grid.at(5, 10);
-    prDrawPushTransform(recorder, PrDrawTransform{
+    prDrawPushTransform(list, PrDrawTransform{
         .affine = prDAffine2FromAffine2(prAffine2Concat(prAffine2Rotate(0.5f), prAffine2Translate(prRectCenter(c)))),
     });
-    drawImage(recorder, card, whole, PrRect{-70, -70, 70, 70}, PrDrawSampling_Linear, 1);
-    prDrawPop(recorder);
+    drawImage(list, card, whole, PrRect{-70, -70, 70, 70}, PrDrawSampling_Linear, 1);
+    prDrawPop(list);
     c = grid.at(6, 10);
-    drawImage(recorder, card, whole, squareIn(c, 180), PrDrawSampling_Linear, 0.5f);
+    drawImage(list, card, whole, squareIn(c, 180), PrDrawSampling_Linear, 0.5f);
     c = grid.at(7, 10);
-    drawImage(recorder, card, PrRect{0, 0, 32, 32}, squareIn(c, 180), PrDrawSampling_Linear, 1);
+    drawImage(list, card, PrRect{0, 0, 32, 32}, squareIn(c, 180), PrDrawSampling_Linear, 1);
     c = grid.at(8, 10);
-    drawImage(recorder, card, whole, inset(c, 20), PrDrawSampling_Linear, 1);
+    drawImage(list, card, whole, inset(c, 20), PrDrawSampling_Linear, 1);
     // Decoded through lib/image, and as the brush of a shape other than its rectangle.
     c = grid.at(9, 10);
     if (const PrTextureSource* decoded = decodedCard())
-        drawImage(recorder, decoded, whole, squareIn(c, 180), PrDrawSampling_Linear, 1);
+        drawImage(list, decoded, whole, squareIn(c, 180), PrDrawSampling_Linear, 1);
     c = grid.at(10, 10);
     PrRect rounded = squareIn(c, 180);
     PrDrawSource cardSource = imageSource(card, whole);
     PrDrawBrush cardBrush = prDrawBrushImage(cardSource, rounded, PrDrawSampling_Linear);
-    prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(rounded, 40)), {.brush = &cardBrush});
+    prDrawShape(list, prDrawGeometryCornerRect(prCornerRectRound(rounded, 40)), {.brush = &cardBrush});
     c = grid.at(11, 10);
     PrRect offset{c.left + 0.5f, c.top + 0.5f, c.left + 128.5f, c.top + 128.5f};
     PrDrawBrush nearest = prDrawBrushImage(imageSource(card, whole), offset, PrDrawSampling_Nearest);
-    prDrawShape(recorder, prDrawGeometryRect(offset), {.brush = &nearest, .edges = PrDrawEdges_Aliased});
+    prDrawShape(list, prDrawGeometryRect(offset), {.brush = &nearest, .edges = PrDrawEdges_Aliased});
     const char* captions[] = {
         "nearest",
         "linear",
@@ -315,7 +315,7 @@ void images(PrDrawRecorder* recorder, float width, float height, double) {
         grid.captionAt(i, captions[i], 10);
 }
 
-void imageBrushes(PrDrawRecorder* recorder, float width, float height, double) {
+void imageBrushes(PrDrawList* list, float width, float height, double) {
     const PrTextureSource* tile = smallTile();
     Grid grid{width, height, 4, 2};
     PrDrawExtend modes[] = {PrDrawExtend_None, PrDrawExtend_Pad, PrDrawExtend_Repeat, PrDrawExtend_Reflect};
@@ -335,14 +335,14 @@ void imageBrushes(PrDrawRecorder* recorder, float width, float height, double) {
                 prAffine2Translate(center));
             brush.image.sampling = PrDrawSampling_Nearest;
         }
-        prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(c, 16)), {.brush = &brush});
+        prDrawShape(list, prDrawGeometryCornerRect(prCornerRectRound(c, 16)), {.brush = &brush});
         const char* names[] = {"none", "clamp", "repeat", "reflect"};
         String text = format("{}{}", names[i % 4], i >= 4 ? ", spaced, turned, nearest" : "");
         grid.captionAt(i, text, 20);
     }
 }
 
-void nineSlices(PrDrawRecorder* recorder, float width, float height, double) {
+void nineSlices(PrDrawList* list, float width, float height, double) {
     const PrTextureSource* frame = frameImage();
     Grid grid{width, height, 4, 2};
     PrDrawSliceMode modes[] = {
@@ -360,7 +360,7 @@ void nineSlices(PrDrawRecorder* recorder, float width, float height, double) {
         slices.vertical = modes[i % 4];
         slices.center = i < 4;
         PrRect destination = i < 4 ? inset(c, 10) : PrRect{c.left, c.top + 30, c.right, c.bottom - 30};
-        drawNineSlice(recorder, frame, &slices, destination, PrDrawSampling_Nearest, kWhite);
+        drawNineSlice(list, frame, &slices, destination, PrDrawSampling_Nearest, kWhite);
         const char* names[] = {"stretch", "repeat", "round", "space"};
         String text = format("{}{}", names[i % 4], i < 4 ? ", center" : ", no center, wider");
         grid.captionAt(i, text, 20);
@@ -368,20 +368,20 @@ void nineSlices(PrDrawRecorder* recorder, float width, float height, double) {
 }
 
 // Returns a 60-unit square of a diagonal gradient, of the kind that CSS makes for border-image-source.
-const PrDrawPicture* gradientSquare() {
-    PrDrawRecorder* recorder = pictureBegin();
+const PrDrawList* gradientSquare() {
+    PrDrawList* list = prDrawListCreate();
     const PrDrawColorStop stops[] = {
         {.offset = 0, .color = kRed},
         {.offset = 0.5f, .color = kGold},
         {.offset = 1, .color = kBlue},
     };
     PrDrawBrush brush = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{60, 60}, stops, 3);
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, 60, 60}), {.brush = &brush});
-    return pictureEnd(recorder);
+    prDrawShape(list, prDrawGeometryRect(PrRect{0, 0, 60, 60}), {.brush = &brush});
+    return prDrawListFreeze(list);
 }
 
 // Pushes a group over the cell whose filter is the single node, and releases the caller's reference.
-void pushNodeFilter(PrDrawRecorder* recorder, PrRect cell, const PrDrawFilterNode& node) {
+void pushNodeFilter(PrDrawList* list, PrRect cell, const PrDrawFilterNode& node) {
     PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
     prDrawFilterBuilderAdd(builder, &node);
     const PrDrawFilter* filter = nullptr;
@@ -390,14 +390,14 @@ void pushNodeFilter(PrDrawRecorder* recorder, PrRect cell, const PrDrawFilterNod
     PrDrawLayer group = prDrawLayerDefault();
     group.bounds = cell;
     group.filter = filter;
-    prDrawPushLayer(recorder, &group);
+    prDrawPushLayer(list, &group);
     prDrawFilterRelease(filter);
 }
 
-void listSources(PrDrawRecorder* recorder, float width, float height, double) {
+void listSources(PrDrawList* list, float width, float height, double) {
     Grid grid{width, height, 3, 2};
-    const PrDrawPicture* gradient = gradientSquare();
-    PrDrawSource square = prDrawSourcePicture(gradient, PrRect{0, 0, 60, 60});
+    const PrDrawList* gradient = gradientSquare();
+    PrDrawSource square = prDrawSourceList(gradient, PrRect{0, 0, 60, 60});
     // Nine-slices of the gradient, as border-image slices a gradient source.
     PrDrawSliceMode modes[] = {PrDrawSliceMode_Stretch, PrDrawSliceMode_Round};
     for (uint32_t i = 0; i < 2; ++i) {
@@ -413,28 +413,28 @@ void listSources(PrDrawRecorder* recorder, float width, float height, double) {
             .sampling = PrDrawSampling_Linear,
             .slices = &slices,
         };
-        prDrawImage(recorder, &sliced, {.color = kWhite});
+        prDrawImage(list, &sliced, {.color = kWhite});
     }
     grid.captionAt(0, "a gradient list nine-sliced, stretched", 20);
     grid.captionAt(1, "the same, round", 20);
 
     // A list's area drawn as an image, at the scale at which it lands: the motif's center, magnified.
-    PrDrawSource center = prDrawSourcePicture(motif(), PrRect{10, 10, 30, 30});
+    PrDrawSource center = prDrawSourceList(motif(), PrRect{10, 10, 30, 30});
     PrRect magnified = squareIn(grid.at(2, 20), 200);
     PrDrawBrush centerBrush = prDrawBrushImage(center, magnified, PrDrawSampling_Linear);
-    prDrawShape(recorder, prDrawGeometryRect(magnified), {.brush = &centerBrush});
+    prDrawShape(list, prDrawGeometryRect(magnified), {.brush = &centerBrush});
     grid.captionAt(2, "an image brush of a list's area, magnified crisply", 20);
 
-    // A filter's image node over a picture, and a tile node repeating the motif.
+    // A filter's image node over a list, and a tile node repeating the motif.
     PrRect c = grid.at(3, 20);
     PrDrawFilterNode image{};
     image.kind = PrDrawFilterKind_Image;
     image.space = PrColorSpace_Srgb;
-    image.image.source = prDrawSourcePicture(motif(), PrRect{0, 0, 40, 40});
+    image.image.source = prDrawSourceList(motif(), PrRect{0, 0, 40, 40});
     image.image.rect = squareIn(c, 160);
     image.image.sampling = PrDrawSampling_Linear;
-    pushNodeFilter(recorder, c, image);
-    prDrawPop(recorder);
+    pushNodeFilter(list, c, image);
+    prDrawPop(list);
     grid.captionAt(3, "a filter's image node drawing a list", 20);
 
     c = grid.at(4, 20);
@@ -443,12 +443,12 @@ void listSources(PrDrawRecorder* recorder, float width, float height, double) {
     tile.space = PrColorSpace_Srgb;
     tile.inputs[0] = PrDrawFilterInput_Source;
     tile.tile = prRectAt(PrVec2{c.left, c.top}, PrVec2{44, 44});
-    pushNodeFilter(recorder, c, tile);
-    prDrawPushTransform(recorder,
+    pushNodeFilter(list, c, tile);
+    prDrawPushTransform(list,
         PrDrawTransform{.affine = prDAffine2FromAffine2(prAffine2Translate(PrVec2{c.left + 2, c.top + 2}))});
-    prDrawEmbed(recorder, motif(), PrDVec2{0, 0});
-    prDrawPop(recorder);
-    prDrawPop(recorder);
+    prDrawEmbed(list, motif(), PrDVec2{0, 0});
+    prDrawPop(list);
+    prDrawPop(list);
     grid.captionAt(4, "a tile node repeating the motif", 20);
 
     // A list brush: the gradient, tiled small.
@@ -458,27 +458,27 @@ void listSources(PrDrawRecorder* recorder, float width, float height, double) {
     tiles.image.tiles.tile = prRectAt(PrVec2{c.left, c.top}, PrVec2{30, 30});
     tiles.image.tiles.x = tiles.image.tiles.y = PrDrawExtend_Reflect;
     tiles.image.sampling = PrDrawSampling_Linear;
-    prDrawShape(recorder, prDrawGeometryEllipse(prRectCenter(c), PrVec2{extentOf(c) / 2, extentOf(c) / 2}), {.brush = &tiles});
-    grid.captionAt(5, "an image brush of the picture, reflected", 20);
-    prDrawPictureRelease(gradient);
+    prDrawShape(list, prDrawGeometryEllipse(prRectCenter(c), PrVec2{extentOf(c) / 2, extentOf(c) / 2}), {.brush = &tiles});
+    grid.captionAt(5, "an image brush of the list, reflected", 20);
+    prDrawListRelease(gradient);
 }
 
-void writePixels(PrDrawRecorder* recorder, float width, float height, double) {
+void writePixels(PrDrawList* list, float width, float height, double) {
     // Written where the device point says, regardless of the transform and clip in force.
     Grid grid{width, height, 2, 1};
     PrRect c = grid.at(0, 40);
-    prDrawShape(recorder, prDrawGeometryRect(c), {.color = kGold});
-    prDrawPushTransform(recorder, PrDrawTransform{.affine = prDAffine2FromAffine2(prAffine2Scale(PrVec2{3, 3}))});
-    prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, 10, 10})});
-    prDrawPixels(recorder, imageSource(testCard(), PrRect{0, 0, float(kTestCardSize), float(kTestCardSize)}),
+    prDrawShape(list, prDrawGeometryRect(c), {.color = kGold});
+    prDrawPushTransform(list, PrDrawTransform{.affine = prDAffine2FromAffine2(prAffine2Scale(PrVec2{3, 3}))});
+    prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, 10, 10})});
+    prDrawPixels(list, imageSource(testCard(), PrRect{0, 0, float(kTestCardSize), float(kTestCardSize)}),
         PrIVec2{int32_t(c.left) + 20, int32_t(c.top) + 20});
-    prDrawPop(recorder);
-    prDrawPop(recorder);
+    prDrawPop(list);
+    prDrawPop(list);
     c = grid.at(1, 40);
-    prDrawShape(recorder, prDrawGeometryRect(c), {.color = kBlue});
-    prDrawPixels(recorder, imageSource(smallTile(), PrRect{0, 0, float(kSmallTileSize), float(kSmallTileSize)}),
+    prDrawShape(list, prDrawGeometryRect(c), {.color = kBlue});
+    prDrawPixels(list, imageSource(smallTile(), PrRect{0, 0, float(kSmallTileSize), float(kSmallTileSize)}),
         PrIVec2{int32_t(c.left) + 40, int32_t(c.top) + 40});
-    drawImage(recorder, testCard(), PrRect{0, 0, 64, 64}, PrRect{c.left + 100, c.top + 40, c.left + 164, c.top + 104},
+    drawImage(list, testCard(), PrRect{0, 0, 64, 64}, PrRect{c.left + 100, c.top + 40, c.left + 164, c.top + 104},
         PrDrawSampling_Nearest, 1);
     grid.captionAt(0, "written under a 3x scale and a clip, which it ignores", 40);
     grid.captionAt(1, "a tile written, beside the card drawn", 40);
@@ -496,7 +496,7 @@ PrColor brighter(PrColor color, float brightness) {
 // Draws a neon tube along what `draw` records with a paint: a glow blurred in linear light and added to the wall, the
 // glass in the tube's color, and a core near white, each brighter than the last.
 template <typename Draw>
-void tube(PrDrawRecorder* recorder, PrRect bounds, PrColor hue, float brightness, Draw draw) {
+void tube(PrDrawList* list, PrRect bounds, PrColor hue, float brightness, Draw draw) {
     PrDrawFilterNode blur{};
     blur.kind = PrDrawFilterKind_Blur;
     blur.space = PrColorSpace_SrgbLinear;
@@ -509,11 +509,11 @@ void tube(PrDrawRecorder* recorder, PrRect bounds, PrColor hue, float brightness
     glow.composite = PrDrawComposite_PlusLighter;
     glow.filter = prDrawFilterCreate(builder);
     prDrawFilterBuilderDestroy(builder);
-    prDrawPushLayer(recorder, &glow);
+    prDrawPushLayer(list, &glow);
     prDrawFilterRelease(glow.filter);
     PrDrawStroke wide = strokeOf(12, PrPathJoin_Round, PrPathCap_Round);
     draw(PrDrawPaint{.color = brighter(hue, brightness * 0.8f), .stroke = &wide});
-    prDrawPop(recorder);
+    prDrawPop(list);
     PrDrawStroke glass = strokeOf(5, PrPathJoin_Round, PrPathCap_Round);
     draw(PrDrawPaint{.color = brighter(hue, brightness), .stroke = &glass});
     PrDrawStroke core = strokeOf(1.5f, PrPathJoin_Round, PrPathCap_Round);
@@ -554,8 +554,8 @@ float flicker(double time) {
 // to sRGB. A color past P3 by a negative channel keeps less chroma wherever it maps. Rec. 2020's red and magenta are
 // past P3 by a channel above SDR white, which a display's headroom can show, so they keep more chroma in HDR than in
 // SDR.
-void gamutMapping(PrDrawRecorder* recorder, float width, float height, double) {
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, width, height}), {.color = PrColor{0.12f, 0.12f, 0.13f, 1}});
+void gamutMapping(PrDrawList* list, float width, float height, double) {
+    prDrawShape(list, prDrawGeometryRect(PrRect{0, 0, width, height}), {.color = PrColor{0.12f, 0.12f, 0.13f, 1}});
     struct Sample {
         const char* name;
         PrColorSpace space;
@@ -597,15 +597,15 @@ void gamutMapping(PrDrawRecorder* recorder, float width, float height, double) {
         label(samples[r].name, PrVec2{20, y + cellHeight / 2 + 4});
         for (uint32_t c = 0; c < kColumns; ++c) {
             float x = left + cellWidth * float(c);
-            prDrawShape(recorder, prDrawGeometryRect(PrRect{x + 4, y + 4, x + cellWidth - 4, y + cellHeight - 4}),
+            prDrawShape(list, prDrawGeometryRect(PrRect{x + 4, y + 4, x + cellWidth - 4, y + cellHeight - 4}),
                 {.color = cells[c]});
         }
     }
 }
 
-void neon(PrDrawRecorder* recorder, float width, float height, double time) {
+void neon(PrDrawList* list, float width, float height, double time) {
     // A dark wall, lit a little around the sign.
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, width, height}), {.color = PrColor{0.025f, 0.025f, 0.035f, 1}});
+    prDrawShape(list, prDrawGeometryRect(PrRect{0, 0, width, height}), {.color = PrColor{0.025f, 0.025f, 0.035f, 1}});
     const PrColor pink{1, 0.18f, 0.55f, 1};
     const PrColor cyan{0.15f, 0.85f, 1, 1};
     float signHeight = height * 0.52f;
@@ -615,7 +615,7 @@ void neon(PrDrawRecorder* recorder, float width, float height, double time) {
     };
     PrDrawBrush wash = prDrawBrushRadial(PrVec2{width / 2, signHeight / 2}, 0, PrVec2{width / 2, signHeight / 2},
         width * 0.45f, light, 2);
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, width, signHeight}), {.brush = &wash});
+    prDrawShape(list, prDrawGeometryRect(PrRect{0, 0, width, signHeight}), {.brush = &wash});
 
     // The word, in outlined letters, and a heart that flickers.
     TextStyle style;
@@ -626,15 +626,15 @@ void neon(PrDrawRecorder* recorder, float width, float height, double time) {
     float heartSize = signHeight * 0.5f;
     float left = (width - advance - heartSize - 40) / 2;
     float baseline = signHeight * 0.68f;
-    tube(recorder, PrRect{left, baseline - style.size * 0.6f, left + advance, baseline}, cyan, 2, [&](PrDrawPaint paint) {
+    tube(list, PrRect{left, baseline - style.size * 0.6f, left + advance, baseline}, cyan, 2, [&](PrDrawPaint paint) {
         TextStyle stroked = style;
         stroked.paint = paint;
-        drawText(recorder, stroked, "neon", PrVec2{left, baseline});
+        drawText(list, stroked, "neon", PrVec2{left, baseline});
     });
     PrRect square{left + advance + 40, baseline - heartSize * 0.95f, left + advance + 40 + heartSize, baseline};
     PrPath* shape = heart(square);
-    tube(recorder, square, pink, 3 * flicker(time),
-        [&](PrDrawPaint paint) { prDrawShape(recorder, prDrawGeometryPath(shape, PrPathFillRule_NonZero), paint); });
+    tube(list, square, pink, 3 * flicker(time),
+        [&](PrDrawPaint paint) { prDrawShape(list, prDrawGeometryPath(shape, PrPathFillRule_NonZero), paint); });
     prPathDestroy(shape);
 
     // A ramp from SDR white to sixteen times it, in doublings. A display shows it flat past its headroom.
@@ -644,14 +644,14 @@ void neon(PrDrawRecorder* recorder, float width, float height, double time) {
     for (uint32_t i = 0; i < 5; ++i)
         stops[i] = PrDrawColorStop{.offset = float(i) / 4, .color = brighter(kWhite, float(1u << i))};
     PrDrawBrush brightness = prDrawBrushLinear(PrVec2{ramp.left, 0}, PrVec2{ramp.right, 0}, stops, 5);
-    prDrawShape(recorder, prDrawGeometryRect(ramp), {.brush = &brightness});
+    prDrawShape(list, prDrawGeometryRect(ramp), {.brush = &brightness});
     PrDrawStroke hairline = hairlineStroke();
     for (uint32_t i = 0; i < 5; ++i) {
         float x = ramp.left + prRectWidth(ramp) * float(i) / 4;
         PrPath* tick = prPathCreate();
         prPathMoveTo(tick, PrVec2{x, ramp.bottom});
         prPathLineTo(tick, PrVec2{x, ramp.bottom + 6});
-        prDrawShape(recorder, prDrawGeometryPath(tick, PrPathFillRule_NonZero), {.color = kGray, .stroke = &hairline});
+        prDrawShape(list, prDrawGeometryPath(tick, PrPathFillRule_NonZero), {.color = kGray, .stroke = &hairline});
         prPathDestroy(tick);
         String text = format("{}x white", 1u << i);
         label(text, PrVec2{x - (i == 4 ? 48.0f : i == 0 ? 0.0f : 20.0f), ramp.bottom + 20});
@@ -680,10 +680,10 @@ void neon(PrDrawRecorder* recorder, float width, float height, double time) {
             float x = 160 + float(c) * (width - 200) / 3;
             float w = (width - 200) / 3 - 16;
             PrRect swatch{x, y + 4, x + w, y + rowHeight - 4};
-            prDrawShape(recorder,
+            prDrawShape(list,
                 prDrawGeometryRect(PrRect{swatch.left, swatch.top, (swatch.left + swatch.right) / 2, swatch.bottom}),
                 {.color = wide});
-            prDrawShape(recorder,
+            prDrawShape(list,
                 prDrawGeometryRect(PrRect{(swatch.left + swatch.right) / 2, swatch.top, swatch.right, swatch.bottom}),
                 {.color = clipped});
         }

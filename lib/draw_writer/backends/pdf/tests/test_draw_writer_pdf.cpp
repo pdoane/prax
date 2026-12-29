@@ -228,10 +228,9 @@ bool upperHex(PrStringView text) {
     return true;
 }
 
-// Appends the glyph runs that `picture` draws, and those of the pictures that it embeds, in order. They point into the
-// pictures.
-void appendRuns(const PrDrawPicture* picture, Array<const PrFontGlyphRun*>& out) {
-    harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace&) {
+// Appends the glyph runs that `list` draws, and those of the lists that it embeds, in order. They point into the lists.
+void appendRuns(const PrDrawList* list, Array<const PrFontGlyphRun*>& out) {
+    harnessWalkList(list, [&](PrDrawItem item, const PrDrawPlace&) {
         if (prDrawItemKind(item) == PrDrawItemKind_Glyphs)
             out.push(&prDrawItemGlyphs(item)->run);
     });
@@ -241,12 +240,12 @@ void appendRuns(const PrDrawPicture* picture, Array<const PrFontGlyphRun*>& out)
 String readText(const Pdf& pdf) {
     PrPdfDocument* document = nullptr;
     REQUIRE(prPdfDocumentCreate(pdf.file, nullptr, &document) == PrStatus_Ok);
-    Picture drawn([&](PrDrawRecorder* r) {
+    Recorded drawn([&](PrDrawList* r) {
         PrPdfDrawOptions options = prPdfDrawOptionsDefault();
         prPdfPageDraw(document, 0, &options, r);
     });
     Array<const PrFontGlyphRun*> runs;
-    appendRuns(drawn.picture, runs);
+    appendRuns(drawn.list, runs);
     String text;
     for (const PrFontGlyphRun* run : runs)
         text.append(run->text);
@@ -282,7 +281,7 @@ bool markedContentValid(PrStringView content) {
 }
 
 // Records a mark of each key from `first` to `last`, each over a rect of its own, down the page.
-void markRects(PrDrawRecorder* r, uint64_t first, uint64_t last) {
+void markRects(PrDrawList* r, uint64_t first, uint64_t last) {
     for (uint64_t key = first; key <= last; ++key) {
         prDrawPushMark(r, key);
         rect(r, PrRect{0, float(key) * 10, 10, float(key) * 10 + 5}, PrColor{0, 0, 0, 1});
@@ -318,8 +317,8 @@ TEST_CASE("the PDF writer's header compiles as C") {
 }
 
 TEST_CASE("a page's content is in px with y down, scaled to points") {
-    Picture picture([](PrDrawRecorder* r) { rect(r, PrRect{10, 10, 30, 20}, PrColor{1, 0, 0, 1}); });
-    PrDrawWriterPage page = picture.page(PrVec2{200, 100});
+    Recorded recorded([](PrDrawList* r) { rect(r, PrRect{10, 10, 30, 20}, PrColor{1, 0, 0, 1}); });
+    PrDrawWriterPage page = recorded.page(PrVec2{200, 100});
     Pdf pdf(&page, 1);
     String pageObject = pdf.object(pdf.find("/Type /Page "));
     CHECK(contains(pageObject, "/MediaBox [0 0 150 75]"));
@@ -332,11 +331,11 @@ TEST_CASE("a page's content is in px with y down, scaled to points") {
 }
 
 TEST_CASE("a page writes its bleed and trim boxes in points with y up, if they differ from its media box") {
-    Picture picture([](PrDrawRecorder*) {});
+    Recorded recorded([](PrDrawList*) {});
     PrDrawWriterPage pages[3] = {
-        picture.page(PrVec2{200, 100}, PrRect{8, 8, 192, 92}, PrRect{16, 12, 184, 92}),
-        picture.page(PrVec2{200, 100}, PrRect{0, 0, 200, 100}, PrRect{8, 8, 192, 92}),
-        picture.page(PrVec2{200, 100}),
+        recorded.page(PrVec2{200, 100}, PrRect{8, 8, 192, 92}, PrRect{16, 12, 184, 92}),
+        recorded.page(PrVec2{200, 100}, PrRect{0, 0, 200, 100}, PrRect{8, 8, 192, 92}),
+        recorded.page(PrVec2{200, 100}),
     };
     Pdf pdf(pages, 3);
     // The pages' objects, in the order of the pages.
@@ -355,11 +354,11 @@ TEST_CASE("a page writes its bleed and trim boxes in points with y up, if they d
 }
 
 TEST_CASE("streams are compressed with the writer's codec") {
-    Picture picture([](PrDrawRecorder* r) {
+    Recorded recorded([](PrDrawList* r) {
         for (int i = 0; i < 20; ++i)
             rect(r, PrRect{float(i), 0, float(i) + 1, 10}, PrColor{0, 0, 0, 1});
     });
-    PrDrawWriterPage page = picture.page(PrVec2{100, 100});
+    PrDrawWriterPage page = recorded.page(PrVec2{100, 100});
     Pdf pdf(&page, 1, nullptr, true);
     size_t pageObject = pdf.find("/Type /Page ");
     String raw = pdf.object(pdf.referenced(pdf.object(pageObject), "/Contents"));
@@ -373,14 +372,14 @@ TEST_CASE("streams are compressed with the writer's codec") {
 }
 
 TEST_CASE("a writer with a pool compresses streams on its threads, and writes the same file") {
-    Array<Picture*> pictures;
+    Array<Recorded*> recordings;
     Array<PrDrawWriterPage> pages;
     for (int i = 0; i < 150; ++i) {
-        pictures.push(create<Picture>([i](PrDrawRecorder* r) {
+        recordings.push(create<Recorded>([i](PrDrawList* r) {
             for (int k = 0; k < 20; ++k)
                 rect(r, PrRect{float(k), float(i), float(k) + 1, 10}, PrColor{0, 0, 0, 1});
         }));
-        pages.push(pictures.last()->page(PrVec2{100, 100}));
+        pages.push(recordings.last()->page(PrVec2{100, 100}));
     }
     PrTaskPool* tasks = prTaskPoolCreate(PrTaskPoolBackend_Default, 3);
     Pdf alone(pages.data(), pages.count(), nullptr, true);
@@ -388,13 +387,13 @@ TEST_CASE("a writer with a pool compresses streams on its threads, and writes th
     // The streams are compressed together but written in order, so the files are the same.
     CHECK(pooled.bytes == alone.bytes);
     prTaskPoolDestroy(tasks);
-    for (Picture* picture : pictures)
-        destroy(picture);
+    for (Recorded* recorded : recordings)
+        destroy(recorded);
 }
 
 TEST_CASE("a document has an identifier made from its content") {
-    Picture picture([](PrDrawRecorder* r) { rect(r, PrRect{0, 0, 10, 10}, PrColor{0, 0, 0, 1}); });
-    PrDrawWriterPage page = picture.page(PrVec2{100, 100});
+    Recorded recorded([](PrDrawList* r) { rect(r, PrRect{0, 0, 10, 10}, PrColor{0, 0, 0, 1}); });
+    PrDrawWriterPage page = recorded.page(PrVec2{100, 100});
     Pdf first(&page, 1);
     Pdf second(&page, 1);
     size_t at = prStringFind(first.trailer, "/ID [<");
@@ -403,18 +402,18 @@ TEST_CASE("a document has an identifier made from its content") {
     CHECK(upperHex(id));
     CHECK(contains(first.trailer, format("/ID [<{}> <{}>]", id, id)));
     CHECK(first.bytes == second.bytes);
-    Picture other([](PrDrawRecorder* r) { rect(r, PrRect{0, 0, 20, 20}, PrColor{0, 0, 0, 1}); });
+    Recorded other([](PrDrawList* r) { rect(r, PrRect{0, 0, 20, 20}, PrColor{0, 0, 0, 1}); });
     PrDrawWriterPage changed = other.page(PrVec2{100, 100});
     Pdf third(&changed, 1);
     CHECK(!contains(third.trailer, id));
 }
 
 TEST_CASE("an archival document is PDF/A-4: sRGB is its output intent, its metadata claims it, its images are as given") {
-    Picture picture([](PrDrawRecorder* r) {
+    Recorded recorded([](PrDrawList* r) {
         PrDrawShadow shadow{.shape = {.rect = PrRect{4, 4, 12, 12}}, .sigma = 2};
         prDrawShadow(r, &shadow, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
     });
-    PrDrawWriterPage page = picture.page(PrVec2{16, 16});
+    PrDrawWriterPage page = recorded.page(PrVec2{16, 16});
     {
         Pdf pdf(&page, 1, nullptr, true, "Doc", "en", nullptr, nullptr, true);
         String catalog = pdf.object(1);
@@ -445,7 +444,7 @@ TEST_CASE("an archival document is PDF/A-4: sRGB is its output intent, its metad
 }
 
 TEST_CASE("layers are transparency groups and alpha is a graphics state") {
-    Picture picture([](PrDrawRecorder* r) {
+    Recorded recorded([](PrDrawList* r) {
         PrDrawLayer layer = prDrawLayerDefault();
         layer.opacity = 0.5f;
         layer.blendMode = PrDrawBlendMode_Multiply;
@@ -453,7 +452,7 @@ TEST_CASE("layers are transparency groups and alpha is a graphics state") {
         rect(r, PrRect{0, 0, 10, 10}, PrColor{0, 0, 1, 0.25f});
         prDrawPop(r);
     });
-    PrDrawWriterPage page = picture.page(PrVec2{20, 20});
+    PrDrawWriterPage page = recorded.page(PrVec2{20, 20});
     Pdf pdf(&page, 1);
     size_t form = pdf.find("/Subtype /Form");
     REQUIRE(form != 0);
@@ -470,11 +469,11 @@ TEST_CASE("gradients are shading patterns") {
         {.offset = 1, .color = PrColor{0, 0, 1, 1}},
     };
     PrDrawBrush brush = prDrawBrushRadial(PrVec2{5, 5}, 0, PrVec2{10, 10}, 10, stops, 2);
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         PrDrawGeometry g = prDrawGeometryRect(PrRect{0, 0, 20, 20});
         prDrawShape(r, g, PrDrawPaint{.brush = &brush});
     });
-    PrDrawWriterPage page = picture.page(PrVec2{20, 20});
+    PrDrawWriterPage page = recorded.page(PrVec2{20, 20});
     Pdf pdf(&page, 1);
     size_t pattern = pdf.find("/PatternType 2");
     REQUIRE(pattern != 0);
@@ -486,11 +485,11 @@ TEST_CASE("gradients are shading patterns") {
 }
 
 TEST_CASE("what PDF cannot draw is rasterized into an image with a soft mask") {
-    Picture picture([](PrDrawRecorder* r) {
+    Recorded recorded([](PrDrawList* r) {
         PrDrawShadow shadow{.shape = {.rect = PrRect{4, 4, 12, 12}}, .sigma = 2};
         prDrawShadow(r, &shadow, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
     });
-    PrDrawWriterPage page = picture.page(PrVec2{16, 16});
+    PrDrawWriterPage page = recorded.page(PrVec2{16, 16});
     Pdf pdf(&page, 1);
     size_t image = pdf.find("/Subtype /Image /ColorSpace /DeviceRGB");
     REQUIRE(image != 0);
@@ -503,7 +502,7 @@ TEST_CASE("a page writes its rasterizer's textures as images, among the images o
     const uint8_t texels[8] = {255, 0, 0, 255, 0, 0, 255, 255};
     const PrTextureSource* image =
         prTextureSourceCreateCopy(PrPixelView{texels, 8, {2, 1}}, PrPixelFormat_Rgba8, PrTextureAlpha_Straight);
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         // The texture is on the memory device that the rasterizer renders on, whose texels the writer reads in place.
         PrDrawBrush brush = prDrawBrushImage(harnessMemoryTexture(image, PrRect{0, 0, 2, 1}), PrRect{0, 0, 8, 4},
             PrDrawSampling_Nearest);
@@ -515,7 +514,7 @@ TEST_CASE("a page writes its rasterizer's textures as images, among the images o
         prDrawShadow(r, &second, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
     });
     prTextureSourceRelease(image);
-    PrDrawWriterPage page = picture.page(PrVec2{32, 24});
+    PrDrawWriterPage page = recorded.page(PrVec2{32, 24});
     Pdf pdf(&page, 1);
     String content = pdf.pageContent();
     CHECK(contains(content, "/I0 Do"));
@@ -534,10 +533,10 @@ TEST_CASE("text is a subset font that maps back to the run's characters") {
     PrFontGlyph glyphs[2] = {{h, PrVec2{0, 0}}, {i, PrVec2{12, 0}}};
     uint32_t clusters[2] = {0, 1};
     PrFontGlyphRun run{.font = font, .size = 20, .glyphs = glyphs, .glyphCount = 2, .text = "Hi", .clusters = clusters};
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         prDrawGlyphs(r, &run, PrVec2{4, 30}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
     });
-    PrDrawWriterPage page = picture.page(PrVec2{60, 40});
+    PrDrawWriterPage page = recorded.page(PrVec2{60, 40});
     Pdf pdf(&page, 1, nullptr, true);
     size_t type0 = pdf.find("/Subtype /Type0");
     REQUIRE(type0 != 0);
@@ -575,13 +574,13 @@ TEST_CASE("runs of text share a text object, which starts each line by Td") {
     // Two glyphs where the font's width places them, and a third raised off the line, as a superscript is.
     PrFontGlyph glyphs[3] = {{a, PrVec2{0, 0}}, {a, PrVec2{width, 0}}, {a, PrVec2{2 * width, -4}}};
     PrFontGlyphRun run{.font = font, .size = 10, .glyphs = glyphs, .glyphCount = 3};
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         prDrawGlyphs(r, &run, PrVec2{5, 20}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
         PrFontGlyphRun first = run;
         first.glyphCount = 1;
         prDrawGlyphs(r, &first, PrVec2{5, 34}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
     });
-    PrDrawWriterPage page = picture.page(PrVec2{60, 60});
+    PrDrawWriterPage page = recorded.page(PrVec2{60, 60});
     Pdf pdf(&page, 1);
     String content = pdf.pageContent();
     CHECK(contains(content, format("0 0 0 rg\nBT\n/F0 10 Tf\n1 0 0 -1 5 20 Tm\n[<{:04X}{:04X}>]TJ\n", a, a)));
@@ -622,11 +621,11 @@ TEST_CASE("lib/pdf reads the text of the runs back from the glyphs that their fo
         .text = "fi",
         .clusters = ligatureClusters,
     };
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         prDrawGlyphs(r, &run, PrVec2{4, 30}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
         prDrawGlyphs(r, &fi, PrVec2{4, 60}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
     });
-    PrDrawWriterPage page = picture.page(PrVec2{100, 80});
+    PrDrawWriterPage page = recorded.page(PrVec2{100, 80});
     Pdf pdf(&page, 1, nullptr, true);
     CHECK(readText(pdf) == "Hellofi");
     prFontRelease(font);
@@ -639,14 +638,14 @@ TEST_CASE("a run whose glyphs do not map back to its text carries it as replacem
     PrFontGlyph glyphs[1] = {{f, PrVec2{0, 0}}};
     uint32_t clusters[1] = {0};
     PrFontGlyphRun run{.font = font, .size = 20, .glyphs = glyphs, .glyphCount = 1, .text = "fi", .clusters = clusters};
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         prDrawGlyphs(r, &run, PrVec2{4, 30}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
         // A second run shows the same glyph as the one character it is.
         PrFontGlyphRun single = run;
         single.text = "f";
         prDrawGlyphs(r, &single, PrVec2{30, 30}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
     });
-    PrDrawWriterPage page = picture.page(PrVec2{60, 40});
+    PrDrawWriterPage page = recorded.page(PrVec2{60, 40});
     Pdf pdf(&page, 1);
     String content = pdf.pageContent();
     CHECK(!contains(content, "/Span<</ActualText(fi)>>BDC"));
@@ -655,7 +654,7 @@ TEST_CASE("a run whose glyphs do not map back to its text carries it as replacem
 }
 
 TEST_CASE("a tagged document joins its marks to its structure") {
-    Picture picture([](PrDrawRecorder* r) {
+    Recorded recorded([](PrDrawList* r) {
         rect(r, PrRect{0, 0, 100, 100}, PrColor{0.5f, 0.5f, 0.5f, 1});
         prDrawPushMark(r, 101);
         rect(r, PrRect{10, 10, 90, 20}, PrColor{0, 0, 0, 1});
@@ -667,7 +666,7 @@ TEST_CASE("a tagged document joins its marks to its structure") {
         rect(r, PrRect{10, 50, 50, 60}, PrColor{0, 0, 0, 1});
         prDrawPop(r);
     });
-    PrDrawWriterPage page = picture.page(PrVec2{100, 100});
+    PrDrawWriterPage page = recorded.page(PrVec2{100, 100});
     PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
     PrSemanticNodeDesc heading = structureDesc(PrSemanticStructure_Hn);
     heading.level = 1;
@@ -725,8 +724,8 @@ TEST_CASE("a tagged document joins its marks to its structure") {
 }
 
 TEST_CASE("a table's summary and its cells' headers are attributes, and headings keep levels past six") {
-    Picture first([](PrDrawRecorder* r) { markRects(r, 1, 4); });
-    Picture second([](PrDrawRecorder* r) {
+    Recorded first([](PrDrawList* r) { markRects(r, 1, 4); });
+    Recorded second([](PrDrawList* r) {
         prDrawPushMark(r, 5);
         rect(r, PrRect{0, 0, 10, 10}, PrColor{0, 0, 0, 1});
         prDrawPop(r);
@@ -774,8 +773,8 @@ TEST_CASE("a table's summary and its cells' headers are attributes, and headings
 }
 
 TEST_CASE("a list's content that no item holds is an item's body, and a quotation that holds a list is a block") {
-    Picture picture([](PrDrawRecorder* r) { markRects(r, 1, 3); });
-    PrDrawWriterPage page = picture.page(PrVec2{100, 100});
+    Recorded recorded([](PrDrawList* r) { markRects(r, 1, 3); });
+    PrDrawWriterPage page = recorded.page(PrVec2{100, 100});
     PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
     auto append = [&](PrSemanticNode parent, PrSemanticStructure type) {
         PrSemanticNodeDesc desc = structureDesc(type);
@@ -807,8 +806,8 @@ TEST_CASE("a list's content that no item holds is an item's body, and a quotatio
 }
 
 TEST_CASE("tagged output takes the forms that PDF/UA-2 requires, and claims it if its content gives what it needs") {
-    Picture picture([](PrDrawRecorder* r) { markRects(r, 1, 9); });
-    PrDrawWriterPage page = picture.page(PrVec2{100, 100});
+    Recorded recorded([](PrDrawList* r) { markRects(r, 1, 9); });
+    PrDrawWriterPage page = recorded.page(PrVec2{100, 100});
     PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
     auto append = [&](PrSemanticNode parent, PrSemanticStructure type, uint64_t key = 0) {
         PrSemanticNodeDesc desc = structureDesc(type);
@@ -889,7 +888,7 @@ TEST_CASE("tagged output takes the forms that PDF/UA-2 requires, and claims it i
 }
 
 TEST_CASE("a node's content may span pages") {
-    Picture first([](PrDrawRecorder* r) {
+    Recorded first([](PrDrawList* r) {
         prDrawPushMark(r, 7);
         rect(r, PrRect{0, 0, 10, 10}, PrColor{0, 0, 0, 1});
         prDrawPop(r);
@@ -906,7 +905,7 @@ TEST_CASE("a node's content may span pages") {
 }
 
 TEST_CASE("a rasterized layer's image takes the place of its first mark's content") {
-    Picture picture([](PrDrawRecorder* r) {
+    Recorded recorded([](PrDrawList* r) {
         PrDrawLayer layer = prDrawLayerDefault();
         layer.blendMode = PrDrawBlendMode_HardMix;
         prDrawPushLayer(r, &layer);
@@ -915,7 +914,7 @@ TEST_CASE("a rasterized layer's image takes the place of its first mark's conten
         prDrawPop(r);
         prDrawPop(r);
     });
-    PrDrawWriterPage page = picture.page(PrVec2{12, 12});
+    PrDrawWriterPage page = recorded.page(PrVec2{12, 12});
     PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
     PrSemanticNodeDesc figure = structureDesc(PrSemanticStructure_Figure);
     figure.name = "A square";
@@ -943,7 +942,7 @@ TEST_CASE("glyphs that letter spacing places past the font's widths show with ch
         {a, PrVec2{0, 0}}, {a, PrVec2{width + 2, 0}}, {a, PrVec2{2 * width + 4, 0}}, {a, PrVec2{3 * width + 6, 0}},
     };
     PrFontGlyph placed[2] = {{a, PrVec2{0, 0}}, {a, PrVec2{width, 0}}};
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         PrFontGlyphRun run{.font = font, .size = 10, .glyphs = glyphs, .glyphCount = 4};
         prDrawGlyphs(r, &run, PrVec2{5, 20}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
         // A run whose glyphs the widths place resets the spacing.
@@ -951,7 +950,7 @@ TEST_CASE("glyphs that letter spacing places past the font's widths show with ch
         run.glyphCount = 2;
         prDrawGlyphs(r, &run, PrVec2{5, 40}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
     });
-    PrDrawWriterPage page = picture.page(PrVec2{60, 60});
+    PrDrawWriterPage page = recorded.page(PrVec2{60, 60});
     Pdf pdf(&page, 1);
     String content = pdf.pageContent();
     CHECK(contains(content, format("2 Tc\n[<{:04X}{:04X}{:04X}{:04X}>]TJ\n", a, a, a, a)));
@@ -975,10 +974,10 @@ TEST_CASE("text in a font with synthetic bold is text of a CFF font that holds t
         .text = "H",
         .clusters = clusters,
     };
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         prDrawGlyphs(r, &run, PrVec2{4, 30}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
     });
-    PrDrawWriterPage page = picture.page(PrVec2{60, 40});
+    PrDrawWriterPage page = recorded.page(PrVec2{60, 40});
     Pdf pdf(&page, 1);
     String fontObject = pdf.object(pdf.find("/Subtype /Type0"));
     String cid = pdf.object(pdf.referenced(fontObject, "/DescendantFonts"));
@@ -1025,8 +1024,7 @@ TEST_CASE("lib/pdf draws every glyph of text in each kind of font that the write
         {"TwemojiSmileySbix.ttf", prFontDerivationDefault(), "\xe2\x98\xba\xf0\x9f\x98\x81", true},
     };
     constexpr uint32_t kLine = 30;      // the distance between baselines, in px
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     Array<const PrFont*> fonts;
     String outlineText;                 // the text of the faces that the writer embeds, in order
     uint32_t outlineGlyphs = 0;
@@ -1063,12 +1061,12 @@ TEST_CASE("lib/pdf draws every glyph of text in each kind of font that the write
             .text = text,
             .clusters = clusters.data(),
         };
-        prDrawGlyphs(recorder, &run, PrVec2{4, float(kLine * (line + 1))}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
+        prDrawGlyphs(list, &run, PrVec2{4, float(kLine * (line + 1))}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
     }
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     uint32_t width = 200;
     uint32_t height = kLine * uint32_t(countOf(faces) + 1);
-    PrDrawWriterPage page{.play = {.picture = picture}, .extent = PrVec2{float(width), float(height)}};
+    PrDrawWriterPage page{.play = {.list = frozen}, .extent = PrVec2{float(width), float(height)}};
     // The writer rasterizes the color glyphs with a renderer that decodes bitmap and SVG glyphs, as an application's
     // does.
     PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
@@ -1087,10 +1085,10 @@ TEST_CASE("lib/pdf draws every glyph of text in each kind of font that the write
     prCompressCodecSetDestroy(compress);
 
     // lib/pdf draws the glyphs of every embedded font, each of which shows ink, with their text. It draws the page in
-    // points, which the picture scales to px.
+    // points, which the list scales to px.
     PrPdfDocument* document = nullptr;
     REQUIRE(prPdfDocumentCreate(pdf.file, nullptr, &document) == PrStatus_Ok);
-    Picture drawn([&](PrDrawRecorder* r) {
+    Recorded drawn([&](PrDrawList* r) {
         rect(r, PrRect{0, 0, float(width), float(height)}, PrColor{1, 1, 1, 1});
         prDrawPushTransform(r, PrDrawTransform{.affine = PrDAffine2{4.0 / 3, 0, 0, 4.0 / 3, 0, 0}});
         PrPdfDrawOptions options = prPdfDrawOptionsDefault();
@@ -1100,7 +1098,7 @@ TEST_CASE("lib/pdf draws every glyph of text in each kind of font that the write
         prDrawPop(r);
     });
     Array<const PrFontGlyphRun*> runs;
-    appendRuns(drawn.picture, runs);
+    appendRuns(drawn.list, runs);
     String text;
     uint32_t glyphs = 0;
     for (const PrFontGlyphRun* run : runs) {
@@ -1115,8 +1113,7 @@ TEST_CASE("lib/pdf draws every glyph of text in each kind of font that the write
 
     // Each line shows ink where its glyphs are, the images of color glyphs among them.
     Array<uint8_t> rgba(width * height * 4);
-    REQUIRE(harnessRenderPicture(drawn.picture, PrPixels{rgba.data(), size_t(width) * 4, {width, height}}) ==
-        PrStatus_Ok);
+    REQUIRE(harnessRenderList(drawn.list, PrPixels{rgba.data(), size_t(width) * 4, {width, height}}) == PrStatus_Ok);
     for (uint32_t line = 0; line < countOf(faces); ++line) {
         uint32_t inked = 0;
         uint32_t baseline = kLine * (line + 1);
@@ -1129,8 +1126,7 @@ TEST_CASE("lib/pdf draws every glyph of text in each kind of font that the write
         CHECK_MESSAGE(inked > 20, String(faces[line].file));
     }
     prPdfDocumentDestroy(document);
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
     for (const PrFont* font : fonts)
         prFontRelease(font);
 }
@@ -1151,7 +1147,7 @@ TEST_CASE("an image of a texture is the texture's texels, written once however o
         .destination = PrRect{0, 0, 20, 20},
     };
     PrDrawNineSlice slices{.slices = {1, 1, 1, 1}, .widths = {5, 5, 5, 5}, .center = true};
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         prDrawImage(r, &image, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
         PrDrawImageDraw moved = image;
         moved.destination = PrRect{30, 0, 50, 20};
@@ -1161,7 +1157,7 @@ TEST_CASE("an image of a texture is the texture's texels, written once however o
         moved.slices = &slices;
         prDrawImage(r, &moved, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
     });
-    PrDrawWriterPage page = picture.page(PrVec2{100, 100});
+    PrDrawWriterPage page = recorded.page(PrVec2{100, 100});
     Pdf pdf(&page, 1);
     size_t object = pdf.find("/Subtype /Image /ColorSpace /DeviceRGB");
     REQUIRE(object != 0);
@@ -1179,7 +1175,7 @@ TEST_CASE("an image of a texture is the texture's texels, written once however o
 }
 
 TEST_CASE("marked content is balanced in each stream, when a mark holds a layer that holds a mark") {
-    Picture picture([](PrDrawRecorder* r) {
+    Recorded recorded([](PrDrawList* r) {
         prDrawPushMark(r, 1);
         rect(r, PrRect{0, 0, 10, 10}, PrColor{0, 0, 0, 1});
         PrDrawLayer layer = prDrawLayerDefault();
@@ -1193,7 +1189,7 @@ TEST_CASE("marked content is balanced in each stream, when a mark holds a layer 
         rect(r, PrRect{30, 30, 40, 40}, PrColor{0, 0, 0, 1});
         prDrawPop(r);
     });
-    PrDrawWriterPage page = picture.page(PrVec2{50, 50});
+    PrDrawWriterPage page = recorded.page(PrVec2{50, 50});
     PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
     PrSemanticNodeDesc paragraph = structureDesc(PrSemanticStructure_P);
     PrSemanticNode outer = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &paragraph);
@@ -1234,7 +1230,7 @@ TEST_CASE("a masked layer is a soft mask, and the text it holds stays text") {
         .mode = PrDrawMaskMode_Luminance,
         .invert = true,
     };
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         PrDrawLayer layer = prDrawLayerDefault();
         layer.bounds = PrRect{0, 0, 20, 20};
         layer.mask = &mask;
@@ -1242,7 +1238,7 @@ TEST_CASE("a masked layer is a soft mask, and the text it holds stays text") {
         prDrawGlyphs(r, &run, PrVec2{2, 12}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
         prDrawPop(r);
     });
-    PrDrawWriterPage page = picture.page(PrVec2{20, 20});
+    PrDrawWriterPage page = recorded.page(PrVec2{20, 20});
     Pdf pdf(&page, 1);
     size_t state = pdf.find("/SMask << /Type /Mask /S /Luminosity /G ");
     REQUIRE(state != 0);
@@ -1265,7 +1261,7 @@ TEST_CASE("equal gradients share a shading, and equal placements a pattern") {
     };
     PrDrawBrush brush = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{10, 0}, stops, 2);
     brush.space = PrDrawBrushSpace_Target;
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         rect(r, PrRect{0, 0, 10, 10}, PrColor{0, 0, 0, 1});
         PrDrawGeometry g = prDrawGeometryRect(PrRect{0, 0, 10, 10});
         prDrawShape(r, g, PrDrawPaint{.brush = &brush});
@@ -1279,7 +1275,7 @@ TEST_CASE("equal gradients share a shading, and equal placements a pattern") {
         prDrawShape(r, g, PrDrawPaint{.brush = &moved});
         prDrawPop(r);
     });
-    PrDrawWriterPage page = picture.page(PrVec2{20, 10});
+    PrDrawWriterPage page = recorded.page(PrVec2{20, 10});
     Pdf pdf(&page, 1);
     uint32_t shadings = 0;
     uint32_t patterns = 0;
@@ -1306,14 +1302,14 @@ TEST_CASE("an image sampled by its nearest texels is not interpolated") {
         .destination = PrRect{0, 0, 20, 20},
         .sampling = PrDrawSampling_Nearest,
     };
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         prDrawImage(r, &image, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
         PrDrawImageDraw smooth = image;
         smooth.sampling = PrDrawSampling_Linear;
         smooth.destination = PrRect{20, 0, 40, 20};
         prDrawImage(r, &smooth, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
     });
-    PrDrawWriterPage page = picture.page(PrVec2{40, 20});
+    PrDrawWriterPage page = recorded.page(PrVec2{40, 20});
     Pdf pdf(&page, 1);
     String sharp = pdf.object(pdf.find("/Subtype /Image /ColorSpace /DeviceRGB"));
     CHECK(!contains(sharp, "/Interpolate"));
@@ -1339,13 +1335,13 @@ TEST_CASE("an image holds what of its texture shows, at no more texels than the 
         .source = prDrawSourceTexture(handle, PrRect{0, 0, 64, 64}, 0),
         .destination = PrRect{0, 0, 16, 16},
     };
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         PrDrawClip clip{.geometry = prDrawGeometryRect(PrRect{0, 0, 8, 16})};
         prDrawPushClip(r, clip);
         prDrawImage(r, &image, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
         prDrawPop(r);
     });
-    PrDrawWriterPage page = picture.page(PrVec2{16, 16});
+    PrDrawWriterPage page = recorded.page(PrVec2{16, 16});
     // At two target pixels per px, 4 texels per px is 2 per target pixel: one level down, at 2 texels per px, and the
     // left half of it, with a texel to filter past the edge.
     Pdf pdf(&page, 1);
@@ -1362,7 +1358,7 @@ TEST_CASE("an image of text that is rasterized carries the text") {
     PrFontGlyph glyphs[2] = {{h, PrVec2{0, 0}}, {i, PrVec2{8, 0}}};
     const uint32_t clusters[2] = {0, 1};
     PrFontGlyphRun run{.font = font, .size = 10, .glyphs = glyphs, .glyphCount = 2, .text = "Hi", .clusters = clusters};
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         // Hard mix, which PDF does not blend by.
         PrDrawLayer layer = prDrawLayerDefault();
         layer.blendMode = PrDrawBlendMode_HardMix;
@@ -1373,7 +1369,7 @@ TEST_CASE("an image of text that is rasterized carries the text") {
         prDrawGlyphs(r, &next, PrVec2{2, 30}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
         prDrawPop(r);
     });
-    PrDrawWriterPage page = picture.page(PrVec2{40, 40});
+    PrDrawWriterPage page = recorded.page(PrVec2{40, 40});
     Pdf pdf(&page, 1);
     CHECK(contains(pdf.pageContent(), "/Span<</ActualText(Hi there)>>BDC\nq\n"));
     CHECK(markedContentValid(pdf.pageContent()));
@@ -1388,10 +1384,10 @@ TEST_CASE("a font's widths are arrays of consecutive glyphs") {
     REQUIRE(b == a + 1);
     PrFontGlyph glyphs[3] = {{a, PrVec2{0, 0}}, {b, PrVec2{6, 0}}, {z, PrVec2{12, 0}}};
     PrFontGlyphRun run{.font = font, .size = 10, .glyphs = glyphs, .glyphCount = 3};
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         prDrawGlyphs(r, &run, PrVec2{2, 12}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
     });
-    PrDrawWriterPage page = picture.page(PrVec2{40, 20});
+    PrDrawWriterPage page = recorded.page(PrVec2{40, 20});
     Pdf pdf(&page, 1);
     String cid = pdf.object(pdf.find("/Subtype /CIDFontType2"));
     CHECK(contains(cid, format("/W [{} [", a)));
@@ -1405,14 +1401,14 @@ TEST_CASE("a font's widths are arrays of consecutive glyphs") {
 }
 
 TEST_CASE("the outline follows the headings in reading order") {
-    Picture picture([](PrDrawRecorder* r) {
+    Recorded recorded([](PrDrawList* r) {
         for (uint64_t key = 1; key <= 2; ++key) {
             prDrawPushMark(r, key);
             rect(r, PrRect{0, float(key) * 10, 10, float(key) * 10 + 5}, PrColor{0, 0, 0, 1});
             prDrawPop(r);
         }
     });
-    PrDrawWriterPage page = picture.page(PrVec2{40, 40});
+    PrDrawWriterPage page = recorded.page(PrVec2{40, 40});
     // The section holding the first heading is appended after the second heading, so the nodes' numbers are not the
     // reading order.
     PrSemanticTree* structure = prSemanticTreeCreate(nullptr);

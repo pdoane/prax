@@ -16,7 +16,7 @@
 #pragma once
 
 #include "pr/base.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/geom.h"
 #include "pr/layout_style.h"
 #include "pr/raw_string.h"
@@ -112,7 +112,7 @@ float prLayoutTreeTargetPixelRatio(const PrLayoutTree* tree);
 // A paint draws an image's texture whether or not it has arrived, and the texture draws what the cache gives it as it
 // arrives (prLayoutTreePaintsPending), with no paint recorded again. Each paint until then asks for the texture again,
 // so a trim of the cache does not cancel its realization, and so does each paint for the textures that a painter's
-// drawing or a picture's content awaits (prDrawPictureAwaited).
+// drawing or a list's content awaits (prDrawListAwaited).
 void prLayoutTreeSetTextures(PrLayoutTree* tree, PrTextureCache* PR_NULLABLE textures);
 
 // Returns the texture cache that the tree's paints draw images from, or null for none. A view in the tree that draws
@@ -390,7 +390,7 @@ PrLayoutNode prLayoutNodeFromKey(const PrLayoutTree* tree, uint64_t key);
 // The type of a replaced element's content.
 enum {
     PrLayoutContentKind_None,       // nothing is drawn
-    PrLayoutContentKind_Picture,    // a picture
+    PrLayoutContentKind_DrawList,   // a list
     PrLayoutContentKind_Painter,    // a painter, drawn at the size that fitting the natural size gives it
     PrLayoutContentKind_Embed,      // a slot that the scene's player fills (PrLayoutScenePlayOptions)
     PrLayoutContentKind_Image,      // an image, stretched over the natural size
@@ -422,7 +422,7 @@ typedef struct PrLayoutPath {
     PrPathCap cap;
 } PrLayoutPath;
 
-// A replaced element's content. A picture is in the content's natural coordinate space, with its origin at the top left
+// A replaced element's content. A list is in the content's natural coordinate space, with its origin at the top left
 // and its size the natural size; an axis with no natural size uses the content box's size. An image and a path's view
 // box cover that space. Painting maps the space onto the content box according to object-fit and object-position, and
 // clips to the content box. A painter draws at the size that the mapping gives the space, rather than being scaled to
@@ -430,7 +430,7 @@ typedef struct PrLayoutPath {
 typedef struct PrLayoutContent {
     PrLayoutContentKind kind;
     union {
-        const PrDrawPicture* picture;  // Picture: the tree retains a reference
+        const PrDrawList* list;        // DrawList: the tree retains a reference
         PrLayoutPainter painter;       // Painter: the tree retains a reference if the painter shares its context
         uint64_t embed;                // Embed: a nonzero id the player uses to look up what fills the slot
         const PrTextureSource* image;  // Image: the tree retains a reference

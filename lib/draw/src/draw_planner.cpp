@@ -3,7 +3,7 @@
 
 #include "draw/src/draw_planner.h"
 
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/hash.h"
 #include "pr/memory.h"
 #include "pr/texture.h"
@@ -153,15 +153,14 @@ uint32_t drawKeptFind(DrawKeptTable& kept, DrawPlanStorage& storage, uint64_t ke
     return found;
 }
 
-uint64_t drawSourceKey(const PrDrawPicture* picture, PrRect area, PrUVec2 extent, PrDrawSurfaceFormat format,
-        bool mipmapped) {
+uint64_t drawSourceKey(const PrDrawList* list, PrRect area, PrUVec2 extent, PrDrawSurfaceFormat format, bool mipmapped) {
     struct {
-        uint64_t picture;
+        uint64_t list;
         PrRect area;
         PrUVec2 extent;
         uint32_t format;
         uint32_t mipmapped;
-    } key{prDrawPictureId(picture), area, extent, format, mipmapped ? 1u : 0u};
+    } key{prDrawListId(list), area, extent, format, mipmapped ? 1u : 0u};
     return prHashBytes(&key, sizeof(key), 0x5eed);
 }
 
@@ -180,8 +179,8 @@ uint64_t drawSpacedKey(const PrDrawImageFill& image, PrVec2 period, PrUVec2 exte
             .kinds = uint32_t(image.source.kind) | uint32_t(image.source.orientation) << 8 |
             uint32_t(image.sampling) << 16 | uint32_t(format) << 24,
     };
-    if (image.source.kind == PrDrawSourceKind_Picture)
-        key.source = prDrawPictureId(image.source.picture);
+    if (image.source.kind == PrDrawSourceKind_List)
+        key.source = prDrawListId(image.source.list);
     return prHashBytes(&key, sizeof(key), 0x59ace);
 }
 

@@ -5,7 +5,7 @@
 #include "layout/src/layout_page.h"
 
 #include "pr/assert.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/search.h"
 
 #include "layout/src/layout_block.h"
@@ -325,7 +325,7 @@ PrLayoutUnit marksStart(PrLayoutUnit bleed) {
 }
 
 // Records the marks of `box`, whose page box is `trim` in the recording's pixels.
-void paintMarks(const PrLayoutPageBox& box, PrRect trim, PrDrawRecorder* list) {
+void paintMarks(const PrLayoutPageBox& box, PrRect trim, PrDrawList* list) {
     PrDrawStroke stroke = prDrawStrokeDefault();
     stroke.shape.width = kMarkWidth;
     PrDrawPaint paint{.color = prColor16FromColor(PrColor{0, 0, 0, 1}), .stroke = &stroke};
@@ -489,14 +489,14 @@ PrLayoutPageSheet prLayoutPageBoxSheet(const PrLayoutPageBox* box) {
     };
 }
 
-void prLayoutPageBoxPaint(const PrLayoutPageBox* box, PrColor16 canvas, PrVec2 origin, PrDrawRecorder* recorder) {
+void prLayoutPageBoxPaint(const PrLayoutPageBox* box, PrColor16 canvas, PrVec2 origin, PrDrawList* list) {
     PrLayoutPageBox fit = layoutPageBoxFit(*box);
     PrLayoutPageSheet sheet = prLayoutPageBoxSheet(&fit);
     PrRect bleed = prRectOffset(prLayoutRectToPx(sheet.bleed), origin);
     PrRect trim = prRectOffset(prLayoutRectToPx(sheet.trim), origin);
     // The page's background paints over the bleed area (css-page-3/#painting), and the canvas's over the page area.
     if (prFloat16ToFloat(fit.background.a) > 0)
-        layoutDrawRect(recorder, bleed, {.color = fit.background, .edges = PrDrawEdges_Snapped});
+        layoutDrawRect(list, bleed, {.color = fit.background, .edges = PrDrawEdges_Snapped});
     if (prFloat16ToFloat(canvas.a) > 0) {
         PrRect area{
             trim.left + prLayoutUnitToPx(fit.margin[PrRectSide_Left]),
@@ -504,10 +504,10 @@ void prLayoutPageBoxPaint(const PrLayoutPageBox* box, PrColor16 canvas, PrVec2 o
             trim.right - prLayoutUnitToPx(fit.margin[PrRectSide_Right]),
             trim.bottom - prLayoutUnitToPx(fit.margin[PrRectSide_Bottom]),
         };
-        layoutDrawRect(recorder, area, {.color = canvas, .edges = PrDrawEdges_Snapped});
+        layoutDrawRect(list, area, {.color = canvas, .edges = PrDrawEdges_Snapped});
     }
     if (fit.marks != PrLayoutPageMarkFlag_None)
-        paintMarks(fit, trim, recorder);
+        paintMarks(fit, trim, list);
 }
 
 void prLayoutTreeSetPagination(PrLayoutTree* tree, const PrLayoutPagination* PR_NULLABLE pagination) {
@@ -588,26 +588,23 @@ PrDrawPlay prLayoutTreePaintPage(PrLayoutTree* tree, uint32_t index, PrLayoutPla
     options.scrolls = scrolls.data;
     options.scrollCount = scrolls.count;
     options.canvasFilled = true;
-    if (player->recorder == nullptr)
-        player->recorder = prDrawRecorderCreate();
-    PrDrawRecorder* recorder = player->recorder;
-    prDrawRecorderBegin(recorder);
-    prLayoutPageBoxPaint(&page.box, prLayoutSceneCanvasColor(scene), PrVec2{0, 0}, recorder);
-    layoutPushClipRect(recorder, prLayoutRectToPx(sheet.bleed), PrDrawEdges_Snapped);
+    PrDrawList* list = prDrawListCreate();
+    prLayoutPageBoxPaint(&page.box, prLayoutSceneCanvasColor(scene), PrVec2{0, 0}, list);
+    layoutPushClipRect(list, prLayoutRectToPx(sheet.bleed), PrDrawEdges_Snapped);
     // The page box's top left is at its offset in the viewport's content, and at the trim's top left on the sheet.
-    layoutPushTransform(recorder, PrDAffine2{
+    layoutPushTransform(list, PrDAffine2{
         1, 0, 0, 1, prLayoutUnitToPxDouble(sheet.trim.left - page.offset.x),
         prLayoutUnitToPxDouble(sheet.trim.top - page.offset.y),
     });
-    layoutSceneRecord(scene, recorder, options, true);
-    prDrawPop(recorder);
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    layoutSceneRecord(scene, list, options, true);
+    prDrawPop(list);
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     scrolls.reset();
     prLayoutSceneRelease(scene);
     layoutPlayerBegin(player);
-    layoutPlayerKeep(player, picture);
+    layoutPlayerKeep(player, frozen);
     layoutPlayerFinish(player);
-    prDrawPictureRelease(picture);
-    return PrDrawPlay{.picture = picture};
+    prDrawListRelease(frozen);
+    return PrDrawPlay{.list = frozen};
 }

@@ -1,12 +1,11 @@
-// Drawings: scenes recorded in code, each a feature of lib/draw's pictures or a workload, and the toolkit that they
-// share.
+// Drawings: scenes recorded in code, each a feature of lib/draw's lists or a workload, and the toolkit that they share.
 
 #pragma once
 
 #include "pr/app_display.h"
 #include "pr/array.h"
 #include "pr/draw_filter.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/file.h"
 #include "pr/float.h"
 #include "pr/font.h"
@@ -43,7 +42,7 @@ constexpr PrColor kGray{0.55f, 0.55f, 0.58f, 1};
 struct Drawing {
     const char* name;
     const char* description;
-    void (*draw)(PrDrawRecorder* recorder, float width, float height, double time);
+    void (*draw)(PrDrawList* list, float width, float height, double time);
 
     // The color that the target is cleared to before drawing, such as a terminal's screen. A transparent color means
     // the paper (drawingCanvas).
@@ -60,9 +59,9 @@ constexpr float kCaptionBand = 16;
 
 // Draws the drawing for `display`, with its text shaped by `shaper` and its hinted fonts hinted by `hinter`, or drawn
 // in their design outlines without one, and the captions of its cases over what it draws, without the drawing's state.
-// Its images realize in `textures`, a cache on the device of the renderer that draws the picture. Without a cache, the
+// Its images realize in `textures`, a cache on the device of the renderer that draws the list. Without a cache, the
 // images draw nothing.
-void drawDrawing(const Drawing& drawing, PrDrawRecorder* recorder, PrTextShaper* shaper, PrFontHinter* PR_NULLABLE hinter,
+void drawDrawing(const Drawing& drawing, PrDrawList* list, PrTextShaper* shaper, PrFontHinter* PR_NULLABLE hinter,
     const PrAppDisplay& display, PrTextureCache* PR_NULLABLE textures, float width, float height, double time);
 
 // Returns the shaper and the hinter of the drawing that is being drawn, the display that it is drawn for, and the cache
@@ -185,16 +184,16 @@ inline PrPath* star(PrVec2 center, float radius, uint32_t points, uint32_t step)
 
 // Records the image's texels in `source` drawn over `destination`, at `opacity`, as a rectangle filled with the image's
 // brush.
-inline void drawImage(PrDrawRecorder* recorder, const PrTextureSource* image, PrRect source, PrRect destination,
+inline void drawImage(PrDrawList* list, const PrTextureSource* image, PrRect source, PrRect destination,
         PrDrawSampling sampling, float opacity) {
     PrDrawSource from = imageSource(image, source, sampling);
     PrDrawBrush brush = prDrawBrushImage(from, destination, sampling);
     brush.opacity = opacity;
-    prDrawShape(recorder, prDrawGeometryRect(destination), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryRect(destination), {.brush = &brush});
 }
 
 // Records the whole image as a nine-slice over `destination`.
-inline void drawNineSlice(PrDrawRecorder* recorder, const PrTextureSource* image, const PrDrawNineSlice* slices,
+inline void drawNineSlice(PrDrawList* list, const PrTextureSource* image, const PrDrawNineSlice* slices,
         PrRect destination, PrDrawSampling sampling, PrColor tint) {
     PrRect whole{0, 0, float(prTextureSourceDesc(image)->extent.x), float(prTextureSourceDesc(image)->extent.y)};
     PrDrawImageDraw drawn{
@@ -203,11 +202,11 @@ inline void drawNineSlice(PrDrawRecorder* recorder, const PrTextureSource* image
         .sampling = sampling,
         .slices = slices,
     };
-    prDrawImage(recorder, &drawn, {.color = tint});
+    prDrawImage(list, &drawn, {.color = tint});
 }
 
 // Records one contour through `count` points, closed or open, filled or stroked as `paint` says.
-inline void drawContour(PrDrawRecorder* recorder, const PrVec2* points, uint32_t count, bool closed, PrDrawPaint paint) {
+inline void drawContour(PrDrawList* list, const PrVec2* points, uint32_t count, bool closed, PrDrawPaint paint) {
     uint32_t start = 0;
     uint64_t closes = closed ? 1 : 0;
     PrPathPolyline polyline{
@@ -219,20 +218,13 @@ inline void drawContour(PrDrawRecorder* recorder, const PrVec2* points, uint32_t
         .contourCount = 1,
         .contourCapacity = 1,
     };
-    prDrawShape(recorder, prDrawGeometryPolyline(&polyline, PrPathFillRule_NonZero), paint);
+    prDrawShape(list, prDrawGeometryPolyline(&polyline, PrPathFillRule_NonZero), paint);
 }
 
-// Begins a picture of its own, recorded apart from the one that is being recorded, as a picture that a drawing plays or
-// samples is. pictureEnd finishes it.
-PrDrawRecorder* pictureBegin();
-
-// Finishes a picture that pictureBegin began, and returns it with a reference for the caller.
-const PrDrawPicture* pictureEnd(PrDrawRecorder* recorder);
-
 // Outlines the cell with a faint hairline.
-inline void frameCell(PrDrawRecorder* recorder, PrRect cell) {
+inline void frameCell(PrDrawList* list, PrRect cell) {
     PrDrawStroke hairline = hairlineStroke();
-    prDrawShape(recorder, prDrawGeometryRect(cell), {.color = withAlpha(kInk, 0.15f), .stroke = &hairline});
+    prDrawShape(list, prDrawGeometryRect(cell), {.color = withAlpha(kInk, 0.15f), .stroke = &hairline});
 }
 
 // Returns a corner of `radius` along both axes, with `shape`.
@@ -254,10 +246,10 @@ const PrTextureSource* smallTile();
 // cannot read it.
 const PrTextureSource* PR_NULLABLE decodedCard();
 
-// Returns a picture of a small motif within (0, 0) to (40, 40).
-const PrDrawPicture* motif();
+// Returns a list of a small motif within (0, 0) to (40, 40).
+const PrDrawList* motif();
 
-// Releases the images and pictures above, and the recorders of pictures (pictureBegin).
+// Releases the images and lists above.
 void releaseDrawingImages();
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -305,10 +297,10 @@ float shapeText(const TextStyle& style, PrStringView text, PrVec2 origin, Shaped
 float textAdvance(const TextStyle& style, PrStringView text);
 
 // Records the glyphs as one run in the style's font.
-void drawGlyphs(PrDrawRecorder* recorder, const TextStyle& style, const ShapedText& shaped);
+void drawGlyphs(PrDrawList* list, const TextStyle& style, const ShapedText& shaped);
 
 // Records the text as one glyph run from `origin`. Returns its advance.
-float drawText(PrDrawRecorder* recorder, const TextStyle& style, PrStringView text, PrVec2 origin);
+float drawText(PrDrawList* list, const TextStyle& style, PrStringView text, PrVec2 origin);
 
 // Draws a label with its baseline at `origin`, over the drawing, in the same way as captions.
 void label(PrStringView text, PrVec2 origin, float size = 11, PrColor tint = kGray);

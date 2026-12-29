@@ -119,16 +119,16 @@ double lottieFrameAt(const LottieSource& lottie, double time) {
     return prLottieAnimationFrameAt(lottie.animation, time);
 }
 
-void drawLottie(LottieSource& lottie, PrDrawRecorder* recorder, PrVec2 viewport, double frame) {
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, viewport.x, viewport.y}), {.color = PrColor{1, 1, 1, 1}});
+void drawLottie(LottieSource& lottie, PrDrawList* list, PrVec2 viewport, double frame) {
+    prDrawShape(list, prDrawGeometryRect(PrRect{0, 0, viewport.x, viewport.y}), {.color = PrColor{1, 1, 1, 1}});
     PrVec2 extent = lottieSize(lottie);
     PrRect fitted = fittedIn(extent, viewport);
     float scale = extent.x > 0 ? prRectWidth(fitted) / extent.x : 1;
     PrAffine2 placed = prAffine2Concat(prAffine2Scale(PrVec2{scale, scale}),
         prAffine2Translate(PrVec2{fitted.left, fitted.top}));
-    prDrawPushTransform(recorder, PrDrawTransform{.affine = prDAffine2FromAffine2(placed)});
-    prLottieAnimationDraw(lottie.animation, frame, recorder);
-    prDrawPop(recorder);
+    prDrawPushTransform(list, PrDrawTransform{.affine = prDAffine2FromAffine2(placed)});
+    prLottieAnimationDraw(lottie.animation, frame, list);
+    prDrawPop(list);
 }
 
 std::string lottiePlayerUrl(const char* page, const fs::path& animation) {

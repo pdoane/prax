@@ -34,9 +34,9 @@
 // until it is ready as a captured page does, and captures nothing, as WPT's crashtests wait. A page that waits and
 // never becomes ready ends the run as its timeout does.
 //
-// --draw-dump writes what the next page paints in the viewport as text, one item per line (prDrawPictureDump), once
-// every page has settled, for a study of what pages draw. --plan-dump renders the next page on the device's renderer
-// and writes the plan that it drew as text (prDrawPlanDump), for a study of what the renderer is asked to draw.
+// --draw-dump writes what the next page paints in the viewport as text, one item per line (prDrawListDump), once every
+// page has settled, for a study of what pages draw. --plan-dump renders the next page on the device's renderer and
+// writes the plan that it drew as text (prDrawPlanDump), for a study of what the renderer is asked to draw.
 //
 // --print, before the next page, renders the page and its references printed, as WPT's print reftests capture them
 // (web-platform-tests docs, "Print Reftests"): each page of the printed document is rendered as its own image, of its
@@ -360,15 +360,15 @@ bool renderPage(PageHost& host, Page* page, PrVec2 viewport, float pixelRatio, R
         renderPlay(&play, viewport, pixelRatio, renderer, renderers, false, PageHost::pageName(page).c_str(), out);
 }
 
-// Writes what the page paints to `path` as text (prDrawPictureDump). Returns false, saying why on stderr, if it cannot.
+// Writes what the page paints to `path` as text (prDrawListDump). Returns false, saying why on stderr, if it cannot.
 bool writeDrawDump(PageHost& host, Page* page, PrVec2 viewport, float pixelRatio, Renderers& renderers,
         const std::string& path) {
     PrDrawPlay play{};
     if (!paintPage(host, page, viewport, pixelRatio, renderers, &play))
         return false;
-    const PrDrawPicture* picture = prDrawPlayPicture(&play);
-    PrRawString text = prDrawPictureDump(picture);
-    prDrawPictureRelease(picture);
+    const PrDrawList* list = prDrawPlayList(&play);
+    PrRawString text = prDrawListDump(list);
+    prDrawListRelease(list);
     bool ok = prFileWrite(systemFiles(), path, prStringBytes(prRawStringView(&text)));
     if (!ok)
         fprintf(stderr, "%s: cannot write the drawing %s\n", PageHost::pageName(page).c_str(), path.c_str());
@@ -470,21 +470,19 @@ bool renderPrinted(PageHost& host, Page* page, const PrLayoutPageBox& initial, c
         if (!pageSelected(ranges, uint32_t(i + 1), uint32_t(pages.size())))
             continue;
         // The page is in CSS pixels, which a transform maps to target pixels.
-        PrDrawRecorder* recorder = prDrawRecorderCreate();
-        prDrawRecorderBegin(recorder);
+        PrDrawList* list = prDrawListCreate();
         PrDrawTransform scale{.affine = prDAffine2FromAffine2(prAffine2Scale(PrVec2{pixelRatio, pixelRatio}))};
-        prDrawPushTransform(recorder, scale);
-        prDrawEmbed(recorder, pages[i].picture, PrDVec2{0, 0});
-        prDrawPop(recorder);
-        const PrDrawPicture* scaled = prDrawRecorderFinish(recorder);
-        prDrawRecorderDestroy(recorder);
+        prDrawPushTransform(list, scale);
+        prDrawEmbed(list, pages[i].list, PrDVec2{0, 0});
+        prDrawPop(list);
+        const PrDrawList* scaled = prDrawListFreeze(list);
         out->emplace_back();
-        PrDrawPlay play{.picture = scaled};
+        PrDrawPlay play{.list = scaled};
         ok = renderPlay(&play, pages[i].extent, pixelRatio, renderer, renderers, false, name.c_str(), &out->back());
-        prDrawPictureRelease(scaled);
+        prDrawListRelease(scaled);
     }
     for (const PageHost::PrintedPage& printed : pages)
-        prDrawPictureRelease(printed.picture);
+        prDrawListRelease(printed.list);
     return ok;
 }
 

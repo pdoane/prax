@@ -48,11 +48,11 @@ bool prDrawCompositeReadsDestination(PrDrawComposite composite, PrDrawBlendMode 
         !(composite == PrDrawComposite_PlusLighter && clips);
 }
 
-PrDrawSource prDrawSourcePicture(const PrDrawPicture* picture, PrRect rect) {
+PrDrawSource prDrawSourceList(const PrDrawList* list, PrRect rect) {
     PrDrawSource source{};
-    source.kind = PrDrawSourceKind_Picture;
+    source.kind = PrDrawSourceKind_List;
     source.rect = rect;
-    source.picture = picture;
+    source.list = list;
     return source;
 }
 
@@ -69,7 +69,7 @@ bool prDrawSourceIsValid(PrDrawSource source) {
     if (prRectIsEmpty(source.rect))
         return false;
     switch (source.kind) {
-        case PrDrawSourceKind_Picture: return source.picture != nullptr;
+        case PrDrawSourceKind_List: return source.list != nullptr;
         case PrDrawSourceKind_Texture: return source.texture != nullptr;
         default: return false;
     }

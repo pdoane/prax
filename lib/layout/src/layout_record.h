@@ -1,10 +1,10 @@
-// Recording: the draws and scopes that layout records into pictures (pr/draw_picture.h), in the forms it records them
-// in, each from the values that it has at hand.
+// Recording: the draws and scopes that layout records into lists (pr/draw_list.h), in the forms it records them in,
+// each from the values that it has at hand.
 
 #pragma once
 
 #include "pr/draw.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/geom.h"
 #include "pr/path.h"
 
@@ -18,51 +18,51 @@ inline bool layoutBorderStylePaints(PrDrawBorderStyle style) {
 }
 
 // Records a fill or a stroke of a rectangle, a rectangle with corners, an ellipse, a line or a path.
-inline void layoutDrawRect(PrDrawRecorder* recorder, PrRect rect, PrDrawPaint paint) {
+inline void layoutDrawRect(PrDrawList* list, PrRect rect, PrDrawPaint paint) {
     PrDrawGeometry geometry = prDrawGeometryRect(rect);
-    prDrawShape(recorder, geometry, paint);
+    prDrawShape(list, geometry, paint);
 }
-inline void layoutDrawCornerRect(PrDrawRecorder* recorder, PrCornerRect shape, PrDrawPaint paint) {
+inline void layoutDrawCornerRect(PrDrawList* list, PrCornerRect shape, PrDrawPaint paint) {
     PrDrawGeometry geometry = prDrawGeometryCornerRect(shape);
-    prDrawShape(recorder, geometry, paint);
+    prDrawShape(list, geometry, paint);
 }
-inline void layoutDrawEllipse(PrDrawRecorder* recorder, PrVec2 center, PrVec2 radii, PrDrawPaint paint) {
+inline void layoutDrawEllipse(PrDrawList* list, PrVec2 center, PrVec2 radii, PrDrawPaint paint) {
     PrDrawGeometry geometry = prDrawGeometryEllipse(center, radii);
-    prDrawShape(recorder, geometry, paint);
+    prDrawShape(list, geometry, paint);
 }
-inline void layoutDrawLine(PrDrawRecorder* recorder, PrVec2 start, PrVec2 end, PrDrawPaint paint) {
+inline void layoutDrawLine(PrDrawList* list, PrVec2 start, PrVec2 end, PrDrawPaint paint) {
     PrDrawGeometry geometry{.kind = PrDrawGeometryKind_Line};
     geometry.line.start = start;
     geometry.line.end = end;
-    prDrawShape(recorder, geometry, paint);
+    prDrawShape(list, geometry, paint);
 }
-inline void layoutDrawPath(PrDrawRecorder* recorder, const PrPath* path, PrPathFillRule rule, PrDrawPaint paint) {
+inline void layoutDrawPath(PrDrawList* list, const PrPath* path, PrPathFillRule rule, PrDrawPaint paint) {
     PrDrawGeometry geometry = prDrawGeometryPath(path, rule);
-    prDrawShape(recorder, geometry, paint);
+    prDrawShape(list, geometry, paint);
 }
 
 // Opens a clip to a rectangle or a rectangle with corners.
-inline void layoutPushClipRect(PrDrawRecorder* recorder, PrRect rect, PrDrawEdges edges) {
+inline void layoutPushClipRect(PrDrawList* list, PrRect rect, PrDrawEdges edges) {
     PrDrawClip clip{.geometry = prDrawGeometryRect(rect), .edges = edges};
-    prDrawPushClip(recorder, clip);
+    prDrawPushClip(list, clip);
 }
-inline void layoutPushClipCornerRect(PrDrawRecorder* recorder, PrCornerRect shape, PrDrawEdges edges) {
+inline void layoutPushClipCornerRect(PrDrawList* list, PrCornerRect shape, PrDrawEdges edges) {
     PrDrawClip clip{.geometry = prDrawGeometryCornerRect(shape), .edges = edges};
-    prDrawPushClip(recorder, clip);
+    prDrawPushClip(list, clip);
 }
 
 // Opens a transform that snaps as `snap` says: of an affine map in doubles, or in floats, or of an affine map that fits
 // a rectangle of `extent` from the origin to target pixels (PrDrawSnapFlag_Rect).
-inline void layoutPushTransform(PrDrawRecorder* recorder, PrDAffine2 affine, PrDrawSnapFlags snap = 0) {
+inline void layoutPushTransform(PrDrawList* list, PrDAffine2 affine, PrDrawSnapFlags snap = 0) {
     PrDrawTransform transform{.affine = affine, .snap = snap};
-    prDrawPushTransform(recorder, transform);
+    prDrawPushTransform(list, transform);
 }
-inline void layoutPushAffine(PrDrawRecorder* recorder, PrAffine2 affine) {
-    layoutPushTransform(recorder, prDAffine2FromAffine2(affine));
+inline void layoutPushAffine(PrDrawList* list, PrAffine2 affine) {
+    layoutPushTransform(list, prDAffine2FromAffine2(affine));
 }
-inline void layoutPushRectTransform(PrDrawRecorder* recorder, PrDAffine2 affine, PrVec2 extent) {
+inline void layoutPushRectTransform(PrDrawList* list, PrDAffine2 affine, PrVec2 extent) {
     PrDrawTransform transform{.affine = affine, .snap = PrDrawSnapFlag_Rect, .snapExtent = extent};
-    prDrawPushTransform(recorder, transform);
+    prDrawPushTransform(list, transform);
 }
 
 } // namespace pr_impl

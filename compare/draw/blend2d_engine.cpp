@@ -9,8 +9,8 @@
 // renderer, and has no gradient that stops at its ends, nor a diamond, nor a cone between two circles. Its stroker has
 // no dashes, so a dashed stroke fills the outline that Prax's stroker makes of it.
 //
-// Each glyph's outline is kept as a Blend2D path in ems and placed by the glyph's transform. A path of a picture is
-// kept as a Blend2D path until a play of another picture.
+// Each glyph's outline is kept as a Blend2D path in ems and placed by the glyph's transform. A path of a list is kept
+// as a Blend2D path until a play of another list.
 
 #include "pr/draw_glyph.h"
 #include "pr/draw_lower.h"
@@ -190,10 +190,10 @@ public:
     }
 
     void render(const PrDrawPlay& play, PrPixels pixels) override {
-        uint64_t picture = play.picture != nullptr ? prDrawPictureId(play.picture) : 0;
-        if (picture != picture_) {
+        uint64_t list = play.list != nullptr ? prDrawListId(play.list) : 0;
+        if (list != list_) {
             paths_.clear();
-            picture_ = picture;
+            list_ = list;
         }
         auto root = std::make_unique<Surface>();
         root->image.create_from_data(int(pixels.extent.x), int(pixels.extent.y), BL_FORMAT_PRGB32, pixels.data,
@@ -287,7 +287,7 @@ private:
         return fill ? c.set_fill_style(gradient) == BL_SUCCESS : c.set_stroke_style(gradient) == BL_SUCCESS;
     }
 
-    // Returns the geometry as a path, which a picture's path keeps until a play of another picture.
+    // Returns the geometry as a path, which a list's path keeps until a play of another list.
     const BLPath& pathOf(const PrDrawGeometry& g, bool fill) {
         if (g.kind == PrDrawGeometryKind_Path) {
             auto [at, added] = paths_.try_emplace(g.path);
@@ -599,7 +599,7 @@ private:
     std::vector<std::unique_ptr<Surface>> surfaces_;
     std::vector<Pushed> pushed_;
     std::unordered_map<const PrPath*, BLPath> paths_;
-    uint64_t picture_ = 0;
+    uint64_t list_ = 0;
     std::map<std::pair<uint64_t, uint16_t>, std::unique_ptr<BLPath>> glyphs_;
     std::map<std::tuple<uint32_t, int32_t, int32_t, int32_t, int32_t, uint8_t, uint8_t>, BLImage> images_;
     BLImage raster_;

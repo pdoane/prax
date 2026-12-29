@@ -21,8 +21,8 @@ extern "C" {
 // decodes. Both must outlive the decoder, and `textures` must be on the device of the renderer that the decoder serves.
 //
 // The decoder keeps the sources of the images that it opened most recently, so that a glyph that a renderer records
-// again draws the texture that the cache holds. A picture draws its image once the texture arrives: nothing asks for
-// the texture again, so the decoder asks at high priority, which starts its realization at once.
+// again draws the texture that the cache holds. A list draws its image once the texture arrives: nothing asks for the
+// texture again, so the decoder asks at high priority, which starts its realization at once.
 PrDrawGlyphDecoder* prDrawGlyphBitmapCreate(const PrImageCodecSet* codec, PrTextureCache* textures);
 
 #if defined(__cplusplus)

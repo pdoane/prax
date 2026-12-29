@@ -2,7 +2,7 @@
 // clip rectangle, mask layers and borders, filters, backdrop filters and blending, what they make of a box, and where
 // it is hit.
 
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/float.h"
 #include "pr/layout_query.h"
 #include "pr/layout_scene.h"
@@ -108,7 +108,7 @@ PrLayoutCompositingStyle clipShape(PrLayoutTree* tree, const PrLayoutShape& shap
     return c;
 }
 
-// A clip that a picture opens: its geometry's kind, whether its edges are antialiased, and its rectangle and corners. A
+// A clip that a list opens: its geometry's kind, whether its edges are antialiased, and its rectangle and corners. A
 // path's shape is left empty.
 struct PushedClip {
     PrDrawGeometryKind kind;
@@ -122,7 +122,7 @@ PushedClip clipPathOf(Stage& s) {
     s.f.layout(px(200, 200));
     Painting painted = paintTree(s.f.tree);
     Array<PushedClip> clips;
-    harnessWalkPicture(painted.picture, [&](PrDrawItem item, const PrDrawPlace&) {
+    harnessWalkList(painted.list, [&](PrDrawItem item, const PrDrawPlace&) {
         if (prDrawItemKind(item) != PrDrawItemKind_Clip)
             return;
         PrDrawClip c = prDrawItemClip(item);
@@ -163,9 +163,9 @@ Array<PrDrawFilterNode> nodesOf(const PrLayoutFilter& filter) {
 }
 
 // A source that clips to the left half of the reference box, and is hit there.
-bool leftHalf(void*, PrRect box, PrDrawRecorder* recorder, PrLayoutSourceMask* out) {
+bool leftHalf(void*, PrRect box, PrDrawList* list, PrLayoutSourceMask* out) {
     PrRect half{box.left, box.top, (box.left + box.right) / 2, box.bottom};
-    prDrawShape(recorder, prDrawGeometryRect(half), PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
+    prDrawShape(list, prDrawGeometryRect(half), PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
     *out = PrLayoutSourceMask{.area = half, .mode = PrDrawMaskMode_Alpha, .space = PrColorSpace_Srgb};
     return true;
 }
@@ -178,9 +178,9 @@ constexpr PrLayoutSourceFunctions kLeftHalf = {.draw = leftHalf, .contains = inL
 
 // A source that masks to the left half of the reference box, over a region a hundred times the box's size on each axis,
 // as an SVG mask's default region in objectBoundingBox units on a large factor gives.
-bool leftHalfOfHugeRegion(void*, PrRect box, PrDrawRecorder* recorder, PrLayoutSourceMask* out) {
+bool leftHalfOfHugeRegion(void*, PrRect box, PrDrawList* list, PrLayoutSourceMask* out) {
     PrRect half{box.left, box.top, (box.left + box.right) / 2, box.bottom};
-    prDrawShape(recorder, prDrawGeometryRect(half), PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
+    prDrawShape(list, prDrawGeometryRect(half), PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
     PrRect region{box.left, box.top, box.left + prRectWidth(box) * 100, box.top + prRectHeight(box) * 100};
     *out = PrLayoutSourceMask{.area = region, .mode = PrDrawMaskMode_Alpha, .space = PrColorSpace_Srgb};
     return true;
@@ -189,9 +189,9 @@ bool leftHalfOfHugeRegion(void*, PrRect box, PrDrawRecorder* recorder, PrLayoutS
 constexpr PrLayoutSourceFunctions kLeftHalfOfHugeRegion = {.draw = leftHalfOfHugeRegion};
 
 // A source that masks nothing out, over the whole plane.
-bool everywhere(void*, PrRect, PrDrawRecorder* recorder, PrLayoutSourceMask* out) {
+bool everywhere(void*, PrRect, PrDrawList* list, PrLayoutSourceMask* out) {
     PrRect plane{-1e4f, -1e4f, 1e4f, 1e4f};
-    prDrawShape(recorder, prDrawGeometryRect(plane), PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
+    prDrawShape(list, prDrawGeometryRect(plane), PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
     *out = PrLayoutSourceMask{.area = plane, .mode = PrDrawMaskMode_Alpha, .space = PrColorSpace_Srgb};
     return true;
 }
@@ -238,32 +238,32 @@ PrLayoutNode addLayered(Stage& s, PrLayoutNode parent, PrLayoutBoxStyle box, PrC
     return prLayoutNodeCreateElement(s.f.tree, parent, prLayoutStyleIntern(s.f.tree, &record));
 }
 
-// Calls `visit(source)` with the picture source of the mask of each layer that `picture` draws, in order, including
-// through the pictures it plays.
+// Calls `visit(source)` with the list source of the mask of each layer that `list` draws, in order, including through
+// the lists it plays.
 template <typename Visit>
-void forEachMask(const PrDrawPicture* picture, Visit&& visit) {
-    harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace&) {
+void forEachMask(const PrDrawList* list, Visit&& visit) {
+    harnessWalkList(list, [&](PrDrawItem item, const PrDrawPlace&) {
         if (prDrawItemKind(item) != PrDrawItemKind_Layer)
             return;
         const PrDrawMask* mask = prDrawItemLayer(item)->mask;
-        if (mask != nullptr && mask->brush.image.source.kind == PrDrawSourceKind_Picture)
+        if (mask != nullptr && mask->brush.image.source.kind == PrDrawSourceKind_List)
             visit(mask->brush.image.source);
     });
 }
 
-// Appends the areas of the masks of `picture`'s layers, and of the layers of the pictures that those masks read.
-void appendMaskAreas(const PrDrawPicture* picture, Array<PrRect>& out) {
-    forEachMask(picture, [&](const PrDrawSource& source) {
+// Appends the areas of the masks of `list`'s layers, and of the layers of the lists that those masks read.
+void appendMaskAreas(const PrDrawList* list, Array<PrRect>& out) {
+    forEachMask(list, [&](const PrDrawSource& source) {
         out.push(source.rect);
-        appendMaskAreas(source.picture, out);
+        appendMaskAreas(source.list, out);
     });
 }
 
-// Paints the tree and returns the ids of the pictures that its masks read, in order.
+// Paints the tree and returns the ids of the lists that its masks read, in order.
 Array<uint64_t> paintedMasks(PrLayoutTree* tree) {
     Painting painted = paintTree(tree);
     Array<uint64_t> ids;
-    forEachMask(painted.picture, [&](const PrDrawSource& source) { ids.push(prDrawPictureId(source.picture)); });
+    forEachMask(painted.list, [&](const PrDrawSource& source) { ids.push(prDrawListId(source.list)); });
     return ids;
 }
 
@@ -275,9 +275,9 @@ struct HalfPainter {
     PrLayoutPainter painter() {
         PrLayoutPainter p{};
         p.context = this;
-        p.paint = [](void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
+        p.paint = [](void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
             ++static_cast<HalfPainter*>(context)->calls;
-            prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, extent.x / 2, extent.y}), {.color = PR_COLOR16(0, 0, 0, 1)});
+            prDrawShape(list, prDrawGeometryRect(PrRect{0, 0, extent.x / 2, extent.y}), {.color = PR_COLOR16(0, 0, 0, 1)});
         };
         p.retain = [](void* PR_NULLABLE context) { ++static_cast<HalfPainter*>(context)->references; };
         p.release = [](void* PR_NULLABLE context) { --static_cast<HalfPainter*>(context)->references; };
@@ -705,7 +705,7 @@ TEST_CASE("a mask whose region is far larger than the box covers no more than th
         CHECK(pixel(pixels, 200, 25, 150) == kClear);
         Painting painted = paintTree(s.f.tree);
         Array<PrRect> areas;
-        appendMaskAreas(painted.picture, areas);
+        appendMaskAreas(painted.list, areas);
         // The mask of the box, and those of its layers when they composite, each within the box's 100 by 100.
         CHECK(areas.count() == (count == 1 ? 1u : 3u));
         for (const PrRect& area : areas) {
@@ -758,21 +758,19 @@ TEST_CASE("mask layers place their images as backgrounds do, and composite from 
 
 TEST_CASE("a mask border masks the border image area by its nine pieces, and the middle masks nothing without fill") {
     // An image 30 by 30, opaque in its 10px frame and transparent in its middle.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     const PrRect frame[] = {{0, 0, 30, 10}, {0, 20, 30, 30}, {0, 10, 10, 20}, {20, 10, 30, 20}};
     for (const PrRect& rect : frame) {
         PrDrawGeometry geometry = prDrawGeometryRect(rect);
-        prDrawShape(recorder, geometry, PrDrawPaint{.color = PR_COLOR16(0, 0, 0, 1)});
+        prDrawShape(list, geometry, PrDrawPaint{.color = PR_COLOR16(0, 0, 0, 1)});
     }
-    const PrDrawPicture* image = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
+    const PrDrawList* image = prDrawListFreeze(list);
     const bool fills[] = {false, true};
     for (bool fill : fills) {
         Stage s;
         PrLayoutMask mask{.border = prLayoutMaskBorderDefault()};
-        mask.border.image.kind = PrLayoutImageKind_Picture;
-        mask.border.image.picture = image;
+        mask.border.image.kind = PrLayoutImageKind_List;
+        mask.border.image.list = image;
         mask.border.image.natural = natural(30, 30);
         for (PrLayoutLength& slice : mask.border.slice)
             slice = prLayoutLengthPx(10);
@@ -784,7 +782,7 @@ TEST_CASE("a mask border masks the border image area by its nine pieces, and the
         CHECK(pixel(pixels, 200, 5, 50) == kGreenPixel);
         CHECK(pixel(pixels, 200, 50, 50) == (fill ? kClear : kGreenPixel));
     }
-    prDrawPictureRelease(image);
+    prDrawListRelease(image);
 }
 
 TEST_CASE("a filter applies to the box and what it holds, and holds the boxes out of flow in it") {

@@ -3005,7 +3005,7 @@ TEST_CASE("a Desktop context shows each portal in a viewport of its own, which t
     PrDrawPlay played{};
     prLayoutCompositorPlay(f.compositor, viewport, prAffine2Identity(), player, &played);
     // A play of a content that the compositor does not hold is empty.
-    CHECK(played.picture != nullptr);
+    CHECK(played.list != nullptr);
     prLayoutPlayerDestroy(player);
 
     // A move that the main viewport reports over the portal's viewport hovers the item, in the portal's px.

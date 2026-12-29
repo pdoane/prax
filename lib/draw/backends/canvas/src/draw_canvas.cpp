@@ -8,7 +8,7 @@
 // else the walk lowers, or rasterizes with the renderer that the host gives the executor.
 //
 // What does not change from one frame to the next is not made again: the page keeps glyph outlines and paths as Path2D
-// objects, and what the walk rasterized as canvases, which the walk does not render again while their pictures and
+// objects, and what the walk rasterized as canvases, which the walk does not render again while their lists and
 // textures hold still (PrDrawTranslateFormat::held).
 
 #include "pr/draw_canvas.h"
@@ -121,7 +121,7 @@ constexpr uint32_t kRampResolution = 32;
 constexpr float kMaxPeriods = 1024;
 
 // What the page keeps that no play has drawn for this many plays is dropped: a glyph, which any text may draw again,
-// after many, and a path or a raster, which belong to the pictures of a frame, as soon as a frame draws without them.
+// after many, and a path or a raster, which belong to the lists of a frame, as soon as a frame draws without them.
 constexpr uint32_t kGlyphAge = 240;
 constexpr uint32_t kFrameAge = 2;
 

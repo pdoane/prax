@@ -84,15 +84,15 @@ struct Paint {
     uint32_t turns = 0;
 };
 
-// Appends what `items` draw under `t`, including through the pictures they play. Transforms compose as they are, with
-// no snapping, so that the glyphs' origins are where layout placed them.
+// Appends what `items` draw under `t`, including through the lists they play. Transforms compose as they are, with no
+// snapping, so that the glyphs' origins are where layout placed them.
 void appendPainted(PrDrawItems items, PrDAffine2 t, Paint& out) {
     for (PrDrawItem item : items) {
         switch (prDrawItemKind(item)) {
             case PrDrawItemKind_Embed: {
                 const PrDrawItemEmbedDraw& embed = *prDrawItemEmbed(item);
                 PrDAffine2 moved = prDAffine2Concat(prDAffine2Translate(embed.offset.x, embed.offset.y), t);
-                appendPainted(prDrawPictureItems(embed.picture), moved, out);
+                appendPainted(prDrawListItems(embed.list), moved, out);
                 break;
             }
             case PrDrawItemKind_Transform: {
@@ -123,9 +123,9 @@ void appendPainted(PrDrawItems items, PrDAffine2 t, Paint& out) {
     }
 }
 
-// Appends what `picture` draws, including through the pictures it plays.
-void appendPainted(const PrDrawPicture* picture, Paint& out) {
-    appendPainted(prDrawPictureItems(picture), PrDAffine2{1, 0, 0, 1, 0, 0}, out);
+// Appends what `list` draws, including through the lists it plays.
+void appendPainted(const PrDrawList* list, Paint& out) {
+    appendPainted(prDrawListItems(list), PrDAffine2{1, 0, 0, 1, 0, 0}, out);
 }
 
 // A stage `width` px wide, in the mixed faces as `style` changes them, holding a text node for each of `pieces`. It is
@@ -164,7 +164,7 @@ struct Laid {
     Paint paint() {
         Painting painting = paintTree(f.tree);
         Paint out;
-        appendPainted(painting.picture, out);
+        appendPainted(painting.list, out);
         return out;
     }
 };
@@ -260,24 +260,24 @@ PrVec2 enclosedPoint(PrRect a, PrRect b) {
     return PrVec2{(shorter.left + shorter.right) / 2, y};
 }
 
-// A picture that records glyphs itself, as a batch of a recording does: the kinds of its items at its top, and the font
+// A list that records glyphs itself, as a batch of a recording does: the kinds of its items at its top, and the font
 // families of its glyph runs.
 struct Batch {
     Array<PrDrawItemKind> kinds;
     Array<String> families;
 };
 
-// Appends the families of the glyph runs of `items` and the scopes among them, and the batches of the pictures that
-// they play to `out`.
+// Appends the families of the glyph runs of `items` and the scopes among them, and the batches of the lists that they
+// play to `out`.
 void appendFamilies(PrDrawItems items, Batch& batch, Array<Batch>& out);
 
-// Appends the pictures of `picture`, and those it plays, that record glyphs, in the order they play.
-void appendBatches(const PrDrawPicture* picture, Array<Batch>& out) {
+// Appends the lists of `list`, and those it plays, that record glyphs, in the order they play.
+void appendBatches(const PrDrawList* list, Array<Batch>& out) {
     Batch batch;
-    for (PrDrawItem item : prDrawPictureItems(picture))
+    for (PrDrawItem item : prDrawListItems(list))
         batch.kinds.push(prDrawItemKind(item));
     uint32_t at = out.count();
-    appendFamilies(prDrawPictureItems(picture), batch, out);
+    appendFamilies(prDrawListItems(list), batch, out);
     if (!batch.families.isEmpty())
         out.insert(at, move(batch));
 }
@@ -286,7 +286,7 @@ void appendFamilies(PrDrawItems items, Batch& batch, Array<Batch>& out) {
     for (PrDrawItem item : items) {
         PrDrawItemKind kind = prDrawItemKind(item);
         if (kind == PrDrawItemKind_Embed)
-            appendBatches(prDrawItemEmbed(item)->picture, out);
+            appendBatches(prDrawItemEmbed(item)->list, out);
         else if (kind == PrDrawItemKind_Glyphs)
             batch.families.push(familyOf(prDrawItemGlyphs(item)->run.font));
         else if (prDrawItemIsScope(item))
@@ -304,7 +304,7 @@ Array<Batch> sidewaysBatches(Span<const char* const> pieces, PrLayoutTreeStats* 
     Laid laid(sideways, pieces, 4000);
     Painting painting = paintTree(laid.f.tree);
     Array<Batch> batches;
-    appendBatches(painting.picture, batches);
+    appendBatches(painting.list, batches);
     *stats = laid.stats();
     return batches;
 }
@@ -500,7 +500,7 @@ TEST_CASE("white space that ends a line takes the paragraph's level, and is plac
         CHECK(verified(f.tree));
         Painting painting = paintTree(f.tree);
         Paint paint;
-        appendPainted(painting.picture, paint);
+        appendPainted(painting.list, paint);
         // The first line's glyphs: three letters and the two spaces.
         Array<Painted> line;
         for (const Painted& p : visual(paint.glyphs)) {

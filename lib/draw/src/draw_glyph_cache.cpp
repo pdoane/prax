@@ -1,4 +1,4 @@
-// The pictures of glyphs that paint themselves.
+// The lists of glyphs that paint themselves.
 
 #include "draw/src/draw_glyph_cache.h"
 
@@ -34,7 +34,7 @@ struct Stop {
 // Anything pushed inside the clip pushes the clip first.
 struct GlyphPainter {
     const PrFont* font;
-    PrDrawRecorder* recorder;
+    PrDrawList* list;
     PrPath* outline;
     RawArray<uint16_t> clips;               // the glyph of each open clip
     RawArray<bool> pushed;                  // true for each open clip that was pushed
@@ -89,7 +89,7 @@ void pushPendingClip(GlyphPainter& p) {
     if (p.pushed.count == 0 || p.pushed.last())
         return;
     PrDrawClip clip{.geometry = prDrawGeometryPath(outlineOf(p, p.clips.last()), PrPathFillRule_NonZero)};
-    prDrawPushClip(p.recorder, clip);
+    prDrawPushClip(p.list, clip);
     p.pushed.last() = true;
 }
 
@@ -97,13 +97,13 @@ void glyphPushTransform(void* PR_NULLABLE context, PrAffine2 transform) {
     GlyphPainter& p = *static_cast<GlyphPainter*>(context);
     pushPendingClip(p);
     PrDrawTransform t{.affine = prDAffine2FromAffine2(transform)};
-    prDrawPushTransform(p.recorder, t);
+    prDrawPushTransform(p.list, t);
     p.transforms.push(p.transforms.count != 0 ? prAffine2Concat(transform, p.transforms.last()) : transform);
 }
 
 void glyphPopTransform(void* PR_NULLABLE context) {
     GlyphPainter& p = *static_cast<GlyphPainter*>(context);
-    prDrawPop(p.recorder);
+    prDrawPop(p.list);
     p.transforms.pop();
 }
 
@@ -120,7 +120,7 @@ void glyphPopClip(void* PR_NULLABLE context) {
     bool pushed = p.pushed.last();
     p.pushed.pop();
     if (pushed)
-        prDrawPop(p.recorder);
+        prDrawPop(p.list);
 }
 
 void glyphPushLayer(void* PR_NULLABLE context, PrFontComposite composite) {
@@ -181,11 +181,11 @@ void glyphPushLayer(void* PR_NULLABLE context, PrFontComposite composite) {
             }
             break;
     }
-    prDrawPushLayer(p.recorder, &layer);
+    prDrawPushLayer(p.list, &layer);
 }
 
 void glyphPopLayer(void* PR_NULLABLE context) {
-    prDrawPop(static_cast<GlyphPainter*>(context)->recorder);
+    prDrawPop(static_cast<GlyphPainter*>(context)->list);
 }
 
 static_assert(uint32_t(PrDrawExtend_Pad) == PrFontExtend_Pad && uint32_t(PrDrawExtend_Repeat) == PrFontExtend_Repeat &&
@@ -314,14 +314,14 @@ void glyphFill(void* PR_NULLABLE context, const PrFontPaint* paint) {
             return;
         geometry = prDrawGeometryRect(prAffine2MapRect(fromEms, ems));
     }
-    prDrawShape(p.recorder, geometry, fill);
+    prDrawShape(p.list, geometry, fill);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The cache
 
-// The inputs that a glyph's picture is recorded from, compared by their bytes. Color layers and SVG documents are kept
-// by their colors, and the text color for those that take it; an image by its strike.
+// The inputs that a glyph's list is recorded from, compared by their bytes. Color layers and SVG documents are kept by
+// their colors, and the text color for those that take it; an image by its strike.
 PR_NO_PADDING_BEGIN
 struct GlyphKey {
     uint64_t font;
@@ -337,25 +337,24 @@ PR_NO_PADDING_END
 
 struct GlyphEntry {
     GlyphKey key;
-    const PrDrawPicture* PR_NULLABLE picture;  // null for a glyph that does not paint itself
-    uint64_t used;                             // the plan that last asked for it
+    const PrDrawList* PR_NULLABLE list;  // null for a glyph that does not paint itself
+    uint64_t used;                       // the plan that last asked for it
 
-    // The glyph's color layers take the text color, so that its picture is kept under its key with the text color, and
+    // The glyph's color layers take the text color, so that its list is kept under its key with the text color, and
     // this entry holds none.
     bool foregrounded;
 };
 
-// The plans after which a picture that no plan asked for is dropped.
+// The plans after which a list that no plan asked for is dropped.
 constexpr uint64_t kIdlePlans = 16;
 
 uint32_t hashOf(const GlyphKey& key) {
     return uint32_t(prHashBytes(&key, sizeof(key), 0));
 }
 
-// The state of a renderer's pictures of glyphs (DrawGlyphCache).
+// The state of a renderer's lists of glyphs (DrawGlyphCache).
 struct Cache {
     const PrDrawGlyphDecoderSet* PR_NULLABLE decoders;
-    PrDrawRecorder* recorder;
     RawArray<GlyphEntry> entries;
     HashIndex index;                        // `entries`, by the hash of their keys
     uint64_t plan;
@@ -372,9 +371,9 @@ GlyphEntry* PR_NULLABLE find(Cache* cache, const GlyphKey& key, uint32_t hash) {
     return &entry;
 }
 
-void add(Cache* cache, const GlyphKey& key, uint32_t hash, const PrDrawPicture* PR_NULLABLE picture, bool foregrounded) {
+void add(Cache* cache, const GlyphKey& key, uint32_t hash, const PrDrawList* PR_NULLABLE list, bool foregrounded) {
     cache->index.insert(hash, cache->entries.count);
-    cache->entries.push(GlyphEntry{key, picture, cache->plan, foregrounded});
+    cache->entries.push(GlyphEntry{key, list, cache->plan, foregrounded});
 }
 
 } // namespace
@@ -382,10 +381,10 @@ void add(Cache* cache, const GlyphKey& key, uint32_t hash, const PrDrawPicture* 
 struct DrawGlyphCache : Cache {};
 
 bool drawGlyphLayers(const PrFont* font, uint16_t glyph, const PrFontPalette* PR_NULLABLE palette, PrColor foreground,
-        PrDrawRecorder* recorder) {
+        PrDrawList* list) {
     GlyphPainter p{};
     p.font = font;
-    p.recorder = recorder;
+    p.list = list;
     p.outline = prPathCreate();
     PrFontPainter painter{
         &p, glyphPushTransform, glyphPopTransform, glyphPushClip, glyphPopClip,
@@ -405,7 +404,6 @@ bool drawGlyphLayers(const PrFont* font, uint16_t glyph, const PrFontPalette* PR
 DrawGlyphCache* drawGlyphCacheCreate(const PrDrawGlyphDecoderSet* PR_NULLABLE decoders) {
     DrawGlyphCache* cache = allocZeroed<DrawGlyphCache>();
     cache->decoders = decoders;
-    cache->recorder = prDrawRecorderCreate();
     return cache;
 }
 
@@ -413,10 +411,9 @@ void drawGlyphCacheDestroy(DrawGlyphCache* PR_NULLABLE cache) {
     if (cache == nullptr)
         return;
     for (const GlyphEntry& e : cache->entries)
-        prDrawPictureRelease(e.picture);
+        prDrawListRelease(e.list);
     cache->entries.reset();
     cache->index.reset();
-    prDrawRecorderDestroy(cache->recorder);
     prMemoryFree(cache);
 }
 
@@ -425,7 +422,7 @@ void drawGlyphCacheBegin(DrawGlyphCache* cache) {
     uint32_t kept = 0;
     for (const GlyphEntry& e : cache->entries) {
         if (e.used + kIdlePlans < cache->plan)
-            prDrawPictureRelease(e.picture);
+            prDrawListRelease(e.list);
         else
             cache->entries.data[kept++] = e;
     }
@@ -447,7 +444,7 @@ DrawGlyphPalette drawGlyphPaletteOf(const PrFontPalette* PR_NULLABLE palette) {
     return out;
 }
 
-const PrDrawPicture* PR_NULLABLE drawGlyphCachePicture(DrawGlyphCache* cache, const PrFont* font, uint16_t glyph,
+const PrDrawList* PR_NULLABLE drawGlyphCacheList(DrawGlyphCache* cache, const PrFont* font, uint16_t glyph,
         float pixelsPerEm, const DrawGlyphPalette& palette, PrColor foreground) {
     GlyphKey key{.font = prFontId(font), .glyph = glyph};
     PrFontGlyphSvg svg{};
@@ -458,7 +455,7 @@ const PrDrawPicture* PR_NULLABLE drawGlyphCachePicture(DrawGlyphCache* cache, co
     if (layered || documented) {
         key.palette = palette.index;
         key.colors = palette.colors;
-        // An SVG document may take the text color anywhere, so its picture is kept by it.
+        // An SVG document may take the text color anywhere, so its list is kept by it.
         if (documented)
             key.foreground = foreground;
     } else if (decodes && prFontGlyphImage(font, glyph, pixelsPerEm, &image)) {
@@ -469,7 +466,7 @@ const PrDrawPicture* PR_NULLABLE drawGlyphCachePicture(DrawGlyphCache* cache, co
     uint32_t hash = hashOf(key);
     GlyphEntry* entry = find(cache, key, hash);
     if (entry != nullptr && !entry->foregrounded)
-        return entry->picture;
+        return entry->list;
     // Color layers that take the text color are kept by it, under an entry of their own beside the one that says so.
     if (layered && (entry != nullptr || prFontGlyphUsesForeground(font, glyph))) {
         if (entry == nullptr)
@@ -478,27 +475,31 @@ const PrDrawPicture* PR_NULLABLE drawGlyphCachePicture(DrawGlyphCache* cache, co
         hash = hashOf(key);
         entry = find(cache, key, hash);
         if (entry != nullptr)
-            return entry->picture;
+            return entry->list;
     }
-    PrDrawRecorder* recorder = cache->recorder;
-    prDrawRecorderBegin(recorder);
+    PrDrawList* recording = prDrawListCreate();
     bool recorded = false;
     if (layered) {
-        recorded = drawGlyphLayers(font, glyph, palette.palette, foreground, recorder);
+        recorded = drawGlyphLayers(font, glyph, palette.palette, foreground, recording);
     } else {
-        recorded = prDrawGlyphDecoderSetDecode(cache->decoders, font, glyph, pixelsPerEm, palette.palette, foreground, recorder);
+        recorded = prDrawGlyphDecoderSetDecode(cache->decoders, font, glyph, pixelsPerEm, palette.palette, foreground,
+            recording);
     }
-    const PrDrawPicture* picture = nullptr;
-    if (recorded && prDrawRecorderDepth(recorder) == 0) {
-        picture = prDrawRecorderFinish(recorder);
-        PrDrawPictureFacts facts = prDrawPictureFacts(picture);
+    // A glyph that failed to record, that left scopes open, or that draws nothing is cached as one that does not paint
+    // itself.
+    const PrDrawList* list = nullptr;
+    if (recorded && prDrawListOpenScopes(recording) == 0) {
+        list = prDrawListFreeze(recording);
+        PrDrawListFacts facts = prDrawListFacts(list);
         if (prRectIsEmpty(facts.bounds) && !facts.unbounded) {
-            prDrawPictureRelease(picture);
-            picture = nullptr;
+            prDrawListRelease(list);
+            list = nullptr;
         }
+    } else {
+        prDrawListRelease(recording);
     }
-    add(cache, key, hash, picture, false);
-    return picture;
+    add(cache, key, hash, list, false);
+    return list;
 }
 
 } // namespace pr_impl

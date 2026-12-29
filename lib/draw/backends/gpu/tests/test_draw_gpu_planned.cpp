@@ -1,5 +1,5 @@
-// Pictures planned and rendered by the GPU executor on the platform's device, on each binding tier: they render what
-// the CPU executor renders, what the planner's references render, and the same again in a steady frame.
+// Lists planned and rendered by the GPU executor on the platform's device, on each binding tier: they render what the
+// CPU executor renders, what the planner's references render, and the same again in a steady frame.
 
 #include "pr/array.h"
 #include "pr/color_space.h"
@@ -18,7 +18,7 @@
 #include "pr/texture.h"
 #include "pr/time.h"
 
-#include "draw/tests/draw_test_pictures.h"
+#include "draw/tests/draw_test_lists.h"
 #include "tools/harness/harness_gpu.h"
 #include "tools/harness/test_files.h"
 #include "tools/harness/test_gpu.h"
@@ -64,8 +64,8 @@ struct GpuRender {
         prGpuTextureRelease(device, texture);
     }
 
-    Array<uint8_t> run(const PrDrawPicture* picture) {
-        return run(PrDrawPlay{.picture = picture});
+    Array<uint8_t> run(const PrDrawList* list) {
+        return run(PrDrawPlay{.list = list});
     }
 
     Array<uint8_t> run(const PrDrawPlay& play) {
@@ -95,9 +95,9 @@ struct GpuRender {
     // Renders as a host's event loop does, with a frame that does not wait for pipelines: each Pending prepare's
     // commands, into which it recorded nothing, are submitted, and the frame prepared again, until it renders. Counts
     // the Pending prepares in `*pending`.
-    Array<uint8_t> runUnwaited(const PrDrawPicture* picture, uint32_t* pending) {
+    Array<uint8_t> runUnwaited(const PrDrawList* list, uint32_t* pending) {
         prDrawFrameSetWaits(frame, false);
-        PrDrawPlay play{.picture = picture};
+        PrDrawPlay play{.list = list};
         *pending = 0;
         for (;;) {
             PrGpuCommands* commands = nullptr;
@@ -170,8 +170,8 @@ String pixelOf(const Array<uint8_t>& bytes, PrUVec2 extent, uint32_t x, uint32_t
     return format("{} {} {} {}", p[0], p[1], p[2], p[3]);
 }
 
-// Returns the picture rendered by the CPU renderer onto transparent pixels.
-Array<uint8_t> renderCpu(const PrDrawPicture* picture, PrUVec2 extent) {
+// Returns the list rendered by the CPU renderer onto transparent pixels.
+Array<uint8_t> renderCpu(const PrDrawList* list, PrUVec2 extent) {
     PrGpuDevice* device = prGpuMemoryCreate(nullptr);
     PrDrawExecutor* executor = nullptr;
     REQUIRE(prDrawCpuCreate(device, nullptr, &executor) == PrStatus_Ok);
@@ -180,7 +180,7 @@ Array<uint8_t> renderCpu(const PrDrawPicture* picture, PrUVec2 extent) {
     Array<uint8_t> pixels(size_t(extent.x) * extent.y * 4);
     for (uint8_t& byte : pixels)
         byte = 0;
-    PrDrawPlay play{.picture = picture};
+    PrDrawPlay play{.list = list};
     CHECK(prDrawRendererRenderPixels(renderer, &play, PrPixels{pixels.data(), size_t(extent.x) * 4, extent},
         PrPixelFormat_Rgba8) == PrStatus_Ok);
     prDrawRendererDestroy(renderer);
@@ -233,112 +233,103 @@ using namespace pr_impl;
 // The tests that draw on the platform's GPU, which a run without one skips (harness::gpuTests).
 TEST_SUITE_BEGIN("draw gpu" * doctest::skip(!gpuTests()));
 
-TEST_CASE("draw gpu: planned pictures render what the CPU executor renders") {
+TEST_CASE("draw gpu: planned lists render what the CPU executor renders") {
     const PrFont* font = nullptr;
     REQUIRE(prFontCreate(openFile(format("{}/{}", PR_FONTS_DIR, "NotoSans[wdth,wght].ttf")), 0, nullptr, &font) ==
         PrStatus_Ok);
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordFeatures(recorder, font);
+    const PrDrawList* list = recordFeatures(font);
     const PrUVec2 extent{128, 184};
-    Array<uint8_t> cpu = renderCpu(picture, extent);
+    Array<uint8_t> cpu = renderCpu(list, extent);
     onEachTier([&](PrGpuDevice* device) {
         GpuRender gpu(device, extent);
-        Array<uint8_t> pixels = gpu.run(picture);
+        Array<uint8_t> pixels = gpu.run(list);
         // The two executors run the same plan; analytic coverage differs from rasterized coverage a little along curved
         // edges.
         Difference d = differenceOf(pixels, cpu);
         CHECK(d.worst <= 8);
         CHECK(d.differing == 0);
         // A steady frame renders the same pixels.
-        Array<uint8_t> again = gpu.run(picture);
+        Array<uint8_t> again = gpu.run(list);
         CHECK(differenceOf(pixels, again).worst == 0);
         // The planner's references render what its optimizations render, but for the corners of strokes, which the
         // reference flattens into paths.
         GpuRender reference(device, extent,
             PrDrawPlanReferenceFlag_Paths | PrDrawPlanReferenceFlag_Layers | PrDrawPlanReferenceFlag_Boxes);
-        Difference r = differenceOf(pixels, reference.run(picture));
+        Difference r = differenceOf(pixels, reference.run(list));
         CHECK(r.worst <= 24);
         CHECK(r.differing < 96);
         // Draws that read the destination read snapshots of it alike, as on a device that reads no target.
         GpuRender snapshots(device, extent, 0, PrPixelFormat_Rgba8, PrDrawGpuReferenceFlag_Snapshots);
-        CHECK(differenceOf(pixels, snapshots.run(picture)).worst <= 1);
+        CHECK(differenceOf(pixels, snapshots.run(list)).worst <= 1);
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
     prFontRelease(font);
 }
 
 TEST_CASE("draw gpu: draws divided into boxes render what whole draws and the CPU executor render") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordBoxes(recorder);
+    const PrDrawList* list = recordBoxes();
     const PrUVec2 extent{320, 240};
-    Array<uint8_t> cpu = renderCpu(picture, extent);
+    Array<uint8_t> cpu = renderCpu(list, extent);
     onEachTier([&](PrGpuDevice* device) {
         GpuRender gpu(device, extent);
-        Array<uint8_t> pixels = gpu.run(picture);
+        Array<uint8_t> pixels = gpu.run(list);
         GpuRender reference(device, extent, PrDrawPlanReferenceFlag_Boxes);
         // A box limits which pixels a draw changes, never their values.
-        CHECK(differenceOf(pixels, reference.run(picture)).worst == 0);
+        CHECK(differenceOf(pixels, reference.run(list)).worst == 0);
         Difference d = differenceOf(pixels, cpu);
         CHECK(d.worst <= 8);
         CHECK(d.differing == 0);
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("draw gpu: large shapes drawn as slabs render what whole draws render") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    prDrawPushTransform(recorder, PrDrawTransform{
+    PrDrawList* list = prDrawListCreate();
+    prDrawPushTransform(list, PrDrawTransform{
         .affine = prDAffine2FromAffine2(prAffine2Concat(prAffine2Rotate(0.3f), prAffine2Translate(PrVec2{160, 160}))),
     });
     PrDrawGeometry ellipse = prDrawGeometryEllipse(PrVec2{0, 0}, PrVec2{150, 100});
-    prDrawShape(recorder, ellipse, PrDrawPaint{.color = PrColor{0.8f, 0.1f, 0.1f, 1}});
-    prDrawPop(recorder);
+    prDrawShape(list, ellipse, PrDrawPaint{.color = PrColor{0.8f, 0.1f, 0.1f, 1}});
+    prDrawPop(list);
     PrDrawStroke stroke = prDrawStrokeDefault();
     stroke.shape.width = 8;
     PrDrawGeometry circle = prDrawGeometryEllipse(PrVec2{480, 160}, PrVec2{140, 140});
-    prDrawShape(recorder, circle, PrDrawPaint{.color = PrColor{0.1f, 0.1f, 0.8f, 0.7f}, .stroke = &stroke});
+    prDrawShape(list, circle, PrDrawPaint{.color = PrColor{0.1f, 0.1f, 0.8f, 0.7f}, .stroke = &stroke});
     PrCornerRect card = prCornerRectRound(PrRect{40, 20, 600, 300}, 24);
-    prDrawShape(recorder, prDrawGeometryCornerRect(card), PrDrawPaint{.color = PrColor{0.2f, 0.7f, 0.3f, 0.5f}});
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawShape(list, prDrawGeometryCornerRect(card), PrDrawPaint{.color = PrColor{0.2f, 0.7f, 0.3f, 0.5f}});
+    const PrDrawList* frozen = prDrawListFreeze(list);
     const PrUVec2 extent{640, 320};
     onEachTier([&](PrGpuDevice* device) {
         GpuRender slabs(device, extent);
         GpuRender whole(device, extent, 0, PrPixelFormat_Rgba8, PrDrawGpuReferenceFlag_Whole);
-        CHECK(differenceOf(slabs.run(picture), whole.run(picture)).worst <= 1);
+        CHECK(differenceOf(slabs.run(frozen), whole.run(frozen)).worst <= 1);
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("draw gpu: turned shapes divided into boxes render what whole draws and the CPU executor render") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordTurned(recorder);
+    const PrDrawList* list = recordTurned();
     const PrUVec2 extent{240, 180};
-    Array<uint8_t> cpu = renderCpu(picture, extent);
+    Array<uint8_t> cpu = renderCpu(list, extent);
     onEachTier([&](PrGpuDevice* device) {
         GpuRender gpu(device, extent);
-        Array<uint8_t> pixels = gpu.run(picture);
+        Array<uint8_t> pixels = gpu.run(list);
         // A whole draw interpolates its local space over other corners than its pieces do, a rounding apart.
         GpuRender reference(device, extent, PrDrawPlanReferenceFlag_Boxes);
-        CHECK(differenceOf(pixels, reference.run(picture)).worst <= 1);
+        CHECK(differenceOf(pixels, reference.run(list)).worst <= 1);
         // Analytic coverage differs from rasterized coverage a little along the turned edges, and most at the sharp
         // tips where a concave corner meets the rectangle's edges, whose pixels it covers in part.
         Difference d = differenceOf(pixels, cpu);
         CHECK(d.worst <= 48);
         CHECK(d.differing < 24);
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("draw gpu: image brushes whose tiles do not extend render what the CPU executor renders") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordTiles(recorder);
+    const PrDrawList* list = recordTiles();
     const PrUVec2 extent{240, 120};
-    Array<uint8_t> cpu = renderCpu(picture, extent);
+    Array<uint8_t> cpu = renderCpu(list, extent);
     // Inside each tile, and the gray past its edges, along both axes and along one where the other repeats.
     CHECK(pixelOf(cpu, extent, 32, 42) == "92 126 66 255");
     CHECK(pixelOf(cpu, extent, 46, 42) == "128 128 128 255");
@@ -350,19 +341,17 @@ TEST_CASE("draw gpu: image brushes whose tiles do not extend render what the CPU
     CHECK(pixelOf(cpu, extent, 196, 42) == "128 128 128 255");
     onEachTier([&](PrGpuDevice* device) {
         GpuRender gpu(device, extent);
-        Array<uint8_t> pixels = gpu.run(picture);
+        Array<uint8_t> pixels = gpu.run(list);
         Difference d = differenceOf(pixels, cpu);
         // The executors measure the corners of a turned tile apart, as they do a turned shape's.
         CHECK(d.worst <= 48);
         CHECK(d.differing < 24);
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("draw gpu: content that scrolls renders what plans made anew render") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    ScrolledScene scene(recorder);
+    ScrolledScene scene;
     const PrUVec2 extent{96, 64};
     onEachTier([&](PrGpuDevice* device) {
         GpuRender reused(device, extent);
@@ -374,12 +363,10 @@ TEST_CASE("draw gpu: content that scrolls renders what plans made anew render") 
             CHECK(differenceOf(pixels, fresh.run(scene.play(by))).worst == 0);
         }
     });
-    prDrawRecorderDestroy(recorder);
 }
 
 TEST_CASE("draw gpu: a layer's kept surface, animated by overrides, renders what plans made anew render") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    AnimatedScene scene(recorder);
+    AnimatedScene scene;
     const PrUVec2 extent{96, 64};
     onEachTier([&](PrGpuDevice* device) {
         GpuRender retained(device, extent);
@@ -392,22 +379,20 @@ TEST_CASE("draw gpu: a layer's kept surface, animated by overrides, renders what
             CHECK(differenceOf(pixels, fresh.run(scene.play(opacities[i], by))).worst == 0);
         }
     });
-    prDrawRecorderDestroy(recorder);
 }
 
 TEST_CASE("draw gpu: a cancelled prepare changes nothing that the prepares after it render") {
     const PrFont* font = nullptr;
     REQUIRE(prFontCreate(openFile(format("{}/{}", PR_FONTS_DIR, "NotoSans[wdth,wght].ttf")), 0, nullptr, &font) ==
         PrStatus_Ok);
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* features = recordFeatures(recorder, font);
-    AnimatedScene scene(recorder);
+    const PrDrawList* features = recordFeatures(font);
+    AnimatedScene scene;
     const PrUVec2 extent{128, 184};
     onEachTier([&](PrGpuDevice* device) {
         // The first prepare, which fills the atlas and uploads its pages and every segment, is cancelled.
         GpuRender expected(device, extent);
         GpuRender cancelled(device, extent);
-        PrDrawPlay play{.picture = features};
+        PrDrawPlay play{.list = features};
         cancelled.cancel(play);
         CHECK(differenceOf(cancelled.run(features), expected.run(features)).worst == 0);
         // Prepares that draw a layer's kept surface, and prepares that read it, are cancelled between renders.
@@ -424,8 +409,7 @@ TEST_CASE("draw gpu: a cancelled prepare changes nothing that the prepares after
             CHECK(differenceOf(pixels, fresh.run(scene.play(opacities[i], by))).worst == 0);
         }
     });
-    prDrawPictureRelease(features);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(features);
     prFontRelease(font);
 }
 
@@ -434,73 +418,66 @@ TEST_CASE("draw gpu: glyphs drawn from the color atlas render what the CPU execu
     REQUIRE(prFontCreate(openFile(format("{}/{}", PR_FONTS_DIR, "ColrTestGlyphs.ttf")), 0, nullptr, &font) ==
         PrStatus_Ok);
     // Color glyphs at quarter pixels, opaque, faded, and under a blend mode.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrFontGlyph glyphs[8];
     for (uint32_t i = 0; i < 8; ++i)
         glyphs[i] = PrFontGlyph{uint16_t(10 + i % 4), {14.25f * float(i) + 2, 24.5f + float(i % 2) * 0.25f}};
     PrFontGlyphRun run{.font = font, .size = 14, .glyphs = glyphs, .glyphCount = 8};
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 60, 128, 120}), PrDrawPaint{.color = PrColor{0.2f, 0.5f, 0.8f, 1}});
-    prDrawGlyphs(recorder, &run, PrVec2{0, 0}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
-    prDrawGlyphs(recorder, &run, PrVec2{0, 50}, PrDrawPaint{.color = PrColor{0, 0, 0, 0.5f}});
-    prDrawGlyphs(recorder, &run, PrVec2{0, 100},
+    prDrawShape(list, prDrawGeometryRect(PrRect{0, 60, 128, 120}), PrDrawPaint{.color = PrColor{0.2f, 0.5f, 0.8f, 1}});
+    prDrawGlyphs(list, &run, PrVec2{0, 0}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
+    prDrawGlyphs(list, &run, PrVec2{0, 50}, PrDrawPaint{.color = PrColor{0, 0, 0, 0.5f}});
+    prDrawGlyphs(list, &run, PrVec2{0, 100},
         PrDrawPaint{.color = PrColor{0, 0, 0, 1}, .blendMode = PrDrawBlendMode_Multiply});
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     const PrUVec2 extent{128, 160};
-    Array<uint8_t> cpu = renderCpu(picture, extent);
+    Array<uint8_t> cpu = renderCpu(frozen, extent);
     onEachTier([&](PrGpuDevice* device) {
         GpuRender gpu(device, extent);
-        Array<uint8_t> pixels = gpu.run(picture);
+        Array<uint8_t> pixels = gpu.run(frozen);
         CHECK(differenceOf(pixels, cpu).worst <= 2);
         // A steady frame reads the pages that the first drew.
-        CHECK(differenceOf(gpu.run(picture), pixels).worst == 0);
+        CHECK(differenceOf(gpu.run(frozen), pixels).worst == 0);
         // A cancelled prepare's pages are drawn again by the next.
         GpuRender cancelled(device, extent);
-        cancelled.cancel(PrDrawPlay{.picture = picture});
-        CHECK(differenceOf(cancelled.run(picture), pixels).worst == 0);
+        cancelled.cancel(PrDrawPlay{.list = frozen});
+        CHECK(differenceOf(cancelled.run(frozen), pixels).worst == 0);
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
     prFontRelease(font);
 }
 
 TEST_CASE("draw gpu: nine-slices render what the CPU executor renders") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordNineSlices(recorder);
+    const PrDrawList* list = recordNineSlices();
     const PrUVec2 extent{80, 56};
-    Array<uint8_t> cpu = renderCpu(picture, extent);
+    Array<uint8_t> cpu = renderCpu(list, extent);
     onEachTier([&](PrGpuDevice* device) {
         GpuRender gpu(device, extent);
         // Each piece samples only its own texels, so no color bleeds across the edge between two pieces.
-        Difference d = differenceOf(gpu.run(picture), cpu);
+        Difference d = differenceOf(gpu.run(list), cpu);
         CHECK(d.worst <= 8);
         CHECK(d.differing == 0);
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("draw gpu: operators are bounded to the shape, as the CPU executor bounds them") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordOperators(recorder);
+    const PrDrawList* list = recordOperators();
     const PrUVec2 extent{8, 4};
-    Array<uint8_t> cpu = renderCpu(picture, extent);
+    Array<uint8_t> cpu = renderCpu(list, extent);
     onEachTier([&](PrGpuDevice* device) {
         GpuRender gpu(device, extent);
-        CHECK(differenceOf(gpu.run(picture), cpu).worst <= 1);
+        CHECK(differenceOf(gpu.run(list), cpu).worst <= 1);
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("draw gpu: blend modes render what the CPU executor renders") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordBlendModes(recorder);
+    const PrDrawList* list = recordBlendModes();
     const PrUVec2 extent{144, 72};
-    Array<uint8_t> cpu = renderCpu(picture, extent);
+    Array<uint8_t> cpu = renderCpu(list, extent);
     onEachTier([&](PrGpuDevice* device) {
         GpuRender gpu(device, extent);
-        Array<uint8_t> pixels = gpu.run(picture);
+        Array<uint8_t> pixels = gpu.run(list);
         // Every blended circle reads what lies beneath it, from the target or from a snapshot of it, by the Read
         // program, which composites the view of a surface that the circle's gradient is drawn into first.
         CHECK(gpu.reads() > 0);
@@ -517,31 +494,28 @@ TEST_CASE("draw gpu: blend modes render what the CPU executor renders") {
         CHECK(d.differing == 0);
         // Draws that read the destination read snapshots of it alike, as on a device that reads no target.
         GpuRender snapshots(device, extent, 0, PrPixelFormat_Rgba8, PrDrawGpuReferenceFlag_Snapshots);
-        CHECK(differenceOf(pixels, snapshots.run(picture)).worst <= 1);
+        CHECK(differenceOf(pixels, snapshots.run(list)).worst <= 1);
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("draw gpu: reads of every blend mode and operator draw by one pipeline of the Read program") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     const PrUVec2 extent{8 * PrDrawBlendMode_Count, 16};
-    shape(recorder, prDrawGeometryRect(PrRect{0, 0, float(extent.x), 16}),
-        PrDrawPaint{.color = PrColor{0.8f, 0.4f, 0.2f, 0.75f}});
+    shape(list, prDrawGeometryRect(PrRect{0, 0, float(extent.x), 16}), PrDrawPaint{.color = PrColor{0.8f, 0.4f, 0.2f, 0.75f}});
     for (uint32_t mode = 0; mode < PrDrawBlendMode_Count; ++mode) {
-        shape(recorder, prDrawGeometryRect(PrRect{8.0f * float(mode), 0, 8.0f * float(mode) + 8, 8}),
+        shape(list, prDrawGeometryRect(PrRect{8.0f * float(mode), 0, 8.0f * float(mode) + 8, 8}),
             PrDrawPaint{.color = PrColor{0.2f, 0.6f, 0.9f, 0.8f}, .blendMode = PrDrawBlendMode(mode)});
     }
     for (uint32_t op = 0; op < PrDrawComposite_Count; ++op) {
-        shape(recorder, prDrawGeometryRect(PrRect{8.0f * float(op), 8, 8.0f * float(op) + 8, 16}),
+        shape(list, prDrawGeometryRect(PrRect{8.0f * float(op), 8, 8.0f * float(op) + 8, 16}),
             PrDrawPaint{.color = PrColor{0.2f, 0.6f, 0.9f, 0.8f}, .composite = PrDrawComposite(op)});
     }
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    Array<uint8_t> cpu = renderCpu(picture, extent);
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    Array<uint8_t> cpu = renderCpu(frozen, extent);
     onEachTier([&](PrGpuDevice* device) {
         GpuRender gpu(device, extent);
-        Array<uint8_t> pixels = gpu.run(picture);
+        Array<uint8_t> pixels = gpu.run(frozen);
         // How each instance composites is its own, so that every read draws by one pipeline, beside those of the colors
         // that blend and that add (Lighter and PlusLighter).
         CHECK(gpu.reads() > 0);
@@ -552,18 +526,16 @@ TEST_CASE("draw gpu: reads of every blend mode and operator draw by one pipeline
         Difference d = differenceOf(pixels, cpu);
         CHECK(d.worst <= 2);
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("draw gpu: what draws before a backdrop stays drawn outside the clips around the backdrop") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordBackdrops(recorder);
+    const PrDrawList* list = recordBackdrops();
     const PrUVec2 extent{64, 32};
-    Array<uint8_t> cpu = renderCpu(picture, extent);
+    Array<uint8_t> cpu = renderCpu(list, extent);
     onEachTier([&](PrGpuDevice* device) {
         GpuRender gpu(device, extent);
-        Array<uint8_t> pixels = gpu.run(picture);
+        Array<uint8_t> pixels = gpu.run(list);
         Difference d = differenceOf(pixels, cpu);
         CHECK(d.worst <= 1);
         // The background stays around the backdrops.
@@ -571,15 +543,13 @@ TEST_CASE("draw gpu: what draws before a backdrop stays drawn outside the clips 
         CHECK(corner[0] == 219);
         CHECK(corner[3] == 255);
         GpuRender snapshots(device, extent, 0, PrPixelFormat_Rgba8, PrDrawGpuReferenceFlag_Snapshots);
-        CHECK(differenceOf(pixels, snapshots.run(picture)).worst <= 1);
+        CHECK(differenceOf(pixels, snapshots.run(list)).worst <= 1);
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("draw gpu: a prepare times its work by the causes of its surfaces, within the command buffer's time") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordBackdrops(recorder);
+    const PrDrawList* list = recordBackdrops();
     const PrUVec2 extent{64, 32};
     onEachTier([&](PrGpuDevice* device) {
         struct Timed {
@@ -594,7 +564,7 @@ TEST_CASE("draw gpu: a prepare times its work by the causes of its surfaces, wit
                 t.times = *times;
         };
         gpu.timesContext = &timed;
-        Array<uint8_t> pixels = gpu.run(picture);
+        Array<uint8_t> pixels = gpu.run(list);
         // The device calls the function on its thread once the work is done, which the run waited for.
         for (int i = 0; i < 1000 && timed.calls == 0; ++i)
             prGpuDeviceWaitIdle(device);
@@ -612,28 +582,25 @@ TEST_CASE("draw gpu: a prepare times its work by the causes of its surfaces, wit
         // A small frame's offscreen work is well under a frame's time.
         CHECK(total < 16);
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("draw gpu: layer effects render what the CPU executor renders") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordEffects(recorder);
+    const PrDrawList* list = recordEffects();
     const PrUVec2 extent{192, 160};
-    Array<uint8_t> cpu = renderCpu(picture, extent);
+    Array<uint8_t> cpu = renderCpu(list, extent);
     onEachTier([&](PrGpuDevice* device) {
         GpuRender gpu(device, extent);
-        Array<uint8_t> pixels = gpu.run(picture);
+        Array<uint8_t> pixels = gpu.run(list);
         // The two executors run the same steps; they differ by the rounding of half floats and of their samplers.
         Difference d = differenceOf(pixels, cpu);
         CHECK(d.worst <= 8);
         CHECK(d.differing == 0);
-        CHECK(differenceOf(pixels, gpu.run(picture)).worst == 0);
+        CHECK(differenceOf(pixels, gpu.run(list)).worst == 0);
         GpuRender snapshots(device, extent, 0, PrPixelFormat_Rgba8, PrDrawGpuReferenceFlag_Snapshots);
-        CHECK(differenceOf(pixels, snapshots.run(picture)).worst <= 1);
+        CHECK(differenceOf(pixels, snapshots.run(list)).worst <= 1);
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("draw gpu: a wide blur halves its input by each edge mode as the CPU executor does") {
@@ -641,58 +608,53 @@ TEST_CASE("draw gpu: a wide blur halves its input by each edge mode as the CPU e
     const PrUVec2 extent{96, 64};
     for (uint32_t mode = 0; mode < 4; ++mode) {
         CAPTURE(mode);
-        PrDrawRecorder* recorder = prDrawRecorderCreate();
-        prDrawRecorderBegin(recorder);
+        PrDrawList* list = prDrawListCreate();
         PrDrawFilterNode blur = draw_test::blurOf(12);
         blur.blur.edge = PrImageEdgeMode(mode);
         PrDrawLayer layer = prDrawLayerDefault();
         layer.bounds = PrRect{16, 16, 80, 48};
         layer.filter = draw_test::filterOf(blur);
-        prDrawPushLayer(recorder, &layer);
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{16, 16, 48, 48}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{48, 16, 80, 32}), PrDrawPaint{.color = PrColor{0, 0, 1, 1}});
-        prDrawPop(recorder);
+        prDrawPushLayer(list, &layer);
+        prDrawShape(list, prDrawGeometryRect(PrRect{16, 16, 48, 48}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+        prDrawShape(list, prDrawGeometryRect(PrRect{48, 16, 80, 32}), PrDrawPaint{.color = PrColor{0, 0, 1, 1}});
+        prDrawPop(list);
         prDrawFilterRelease(layer.filter);
-        const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-        Array<uint8_t> cpu = renderCpu(picture, extent);
+        const PrDrawList* frozen = prDrawListFreeze(list);
+        Array<uint8_t> cpu = renderCpu(frozen, extent);
         onEachTier([&](PrGpuDevice* device) {
             GpuRender gpu(device, extent);
-            Difference d = differenceOf(gpu.run(picture), cpu);
+            Difference d = differenceOf(gpu.run(frozen), cpu);
             CHECK(d.worst <= 8);
             CHECK(d.differing == 0);
         });
-        prDrawPictureRelease(picture);
-        prDrawRecorderDestroy(recorder);
+        prDrawListRelease(frozen);
     }
 }
 
 TEST_CASE("draw gpu: a frame that does not wait is Pending while its pipelines compile, and then renders") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordEffects(recorder);
+    const PrDrawList* list = recordEffects();
     const PrUVec2 extent{192, 160};
     onEachTier([&](PrGpuDevice* device) {
         GpuRender waited(device, extent);
-        Array<uint8_t> pixels = waited.run(picture);
+        Array<uint8_t> pixels = waited.run(list);
         // A renderer of its own asks for its pipelines anew. Whether they compile before its first prepare looks
         // depends on the device, but a Pending prepare records nothing that changes what the frame renders after.
         GpuRender unwaited(device, extent);
         uint32_t pending = 0;
-        CHECK(differenceOf(pixels, unwaited.runUnwaited(picture, &pending)).worst == 0);
-        CHECK(differenceOf(pixels, unwaited.runUnwaited(picture, &pending)).worst == 0);
+        CHECK(differenceOf(pixels, unwaited.runUnwaited(list, &pending)).worst == 0);
+        CHECK(differenceOf(pixels, unwaited.runUnwaited(list, &pending)).worst == 0);
         CHECK(pending == 0);
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("draw gpu: lighter adds one and one, which an 8-bit target clips and a half-float target keeps") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordAdds(recorder, PrDrawComposite_Lighter);
+    const PrDrawList* list = recordAdds(PrDrawComposite_Lighter);
     const PrUVec2 extent{32, 8};
-    Array<uint8_t> cpu = renderCpu(picture, extent);
+    Array<uint8_t> cpu = renderCpu(list, extent);
     onEachTier([&](PrGpuDevice* device) {
         GpuRender narrow(device, extent);
-        Array<uint8_t> pixels = narrow.run(picture);
+        Array<uint8_t> pixels = narrow.run(list);
         CHECK(differenceOf(pixels, cpu).worst <= 1);
         CHECK(pixelOf(pixels, extent, 4, 4) == "255 192 0 255");
         CHECK(pixelOf(pixels, extent, 20, 4) == "255 255 255 255");
@@ -700,7 +662,7 @@ TEST_CASE("draw gpu: lighter adds one and one, which an 8-bit target clips and a
         CHECK(narrow.reads() == 0);
         CHECK(narrow.adds() > 0);
         GpuRender wide(device, extent, 0, PrPixelFormat_RgbaF16);
-        Array<uint8_t> halves = wide.run(picture);
+        Array<uint8_t> halves = wide.run(list);
         CHECK(wide.reads() == 0);
         CHECK(wide.adds() > 0);
         PrColor summed = halfPixel(halves, extent, 4, 4);
@@ -714,24 +676,22 @@ TEST_CASE("draw gpu: lighter adds one and one, which an 8-bit target clips and a
         CHECK(opaque.r == doctest::Approx(0.75f).epsilon(0.01));
         CHECK(opaque.a == doctest::Approx(2).epsilon(0.01));
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("draw gpu: plus-lighter adds into an 8-bit target and reads the destination of a half-float one") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordAdds(recorder, PrDrawComposite_PlusLighter);
+    const PrDrawList* list = recordAdds(PrDrawComposite_PlusLighter);
     const PrUVec2 extent{32, 8};
-    Array<uint8_t> cpu = renderCpu(picture, extent);
+    Array<uint8_t> cpu = renderCpu(list, extent);
     onEachTier([&](PrGpuDevice* device) {
         GpuRender narrow(device, extent);
-        Array<uint8_t> pixels = narrow.run(picture);
+        Array<uint8_t> pixels = narrow.run(list);
         CHECK(differenceOf(pixels, cpu).worst <= 1);
         CHECK(pixelOf(pixels, extent, 4, 4) == "255 192 0 255");
         CHECK(narrow.reads() == 0);
         CHECK(narrow.adds() > 0);
         GpuRender wide(device, extent, 0, PrPixelFormat_RgbaF16);
-        Array<uint8_t> halves = wide.run(picture);
+        Array<uint8_t> halves = wide.run(list);
         CHECK(wide.reads() > 0);
         CHECK(wide.adds() == 0);
         PrColor summed = halfPixel(halves, extent, 4, 4);
@@ -744,29 +704,26 @@ TEST_CASE("draw gpu: plus-lighter adds into an 8-bit target and reads the destin
         CHECK(opaque.r == doctest::Approx(0.75f).epsilon(0.01));
         CHECK(opaque.a == doctest::Approx(1).epsilon(0.01));
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("draw gpu: colors beyond one stay unclamped until a surface stores them") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordExtended(recorder);
+    const PrDrawList* list = recordExtended();
     const PrUVec2 extent{16, 8};
-    Array<uint8_t> cpu = renderCpu(picture, extent);
+    Array<uint8_t> cpu = renderCpu(list, extent);
     onEachTier([&](PrGpuDevice* device) {
         GpuRender narrow(device, extent);
-        Array<uint8_t> pixels = narrow.run(picture);
+        Array<uint8_t> pixels = narrow.run(list);
         CHECK(differenceOf(pixels, cpu).worst <= 1);
         CHECK(pixelOf(pixels, extent, 4, 4) == "255 0 0 128");
         GpuRender wide(device, extent, 0, PrPixelFormat_RgbaF16);
-        Array<uint8_t> halves = wide.run(picture);
+        Array<uint8_t> halves = wide.run(list);
         PrColor layered = halfPixel(halves, extent, 12, 4);
         CHECK(layered.r == doctest::Approx(1.5f).epsilon(0.01));
         CHECK(layered.g == doctest::Approx(0.25f).epsilon(0.01));
         CHECK(layered.a == doctest::Approx(0.5f).epsilon(0.01));
     });
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("draw gpu: cubic sampling stays within the texels that it reads, without clipping a texture beyond one") {
@@ -779,12 +736,11 @@ TEST_CASE("draw gpu: cubic sampling stays within the texels that it reads, witho
             PrPixelView{reinterpret_cast<const uint8_t*>(texels.data()), 4 * sizeof(PrFloat16) * 4, {4, 4}});
         PrTextureView view = prTextureViewWhole(device, texture, PrTextureAlpha_Premultiplied);
         PrTexture* handle = prTextureCreate(device, &view, 0);
-        PrDrawRecorder* recorder = prDrawRecorderCreate();
-        const PrDrawPicture* picture = recordCubic(recorder, handle);
+        const PrDrawList* list = recordCubic(handle);
         const PrUVec2 extent{32, 8};
         {
             GpuRender wide(device, extent, 0, PrPixelFormat_RgbaF16);
-            Array<uint8_t> halves = wide.run(picture);
+            Array<uint8_t> halves = wide.run(list);
             PrColor bright = halfPixel(halves, extent, 2, 4);
             CHECK(bright.r == doctest::Approx(2).epsilon(0.01));
             CHECK(bright.a == doctest::Approx(1).epsilon(0.01));
@@ -800,14 +756,13 @@ TEST_CASE("draw gpu: cubic sampling stays within the texels that it reads, witho
                 CHECK(c.a == doctest::Approx(1).epsilon(0.01));
             }
         }
-        prDrawPictureRelease(picture);
-        prDrawRecorderDestroy(recorder);
+        prDrawListRelease(list);
         prTextureRelease(handle);
         prGpuTextureRelease(device, texture);
     });
 }
 
-TEST_CASE("draw gpu: a limit scales down the texels of a texture and the colors of a picture") {
+TEST_CASE("draw gpu: a limit scales down the texels of a texture and the colors of a list") {
     Array<PrFloat16> texels = hdrTexels();
     onEachTier([&](PrGpuDevice* device) {
         PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba16F, PrUVec2{4, 4}, PrGpuTextureUsageFlag_Sampled);
@@ -817,15 +772,14 @@ TEST_CASE("draw gpu: a limit scales down the texels of a texture and the colors 
             PrPixelView{reinterpret_cast<const uint8_t*>(texels.data()), 4 * sizeof(PrFloat16) * 4, {4, 4}});
         PrTextureView view = prTextureViewWhole(device, texture, PrTextureAlpha_Premultiplied);
         PrTexture* handle = prTextureCreate(device, &view, 0);
-        PrDrawRecorder* recorder = prDrawRecorderCreate();
-        const PrDrawPicture* picture = recordLimited(recorder, handle, 1.5f);
+        const PrDrawList* list = recordLimited(handle, 1.5f);
         const PrUVec2 extent{32, 8};
         // (2, 2, 2) is 4.95 in linear light, and (3, 0.5, 0) 13.2 at its brightest: each scales down to 1.5.
         const float limited = prColorLimit(PrColor{2, 2, 2, 1}, 1.5f).r;
         const PrColor pictured = prColorLimit(PrColor{3, 0.5f, 0, 1}, 1.5f);
         {
             GpuRender wide(device, extent, 0, PrPixelFormat_RgbaF16);
-            Array<uint8_t> halves = wide.run(picture);
+            Array<uint8_t> halves = wide.run(list);
             CHECK(halfPixel(halves, extent, 2, 4).r == doctest::Approx(limited).epsilon(0.01));
             CHECK(halfPixel(halves, extent, 12, 4).g == doctest::Approx(1).epsilon(0.01));
             PrColor right = halfPixel(halves, extent, 24, 4);
@@ -833,8 +787,7 @@ TEST_CASE("draw gpu: a limit scales down the texels of a texture and the colors 
             CHECK(right.g == doctest::Approx(pictured.g).epsilon(0.01));
             CHECK(right.a == doctest::Approx(1).epsilon(0.01));
         }
-        prDrawPictureRelease(picture);
-        prDrawRecorderDestroy(recorder);
+        prDrawListRelease(list);
         prTextureRelease(handle);
         prGpuTextureRelease(device, texture);
     });
@@ -850,27 +803,25 @@ TEST_CASE("draw gpu: a texture of straight alpha is filtered premultiplied, as t
         prGpuTextureWrite(device, texture, PrIVec2{0, 0}, PrPixelView{texels, 8, {2, 1}});
         PrTextureView view = prTextureViewWhole(device, texture, PrTextureAlpha_Straight);
         PrTexture* handle = prTextureCreate(device, &view, 0);
-        PrDrawRecorder* recorder = prDrawRecorderCreate();
-        prDrawRecorderBegin(recorder);
+        PrDrawList* list = prDrawListCreate();
         PrDrawImageDraw image{
             .source = prDrawSourceTexture(handle, PrRect{0, 0, 2, 1}, 0),
             .destination = PrRect{0, 0, 32, 8},
             .sampling = PrDrawSampling_Linear,
         };
-        prDrawImage(recorder, &image, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
-        const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+        prDrawImage(list, &image, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
+        const PrDrawList* frozen = prDrawListFreeze(list);
         const PrUVec2 extent{32, 8};
         {
             GpuRender render(device, extent, 0, PrPixelFormat_RgbaF16);
-            Array<uint8_t> halves = render.run(picture);
+            Array<uint8_t> halves = render.run(frozen);
             PrColor middle = halfPixel(halves, extent, 16, 4);
             CHECK(middle.r == doctest::Approx(middle.a).epsilon(0.02));
             CHECK(middle.a > 0.3f);
             for (uint32_t x = 0; x < extent.x; ++x)
                 CHECK(halfPixel(halves, extent, x, 4).g < 0.01f);
         }
-        prDrawPictureRelease(picture);
-        prDrawRecorderDestroy(recorder);
+        prDrawListRelease(frozen);
         prTextureRelease(handle);
         prGpuTextureRelease(device, texture);
     });

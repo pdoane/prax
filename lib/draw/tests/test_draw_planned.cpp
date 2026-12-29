@@ -3,7 +3,7 @@
 #include "pr/array.h"
 #include "pr/draw.h"
 #include "pr/draw_cpu.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_stream.h"
 #include "pr/float.h"
@@ -13,7 +13,7 @@
 #include "pr/path.h"
 #include "pr/string.h"
 
-#include "draw/tests/draw_test_pictures.h"
+#include "draw/tests/draw_test_lists.h"
 #include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
@@ -69,10 +69,10 @@ struct CpuRenderer {
         return t;
     }
 
-    // Renders the picture over transparent pixels, 8-bit RGBA, with what lies beneath the render.
-    Array<uint8_t> render(const PrDrawPicture* picture, PrUVec2 extent, const PrDrawBeneath* PR_NULLABLE beneath = nullptr,
+    // Renders the list over transparent pixels, 8-bit RGBA, with what lies beneath the render.
+    Array<uint8_t> render(const PrDrawList* list, PrUVec2 extent, const PrDrawBeneath* PR_NULLABLE beneath = nullptr,
             PrDrawStats* PR_NULLABLE stats = nullptr) {
-        return render(PrDrawPlay{.picture = picture}, extent, beneath, stats);
+        return render(PrDrawPlay{.list = list}, extent, beneath, stats);
     }
 
     // Renders the play into pixels of `format`, Rgba8 or RgbaF16, over transparent.
@@ -105,10 +105,10 @@ struct CpuRenderer {
     }
 };
 
-// Renders the picture on a CPU renderer with the reference flags, over transparent pixels.
-Array<uint8_t> render(const PrDrawPicture* picture, PrDrawPlanReferenceFlags reference, PrUVec2 extent) {
+// Renders the list on a CPU renderer with the reference flags, over transparent pixels.
+Array<uint8_t> render(const PrDrawList* list, PrDrawPlanReferenceFlags reference, PrUVec2 extent) {
     CpuRenderer r(reference);
-    return r.render(picture, extent);
+    return r.render(list, extent);
 }
 
 // Returns one pixel's bytes as "r g b a", or a row's alphas.
@@ -144,14 +144,14 @@ Difference differenceOf(const Array<uint8_t>& a, const Array<uint8_t>& b) {
 }
 
 // Records `rect` in `color` inside a layer, which takes the filter's reference.
-const PrDrawPicture* filtered(PrDrawRecorder* recorder, PrDrawLayer layer, PrRect rect, PrColor color) {
-    prDrawRecorderBegin(recorder);
-    prDrawPushLayer(recorder, &layer);
-    shape(recorder, prDrawGeometryRect(rect), PrDrawPaint{.color = color});
-    prDrawPop(recorder);
+const PrDrawList* filtered(PrDrawLayer layer, PrRect rect, PrColor color) {
+    PrDrawList* list = prDrawListCreate();
+    prDrawPushLayer(list, &layer);
+    shape(list, prDrawGeometryRect(rect), PrDrawPaint{.color = color});
+    prDrawPop(list);
     prDrawFilterRelease(layer.filter);
     prDrawFilterRelease(layer.backdrop);
-    return prDrawRecorderFinish(recorder);
+    return prDrawListFreeze(list);
 }
 
 constexpr PrColor kBlack{0, 0, 0, 1};
@@ -167,11 +167,10 @@ TEST_CASE("the planner's optimizations render what its references render") {
     const PrFont* font = nullptr;
     REQUIRE(prFontCreate(openFile(format("{}/{}", PR_FONTS_DIR, "NotoSans[wdth,wght].ttf")), 0, nullptr, &font) ==
         PrStatus_Ok);
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordFeatures(recorder, font);
+    const PrDrawList* list = recordFeatures(font);
     PrUVec2 extent{128, 184};
-    Array<uint8_t> optimized = render(picture, 0, extent);
-    Array<uint8_t> reference = render(picture,
+    Array<uint8_t> optimized = render(list, 0, extent);
+    Array<uint8_t> reference = render(list,
         PrDrawPlanReferenceFlag_Paths | PrDrawPlanReferenceFlag_Layers | PrDrawPlanReferenceFlag_Boxes, extent);
     // Analytic coverage and path coverage differ by a little along edges; nowhere by much.
     uint32_t worst = 0;
@@ -188,16 +187,14 @@ TEST_CASE("the planner's optimizations render what its references render") {
     CHECK(inked > 10000);
     CHECK(worst <= 24);
     CHECK(differing < 64);
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
     prFontRelease(font);
 }
 
 TEST_CASE("a nine-slice paints only its pieces") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordNineSlices(recorder);
+    const PrDrawList* list = recordNineSlices();
     PrUVec2 extent{80, 56};
-    Array<uint8_t> pixels = render(picture, 0, extent);
+    Array<uint8_t> pixels = render(list, 0, extent);
     auto alpha = [&](uint32_t x, uint32_t y) { return pixels[(y * extent.x + x) * 4 + 3]; };
     // Without its center, the frame's middle stays transparent.
     CHECK(alpha(6, 20) == 255);
@@ -206,57 +203,51 @@ TEST_CASE("a nine-slice paints only its pieces") {
     // 23.
     CHECK(alpha(43, 17) == 255);
     CHECK(alpha(43, 22) == 0);
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("draws divided into boxes render what whole draws render") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordBoxes(recorder);
+    const PrDrawList* list = recordBoxes();
     PrUVec2 extent{320, 240};
     PrDrawStats stats{};
     PrDrawStats whole{};
     CpuRenderer optimized;
     CpuRenderer reference(PrDrawPlanReferenceFlag_Boxes);
-    Array<uint8_t> boxes = optimized.render(picture, extent, nullptr, &stats);
-    Array<uint8_t> drawn = reference.render(picture, extent, nullptr, &whole);
+    Array<uint8_t> boxes = optimized.render(list, extent, nullptr, &stats);
+    Array<uint8_t> drawn = reference.render(list, extent, nullptr, &whole);
     // A box limits which pixels a draw changes, never their values.
     CHECK(differenceOf(boxes, drawn).worst == 0);
     CHECK(stats.plan.occluded >= 2);
     CHECK(whole.plan.occluded == 0);
     CHECK(stats.plan.draws != whole.plan.draws);
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("turned shapes divided into boxes render what whole draws render") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordTurned(recorder);
+    const PrDrawList* list = recordTurned();
     const PrUVec2 extent{240, 180};
     // The middles that draw Solid, or nothing, are whole pixels that the coverage covers whole, or not at all, as the
     // rasterizer measures it to within a rounding.
-    Difference d = differenceOf(render(picture, 0, extent), render(picture, PrDrawPlanReferenceFlag_Boxes, extent));
+    Difference d = differenceOf(render(list, 0, extent), render(list, PrDrawPlanReferenceFlag_Boxes, extent));
     CHECK(d.worst <= 1);
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("scrolled content painted by a brush in target pixels renders what plans made anew render") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, 64, 48})});
-    prDrawPushScroll(recorder, 3, PrRect{0, 0, 0, 100});
+    PrDrawList* list = prDrawListCreate();
+    prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, 64, 48})});
+    prDrawPushScroll(list, 3, PrRect{0, 0, 0, 100});
     PrDrawColorStop stops[2] = {{.offset = 0, .color = kRed}, {.offset = 1, .color = kBlue}};
     PrDrawBrush gradient = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{0, 48}, stops, 2);
     gradient.space = PrDrawBrushSpace_Target;
     for (uint32_t i = 0; i < 6; ++i) {
         float y = float(i) * 20;
         PrDrawPaint paint{.color = PrColor{1, 1, 1, 1}, .brush = &gradient};
-        shape(recorder, prDrawGeometryRect(PrRect{4, y, 60, y + 16}), paint);
+        shape(list, prDrawGeometryRect(PrRect{4, y, 60, y + 16}), paint);
     }
-    prDrawPop(recorder);
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawPop(list);
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     PrUVec2 extent{64, 48};
     CpuRenderer reused;
     CpuRenderer fresh(PrDrawPlanReferenceFlag_Replan);
@@ -264,16 +255,14 @@ TEST_CASE("scrolled content painted by a brush in target pixels renders what pla
     for (double by : scrolls) {
         CAPTURE(by);
         PrDrawValue value{.key = 3, .flags = PrDrawValueFlag_Scroll, .scroll = PrDVec2{0, by}};
-        PrDrawPlay play{.picture = picture, .values = &value, .valueCount = 1};
+        PrDrawPlay play{.list = frozen, .values = &value, .valueCount = 1};
         CHECK(differenceOf(reused.render(play, extent), fresh.render(play, extent)).worst == 0);
     }
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("content that scrolls renders what plans made anew render") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    ScrolledScene scene(recorder);
+    ScrolledScene scene;
     PrUVec2 extent{96, 64};
     CpuRenderer reused;
     CpuRenderer fresh(PrDrawPlanReferenceFlag_Replan);
@@ -284,31 +273,29 @@ TEST_CASE("content that scrolls renders what plans made anew render") {
         Array<uint8_t> pixels = reused.render(scene.play(by), extent);
         CHECK(differenceOf(pixels, fresh.render(scene.play(by), extent)).worst == 0);
     }
-    prDrawRecorderDestroy(recorder);
 }
 
 TEST_CASE("keyed layers in scrolled content draw where they show after a scroll past what showed first") {
     // A column of keyed layers in a scroll scope, taller than the viewport: those below what showed at the first plan
     // show once the content scrolls.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, 64, 48})});
-    prDrawPushScroll(recorder, 3, PrRect{0, 0, 0, 100});
+    PrDrawList* list = prDrawListCreate();
+    prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, 64, 48})});
+    prDrawPushScroll(list, 3, PrRect{0, 0, 0, 100});
     for (uint32_t i = 0; i < 9; ++i) {
         float y = float(i) * 16;
-        shape(recorder, prDrawGeometryRect(PrRect{0, y, 64, y + 1}), PrDrawPaint{.color = kBlue});
+        shape(list, prDrawGeometryRect(PrRect{0, y, 64, y + 1}), PrDrawPaint{.color = kBlue});
         PrDrawLayer keyed = prDrawLayerDefault();
         keyed.key = 10 + i;
         keyed.opacity = 0.5f;
-        prDrawPushLayer(recorder, &keyed);
+        prDrawPushLayer(list, &keyed);
         // Shapes that overlap, which the layer fades as a group, in a surface.
-        shape(recorder, prDrawGeometryRect(PrRect{4, y + 4, 40, y + 12}), PrDrawPaint{.color = kRed});
-        shape(recorder, prDrawGeometryRect(PrRect{24, y + 6, 60, y + 10}), PrDrawPaint{.color = kBlue});
-        prDrawPop(recorder);
+        shape(list, prDrawGeometryRect(PrRect{4, y + 4, 40, y + 12}), PrDrawPaint{.color = kRed});
+        shape(list, prDrawGeometryRect(PrRect{24, y + 6, 60, y + 10}), PrDrawPaint{.color = kBlue});
+        prDrawPop(list);
     }
-    prDrawPop(recorder);
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawPop(list);
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     PrUVec2 extent{64, 48};
     CpuRenderer reused;
     CpuRenderer fresh(PrDrawPlanReferenceFlag_Replan);
@@ -316,33 +303,31 @@ TEST_CASE("keyed layers in scrolled content draw where they show after a scroll 
     for (double by : scrolls) {
         CAPTURE(by);
         PrDrawValue value{.key = 3, .flags = PrDrawValueFlag_Scroll, .scroll = PrDVec2{0, by}};
-        PrDrawPlay play{.picture = picture, .values = &value, .valueCount = 1};
+        PrDrawPlay play{.list = frozen, .values = &value, .valueCount = 1};
         Array<uint8_t> pixels = reused.render(play, extent);
         CHECK(differenceOf(pixels, fresh.render(play, extent)).worst == 0);
     }
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a mask in scrolled content that showed nothing draws once a scroll shows it") {
     // A shape under a clip whose mask covers only what shows, below what shows at the first plan: the mask covers
     // nothing then, and draws once a scroll shows it.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, 64, 48})});
-    prDrawPushScroll(recorder, 3, PrRect{0, 0, 0, 100});
-    shape(recorder, prDrawGeometryRect(PrRect{0, 0, 64, 4}), PrDrawPaint{.color = kBlue});
+    PrDrawList* list = prDrawListCreate();
+    prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, 64, 48})});
+    prDrawPushScroll(list, 3, PrRect{0, 0, 0, 100});
+    shape(list, prDrawGeometryRect(PrRect{0, 0, 64, 4}), PrDrawPaint{.color = kBlue});
     PrPath* triangle = prPathCreate();
     prPathMoveTo(triangle, PrVec2{8, 60});
     prPathLineTo(triangle, PrVec2{56, 60});
     prPathLineTo(triangle, PrVec2{32, 84});
     prPathClose(triangle);
-    prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryPath(triangle, PrPathFillRule_NonZero)});
-    shape(recorder, prDrawGeometryRect(PrRect{0, 56, 64, 88}), PrDrawPaint{.color = kRed});
-    prDrawPop(recorder);
-    prDrawPop(recorder);
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryPath(triangle, PrPathFillRule_NonZero)});
+    shape(list, prDrawGeometryRect(PrRect{0, 56, 64, 88}), PrDrawPaint{.color = kRed});
+    prDrawPop(list);
+    prDrawPop(list);
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     prPathDestroy(triangle);
     PrUVec2 extent{64, 48};
     CpuRenderer reused;
@@ -351,23 +336,21 @@ TEST_CASE("a mask in scrolled content that showed nothing draws once a scroll sh
     for (double by : scrolls) {
         CAPTURE(by);
         PrDrawValue value{.key = 3, .flags = PrDrawValueFlag_Scroll, .scroll = PrDVec2{0, by}};
-        PrDrawPlay play{.picture = picture, .values = &value, .valueCount = 1};
+        PrDrawPlay play{.list = frozen, .values = &value, .valueCount = 1};
         Array<uint8_t> pixels = reused.render(play, extent);
         CHECK(differenceOf(pixels, fresh.render(play, extent)).worst == 0);
     }
     // The triangle shows once the scroll brings it in.
     PrDrawValue value{.key = 3, .flags = PrDrawValueFlag_Scroll, .scroll = PrDVec2{0, 36}};
-    PrDrawPlay play{.picture = picture, .values = &value, .valueCount = 1};
+    PrDrawPlay play{.list = frozen, .values = &value, .valueCount = 1};
     CHECK(pixel(reused.render(play, extent), extent, 32, 30) != "0 0 0 0");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
-TEST_CASE("an embedded picture whose layer filters after another's step data draws what a plan made anew draws") {
-    // A color matrix adds step data before the embedded picture, whose layer's filter has steps with none.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    // The content's copy of itself, moved and composited under it, in a knockout layer, which keeps no retained
-    // contents, so that each plan of the picture plans its steps.
+TEST_CASE("an embedded list whose layer filters after another's step data draws what a plan made anew draws") {
+    // A color matrix adds step data before the embedded list, whose layer's filter has steps with none. The content's
+    // copy of itself, moved and composited under it, in a knockout layer, which keeps no retained contents, so that
+    // each plan of the list plans its steps.
     PrDrawFilterNode copied[2] = {nodeOf(PrDrawFilterKind_Offset), nodeOf(PrDrawFilterKind_Composite)};
     copied[0].offset = PrVec2{3, 0};
     copied[1].inputs[0] = PrDrawFilterInput_Source;
@@ -376,14 +359,14 @@ TEST_CASE("an embedded picture whose layer filters after another's step data dra
     PrDrawLayer moved = prDrawLayerDefault();
     moved.knockout = true;
     moved.filter = filterOf(copied, 2);
-    prDrawRecorderBegin(recorder);
-    prDrawPushLayer(recorder, &moved);
+    PrDrawList* list = prDrawListCreate();
+    prDrawPushLayer(list, &moved);
     for (uint32_t i = 0; i < 64; ++i)
-        shape(recorder, prDrawGeometryRect(PrRect{float(i % 8), float(i / 8), float(i % 8) + 1, float(i / 8) + 1}),
+        shape(list, prDrawGeometryRect(PrRect{float(i % 8), float(i / 8), float(i % 8) + 1, float(i / 8) + 1}),
             PrDrawPaint{.color = kBlack});
-    prDrawPop(recorder);
+    prDrawPop(list);
     prDrawFilterRelease(moved.filter);
-    const PrDrawPicture* inner = prDrawRecorderFinish(recorder);
+    const PrDrawList* inner = prDrawListFreeze(list);
     PrDrawFilterNode tinted[2] = {nodeOf(PrDrawFilterKind_ColorMatrix), nodeOf(PrDrawFilterKind_Offset, 0)};
     for (uint32_t i = 0; i < 4; ++i)
         tinted[0].matrix.m[i][i] = 0.5f;
@@ -393,107 +376,99 @@ TEST_CASE("an embedded picture whose layer filters after another's step data dra
     tinting.filter = filterOf(tinted, 2);
     PrUVec2 extent{40, 32};
     CpuRenderer reused;
-    // Each frame's picture is a new one around the same inner picture.
+    // Each frame's list is a new one around the same inner list.
     for (uint32_t i = 0; i < 3; ++i) {
         CAPTURE(i);
-        prDrawRecorderBegin(recorder);
-        prDrawPushLayer(recorder, &tinting);
-        shape(recorder, prDrawGeometryRect(PrRect{20, 4, 28, 12}), PrDrawPaint{.color = kBlue});
-        prDrawPop(recorder);
-        prDrawEmbed(recorder, inner, PrDVec2{2, 20});
-        const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-        Array<uint8_t> pixels = reused.render(PrDrawPlay{.picture = picture}, extent);
-        CHECK(differenceOf(pixels, render(picture, PrDrawPlanReferenceFlag_Replan, extent)).worst == 0);
-        prDrawPictureRelease(picture);
+        list = prDrawListCreate();
+        prDrawPushLayer(list, &tinting);
+        shape(list, prDrawGeometryRect(PrRect{20, 4, 28, 12}), PrDrawPaint{.color = kBlue});
+        prDrawPop(list);
+        prDrawEmbed(list, inner, PrDVec2{2, 20});
+        const PrDrawList* frozen = prDrawListFreeze(list);
+        Array<uint8_t> pixels = reused.render(PrDrawPlay{.list = frozen}, extent);
+        CHECK(differenceOf(pixels, render(frozen, PrDrawPlanReferenceFlag_Replan, extent)).worst == 0);
+        prDrawListRelease(frozen);
     }
     prDrawFilterRelease(tinting.filter);
-    prDrawPictureRelease(inner);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(inner);
 }
 
 TEST_CASE("a run beneath a later run's opaque fill draws only what the fill leaves") {
     // Two scroll scopes, whose contents plan segments of their own: the second's opaque fill covers the top half of the
     // first's, which is drawn below it alone, and a translucent shape over it reads nothing beneath it.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    prDrawPushScroll(recorder, 3, PrRect{});
-    shape(recorder, prDrawGeometryRect(PrRect{0, 0, 256, 256}), PrDrawPaint{.color = kRed});
-    shape(recorder, prDrawGeometryRect(PrRect{8, 8, 40, 40}), PrDrawPaint{.color = kBlue});
-    prDrawPop(recorder);
-    prDrawPushScroll(recorder, 4, PrRect{});
-    shape(recorder, prDrawGeometryRect(PrRect{0, 0, 256, 128}), PrDrawPaint{.color = kBlack});
-    shape(recorder, prDrawGeometryRect(PrRect{16, 16, 64, 64}), PrDrawPaint{.color = PrColor{1, 1, 1, 0.5f}});
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    PrDrawList* list = prDrawListCreate();
+    prDrawPushScroll(list, 3, PrRect{});
+    shape(list, prDrawGeometryRect(PrRect{0, 0, 256, 256}), PrDrawPaint{.color = kRed});
+    shape(list, prDrawGeometryRect(PrRect{8, 8, 40, 40}), PrDrawPaint{.color = kBlue});
+    prDrawPop(list);
+    prDrawPushScroll(list, 4, PrRect{});
+    shape(list, prDrawGeometryRect(PrRect{0, 0, 256, 128}), PrDrawPaint{.color = kBlack});
+    shape(list, prDrawGeometryRect(PrRect{16, 16, 64, 64}), PrDrawPaint{.color = PrColor{1, 1, 1, 0.5f}});
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     PrUVec2 extent{256, 256};
     CpuRenderer renderer;
     PrDrawStats stats{};
-    Array<uint8_t> pixels = renderer.render(picture, extent, nullptr, &stats);
+    Array<uint8_t> pixels = renderer.render(frozen, extent, nullptr, &stats);
     CHECK(stats.plan.occluded != 0);
-    CHECK(differenceOf(pixels, render(picture, PrDrawPlanReferenceFlag_Boxes, extent)).worst == 0);
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    CHECK(differenceOf(pixels, render(frozen, PrDrawPlanReferenceFlag_Boxes, extent)).worst == 0);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a scroll scope under a clip shape, embedded away from the origin, draws under the shape where it lies") {
-    // A scroll scope under a rounded clip, in a picture embedded away from the origin, under the clip's shape moved
-    // with the picture.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    // A scroll scope under a rounded clip, in a list embedded away from the origin, under the clip's shape moved with
+    // the list.
+    PrDrawList* list = prDrawListCreate();
     PrCorner round = prCornerRound(PrVec2{8, 8});
     PrDrawClip shaped{.geometry = prDrawGeometryCornerRect(PrCornerRect{{0, 0, 40, 30}, {round, round, round, round}})};
-    prDrawPushClip(recorder, shaped);
-    prDrawPushScroll(recorder, 5, PrRect{0, 0, 0, 60});
-    shape(recorder, prDrawGeometryRect(PrRect{0, 0, 40, 60}), PrDrawPaint{.color = kBlue});
-    prDrawPop(recorder);
-    prDrawPop(recorder);
-    const PrDrawPicture* inner = prDrawRecorderFinish(recorder);
+    prDrawPushClip(list, shaped);
+    prDrawPushScroll(list, 5, PrRect{0, 0, 0, 60});
+    shape(list, prDrawGeometryRect(PrRect{0, 0, 40, 60}), PrDrawPaint{.color = kBlue});
+    prDrawPop(list);
+    prDrawPop(list);
+    const PrDrawList* inner = prDrawListFreeze(list);
     PrUVec2 extent{64, 48};
     CpuRenderer reused;
-    // Each frame's picture is a new one around the same inner picture.
+    // Each frame's list is a new one around the same inner list.
     for (uint32_t i = 0; i < 3; ++i) {
         CAPTURE(i);
-        prDrawRecorderBegin(recorder);
-        prDrawEmbed(recorder, inner, PrDVec2{12, 9});
-        const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-        Array<uint8_t> pixels = reused.render(PrDrawPlay{.picture = picture}, extent);
-        CHECK(differenceOf(pixels, render(picture, PrDrawPlanReferenceFlag_Replan, extent)).worst == 0);
-        prDrawPictureRelease(picture);
+        list = prDrawListCreate();
+        prDrawEmbed(list, inner, PrDVec2{12, 9});
+        const PrDrawList* frozen = prDrawListFreeze(list);
+        Array<uint8_t> pixels = reused.render(PrDrawPlay{.list = frozen}, extent);
+        CHECK(differenceOf(pixels, render(frozen, PrDrawPlanReferenceFlag_Replan, extent)).worst == 0);
+        prDrawListRelease(frozen);
     }
-    prDrawPictureRelease(inner);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(inner);
 }
 
-TEST_CASE("a keyed layer in an embedded picture draws beneath what follows it, frame after frame") {
-    // A keyed layer under a fill, in a picture that each frame embeds anew.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+TEST_CASE("a keyed layer in an embedded list draws beneath what follows it, frame after frame") {
+    // A keyed layer under a fill, in a list that each frame embeds anew.
+    PrDrawList* list = prDrawListCreate();
     PrDrawLayer keyed = prDrawLayerDefault();
     keyed.key = 1;
     keyed.opacity = 0.5f;
-    prDrawPushLayer(recorder, &keyed);
-    shape(recorder, prDrawGeometryRect(PrRect{0, 0, 20, 20}), PrDrawPaint{.color = kRed});
-    prDrawPop(recorder);
-    shape(recorder, prDrawGeometryRect(PrRect{10, 10, 30, 30}), PrDrawPaint{.color = kBlue});
-    const PrDrawPicture* inner = prDrawRecorderFinish(recorder);
+    prDrawPushLayer(list, &keyed);
+    shape(list, prDrawGeometryRect(PrRect{0, 0, 20, 20}), PrDrawPaint{.color = kRed});
+    prDrawPop(list);
+    shape(list, prDrawGeometryRect(PrRect{10, 10, 30, 30}), PrDrawPaint{.color = kBlue});
+    const PrDrawList* inner = prDrawListFreeze(list);
     PrUVec2 extent{48, 40};
     CpuRenderer reused;
     for (uint32_t i = 0; i < 3; ++i) {
         CAPTURE(i);
-        prDrawRecorderBegin(recorder);
-        prDrawEmbed(recorder, inner, PrDVec2{6, 4});
-        const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-        Array<uint8_t> pixels = reused.render(PrDrawPlay{.picture = picture}, extent);
-        CHECK(differenceOf(pixels, render(picture, PrDrawPlanReferenceFlag_Replan, extent)).worst == 0);
-        prDrawPictureRelease(picture);
+        list = prDrawListCreate();
+        prDrawEmbed(list, inner, PrDVec2{6, 4});
+        const PrDrawList* frozen = prDrawListFreeze(list);
+        Array<uint8_t> pixels = reused.render(PrDrawPlay{.list = frozen}, extent);
+        CHECK(differenceOf(pixels, render(frozen, PrDrawPlanReferenceFlag_Replan, extent)).worst == 0);
+        prDrawListRelease(frozen);
     }
-    prDrawPictureRelease(inner);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(inner);
 }
 
 TEST_CASE("a layer's kept surface, animated by overrides, renders what plans made anew render") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    AnimatedScene scene(recorder);
+    AnimatedScene scene;
     PrUVec2 extent{96, 64};
     CpuRenderer retained;
     CpuRenderer fresh(PrDrawPlanReferenceFlag_Replan);
@@ -507,31 +482,27 @@ TEST_CASE("a layer's kept surface, animated by overrides, renders what plans mad
         Array<uint8_t> pixels = retained.render(scene.play(step.opacity, step.by), extent);
         CHECK(differenceOf(pixels, fresh.render(scene.play(step.opacity, step.by), extent)).worst == 0);
     }
-    prDrawRecorderDestroy(recorder);
 }
 
 TEST_CASE("a corner that reaches past the middle of its sides draws Solid only inside its curve") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrCornerRect shape{PrRect{4, 4, 364, 264}, {}};
     shape.corners[PrRectCorner_TopRight] = prCornerRound(PrVec2{146, 260});
     PrDrawGeometry geometry = prDrawGeometryCornerRect(shape);
-    prDrawShape(recorder, geometry, PrDrawPaint{.color = kBlack});
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawShape(list, geometry, PrDrawPaint{.color = kBlack});
+    const PrDrawList* frozen = prDrawListFreeze(list);
     const PrUVec2 extent{368, 268};
-    Difference d = differenceOf(render(picture, 0, extent), render(picture, PrDrawPlanReferenceFlag_Boxes, extent));
+    Difference d = differenceOf(render(frozen, 0, extent), render(frozen, PrDrawPlanReferenceFlag_Boxes, extent));
     CHECK(d.worst <= 1);
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("the planner's layer effects render what their references render") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordEffects(recorder);
+    const PrDrawList* list = recordEffects();
     PrUVec2 extent{192, 160};
-    Array<uint8_t> optimized = render(picture, 0, extent);
+    Array<uint8_t> optimized = render(list, 0, extent);
     // The reference blurs at full resolution, steps every node, and draws every layer into a surface.
-    Array<uint8_t> reference = render(picture,
+    Array<uint8_t> reference = render(list,
         PrDrawPlanReferenceFlag_Layers | PrDrawPlanReferenceFlag_Filters | PrDrawPlanReferenceFlag_Boxes, extent);
     Difference d = differenceOf(optimized, reference);
     // A blur halved and expanded approximates the Gaussian to within a few levels.
@@ -541,52 +512,46 @@ TEST_CASE("the planner's layer effects render what their references render") {
     for (uint32_t i = 3; i < optimized.count(); i += 4)
         inked += optimized[i] != 0 ? 1 : 0;
     CHECK(inked > 20000);
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("a filter moves a layer's contents") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
     PrDrawFilterNode offset = nodeOf(PrDrawFilterKind_Offset);
     offset.offset = PrVec2{3, 0};
     PrDrawLayer layer = prDrawLayerDefault();
     layer.filter = filterOf(offset);
-    const PrDrawPicture* picture = filtered(recorder, layer, PrRect{0, 0, 2, 1}, kBlack);
+    const PrDrawList* list = filtered(layer, PrRect{0, 0, 2, 1}, kBlack);
     PrUVec2 extent{6, 1};
-    CHECK(alphaRow(render(picture, 0, extent), extent, 0) == "0 0 0 255 255 0");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    CHECK(alphaRow(render(list, 0, extent), extent, 0) == "0 0 0 255 255 0");
+    prDrawListRelease(list);
 }
 
 TEST_CASE("a drop shadow falls under its source, moved and tinted") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
     PrDrawFilterNode shadow = nodeOf(PrDrawFilterKind_Shadow);
     shadow.shadow = PrDrawFilterShadow{.offset = {4, 0}, .sigma = {0, 0}, .color = PrColor{0, 0, 1, 1}};
     PrDrawLayer layer = prDrawLayerDefault();
     layer.filter = filterOf(shadow);
-    const PrDrawPicture* picture = filtered(recorder, layer, PrRect{5, 0, 10, 10}, PrColor{1, 0, 0, 1});
+    const PrDrawList* list = filtered(layer, PrRect{5, 0, 10, 10}, PrColor{1, 0, 0, 1});
     PrUVec2 extent{20, 10};
     const PrDrawPlanReferenceFlags references[] = {0, PrDrawPlanReferenceFlag_Filters};
     for (PrDrawPlanReferenceFlags reference : references) {
         CAPTURE(reference);
-        Array<uint8_t> pixels = render(picture, reference, extent);
+        Array<uint8_t> pixels = render(list, reference, extent);
         CHECK(alphaRow(pixels, extent, 5) == "0 0 0 0 0 255 255 255 255 255 255 255 255 255 0 0 0 0 0 0");
         CHECK(pixel(pixels, extent, 7, 5) == "255 0 0 255");
         CHECK(pixel(pixels, extent, 12, 5) == "0 0 255 255");
     }
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("a wide blur halves and expands, keeping its weight and its symmetry") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
     PrDrawLayer layer = prDrawLayerDefault();
     PrDrawFilterNode blur = blurOf(12);
     layer.filter = filterOf(blur);
-    const PrDrawPicture* picture = filtered(recorder, layer, PrRect{48, 48, 80, 80}, kBlack);
+    const PrDrawList* list = filtered(layer, PrRect{48, 48, 80, 80}, kBlack);
     PrUVec2 extent{128, 128};
-    Array<uint8_t> reduced = render(picture, 0, extent);
-    Array<uint8_t> full = render(picture, PrDrawPlanReferenceFlag_Filters, extent);
+    Array<uint8_t> reduced = render(list, 0, extent);
+    Array<uint8_t> full = render(list, PrDrawPlanReferenceFlag_Filters, extent);
     double sumReduced = 0;
     double sumFull = 0;
     for (uint32_t i = 3; i < reduced.count(); i += 4) {
@@ -598,71 +563,63 @@ TEST_CASE("a wide blur halves and expands, keeping its weight and its symmetry")
     // The blur is symmetric about the square's center.
     for (uint32_t x = 30; x < 64; x += 5)
         CHECK(reduced[(64 * 128 + x) * 4 + 3] == reduced[(64 * 128 + 127 - x) * 4 + 3]);
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("a layer's last color matrix folds into its composite") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
     PrDrawFilterNode nodes[2] = {blurOf(1), nodeOf(PrDrawFilterKind_ColorMatrix, 0)};
     nodes[1].matrix = prDrawColorMatrixHueRotate(2);
     PrDrawLayer layer = prDrawLayerDefault();
     layer.filter = filterOf(nodes, 2);
-    const PrDrawPicture* picture = filtered(recorder, layer, PrRect{4, 4, 20, 20}, PrColor{0.9f, 0.3f, 0.1f, 1});
+    const PrDrawList* list = filtered(layer, PrRect{4, 4, 20, 20}, PrColor{0.9f, 0.3f, 0.1f, 1});
     PrUVec2 extent{24, 24};
-    Array<uint8_t> folded = render(picture, 0, extent);
-    Array<uint8_t> stepped = render(picture, PrDrawPlanReferenceFlag_Filters, extent);
+    Array<uint8_t> folded = render(list, 0, extent);
+    Array<uint8_t> stepped = render(list, PrDrawPlanReferenceFlag_Filters, extent);
     CHECK(differenceOf(folded, stepped).worst <= 2);
     CHECK(pixel(folded, extent, 12, 12) != "0 0 0 0");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("a layer in sRGB-linear composites onto what lies beneath in linear light") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    shape(recorder, prDrawGeometryRect(PrRect{0, 0, 3, 1}), PrDrawPaint{.color = kBlack});
+    PrDrawList* list = prDrawListCreate();
+    shape(list, prDrawGeometryRect(PrRect{0, 0, 3, 1}), PrDrawPaint{.color = kBlack});
     PrDrawLayer layer = prDrawLayerDefault();
     layer.space = PrColorSpace_SrgbLinear;
-    prDrawPushLayer(recorder, &layer);
-    shape(recorder, prDrawGeometryRect(PrRect{0, 0, 1, 1}), PrDrawPaint{.color = PrColor{1, 1, 1, 0.5f}});
-    prDrawPop(recorder);
+    prDrawPushLayer(list, &layer);
+    shape(list, prDrawGeometryRect(PrRect{0, 0, 1, 1}), PrDrawPaint{.color = PrColor{1, 1, 1, 0.5f}});
+    prDrawPop(list);
     // With opacity, the layer's result is halved before it composites.
     layer.opacity = 0.5f;
-    prDrawPushLayer(recorder, &layer);
-    shape(recorder, prDrawGeometryRect(PrRect{1, 0, 2, 1}), PrDrawPaint{.color = kWhite});
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawPushLayer(list, &layer);
+    shape(list, prDrawGeometryRect(PrRect{1, 0, 2, 1}), PrDrawPaint{.color = kWhite});
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     PrUVec2 extent{3, 1};
-    Array<uint8_t> pixels = render(picture, 0, extent);
+    Array<uint8_t> pixels = render(frozen, 0, extent);
     // Half of white over black is 0.5 in linear light, which is 188 in sRGB.
     CHECK(pixel(pixels, extent, 0, 0) == "188 188 188 255");
     CHECK(pixel(pixels, extent, 1, 0) == "188 188 188 255");
     CHECK(pixel(pixels, extent, 2, 0) == "0 0 0 255");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("knockout lets each child replace those before it") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrDrawLayer layer = prDrawLayerDefault();
     layer.knockout = true;
-    prDrawPushLayer(recorder, &layer);
-    shape(recorder, prDrawGeometryRect(PrRect{0, 0, 2, 1}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
-    shape(recorder, prDrawGeometryRect(PrRect{1, 0, 3, 1}), PrDrawPaint{.color = PrColor{0, 0, 1, 0.5f}});
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawPushLayer(list, &layer);
+    shape(list, prDrawGeometryRect(PrRect{0, 0, 2, 1}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+    shape(list, prDrawGeometryRect(PrRect{1, 0, 3, 1}), PrDrawPaint{.color = PrColor{0, 0, 1, 0.5f}});
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     PrUVec2 extent{3, 1};
-    Array<uint8_t> pixels = render(picture, 0, extent);
+    Array<uint8_t> pixels = render(frozen, 0, extent);
     CHECK(pixel(pixels, extent, 0, 0) == "255 0 0 255");
     CHECK(pixel(pixels, extent, 1, 0) == "0 0 128 128");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a mask multiplies the layer's result by its value") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
     PrDrawColorStop stops[] = {
         {.offset = 0, .color = kWhite},
         {.offset = 0.5f, .color = kWhite},
@@ -676,9 +633,9 @@ TEST_CASE("a mask multiplies the layer's result by its value") {
         mask.invert = invert;
         PrDrawLayer layer = prDrawLayerDefault();
         layer.mask = &mask;
-        const PrDrawPicture* picture = filtered(recorder, layer, PrRect{0, 0, 2, 1}, kBlack);
-        CHECK(alphaRow(render(picture, 0, extent), extent, 0) == (invert ? "0 255" : "255 0"));
-        prDrawPictureRelease(picture);
+        const PrDrawList* list = filtered(layer, PrRect{0, 0, 2, 1}, kBlack);
+        CHECK(alphaRow(render(list, 0, extent), extent, 0) == (invert ? "0 255" : "255 0"));
+        prDrawListRelease(list);
     }
     // A luminance mask of white keeps all, and of black none.
     PrDrawColorStop shades[] = {{.offset = 0, .color = kWhite}, {.offset = 1, .color = kBlack}};
@@ -688,9 +645,9 @@ TEST_CASE("a mask multiplies the layer's result by its value") {
     };
     PrDrawLayer layer = prDrawLayerDefault();
     layer.mask = &mask;
-    const PrDrawPicture* picture = filtered(recorder, layer, PrRect{0, 0, 2, 1}, kBlack);
-    CHECK(alphaRow(render(picture, 0, extent), extent, 0) == "255 0");
-    prDrawPictureRelease(picture);
+    const PrDrawList* list = filtered(layer, PrRect{0, 0, 2, 1}, kBlack);
+    CHECK(alphaRow(render(list, 0, extent), extent, 0) == "255 0");
+    prDrawListRelease(list);
     // Of mid gray: half, or a fifth in linear light, and inverted, what is left.
     const PrColor gray{0.5f, 0.5f, 0.5f, 1};
     PrDrawColorStop grays[] = {{.offset = 0, .color = gray}, {.offset = 1, .color = gray}};
@@ -710,11 +667,10 @@ TEST_CASE("a mask multiplies the layer's result by its value") {
         CAPTURE(c.alphas);
         mask.space = c.space;
         mask.invert = c.invert;
-        picture = filtered(recorder, layer, PrRect{0, 0, 2, 1}, kBlack);
-        CHECK(alphaRow(render(picture, 0, extent), extent, 0) == c.alphas);
-        prDrawPictureRelease(picture);
+        list = filtered(layer, PrRect{0, 0, 2, 1}, kBlack);
+        CHECK(alphaRow(render(list, 0, extent), extent, 0) == c.alphas);
+        prDrawListRelease(list);
     }
-    prDrawRecorderDestroy(recorder);
 }
 
 TEST_CASE("an isolated layer composites over its backdrop, and one that is not draws its contents over it") {
@@ -722,9 +678,8 @@ TEST_CASE("an isolated layer composites over its backdrop, and one that is not d
     // Isolated, the red multiplies nothing, and the layer is red over the blue; not isolated, the red multiplies the
     // blue to black, and the layer is black over the blue.
     auto draw = [](bool isolated) {
-        PrDrawRecorder* recorder = prDrawRecorderCreate();
-        prDrawRecorderBegin(recorder);
-        shape(recorder, prDrawGeometryRect(PrRect{0, 0, 2, 1}), PrDrawPaint{.color = PrColor{0, 0, 1, 1}});
+        PrDrawList* list = prDrawListCreate();
+        shape(list, prDrawGeometryRect(PrRect{0, 0, 2, 1}), PrDrawPaint{.color = PrColor{0, 0, 1, 1}});
         PrDrawFilterNode copy = nodeOf(PrDrawFilterKind_ComponentTransfer, PrDrawFilterInput_Backdrop);
         copy.space = PrColorSpace_Srgb;
         PrDrawLayer layer = prDrawLayerDefault();
@@ -732,16 +687,15 @@ TEST_CASE("an isolated layer composites over its backdrop, and one that is not d
         layer.opacity = 0.5f;
         layer.isolated = isolated;
         layer.backdrop = filterOf(copy);
-        prDrawPushLayer(recorder, &layer);
-        shape(recorder, prDrawGeometryRect(PrRect{0, 0, 2, 1}),
+        prDrawPushLayer(list, &layer);
+        shape(list, prDrawGeometryRect(PrRect{0, 0, 2, 1}),
             PrDrawPaint{.color = PrColor{1, 0, 0, 1}, .blendMode = PrDrawBlendMode_Multiply});
-        prDrawPop(recorder);
+        prDrawPop(list);
         prDrawFilterRelease(layer.backdrop);
-        const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-        prDrawRecorderDestroy(recorder);
+        const PrDrawList* frozen = prDrawListFreeze(list);
         PrUVec2 extent{2, 1};
-        String drawn = pixel(render(picture, 0, extent), extent, 1, 0);
-        prDrawPictureRelease(picture);
+        String drawn = pixel(render(frozen, 0, extent), extent, 1, 0);
+        prDrawListRelease(frozen);
         return drawn;
     };
     CHECK(draw(true) == "128 0 127 255");
@@ -751,7 +705,6 @@ TEST_CASE("an isolated layer composites over its backdrop, and one that is not d
 TEST_CASE("a backdrop reads what lies beneath the render") {
     // A backdrop over the whole render that inverts what lies beneath turns red cyan, and the layer composites over
     // what the render holds, which is nothing.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
     PrDrawFilterNode invert = nodeOf(PrDrawFilterKind_ColorMatrix, PrDrawFilterInput_Backdrop);
     const float matrix[20] = {-1, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 1, 0};
     for (uint32_t i = 0; i < 20; ++i)
@@ -759,16 +712,16 @@ TEST_CASE("a backdrop reads what lies beneath the render") {
     PrDrawLayer layer = prDrawLayerDefault();
     layer.bounds = PrRect{0, 0, 4, 1};
     layer.backdrop = filterOf(invert);
-    const PrDrawPicture* picture = filtered(recorder, layer, PrRect{0, 0, 0, 0}, kBlack);
+    const PrDrawList* list = filtered(layer, PrRect{0, 0, 0, 0}, kBlack);
     PrUVec2 extent{4, 1};
     CpuRenderer r;
     PrDrawBeneath color{.kind = PrDrawBeneathKind_Color, .color = PrColor{1, 0, 0, 1}};
-    CHECK(pixel(r.render(picture, extent, &color), extent, 3, 0) == "0 255 255 255");
+    CHECK(pixel(r.render(list, extent, &color), extent, 3, 0) == "0 255 255 255");
     // A texture beneath: red on the left, transparent on the right, whose texel (0, 0) is the render's (-1, 0).
     const uint8_t texels[5 * 4] = {0, 0, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0};
     PrGpuTexture texture = r.texture(PrPixelView{texels, 20, {5, 1}});
     PrDrawBeneath textured{.kind = PrDrawBeneathKind_Texture, .texture = texture, .extent = {5, 1}, .origin = {1, 0}};
-    Array<uint8_t> pixels = r.render(picture, extent, &textured);
+    Array<uint8_t> pixels = r.render(list, extent, &textured);
     CHECK(pixel(pixels, extent, 0, 0) == "0 255 255 255");
     CHECK(pixel(pixels, extent, 3, 0) == "0 0 0 0");
     prGpuTextureRelease(r.device, texture);
@@ -790,91 +743,85 @@ TEST_CASE("a backdrop reads what lies beneath the render") {
                 }, &drawnArea);
         },
     };
-    pixels = r.render(picture, extent, &drawn);
+    pixels = r.render(list, extent, &drawn);
     CHECK(pixel(pixels, extent, 0, 0) == "0 255 255 255");
     CHECK(pixel(pixels, extent, 1, 0) == "0 255 255 255");
     CHECK(pixel(pixels, extent, 3, 0) == "0 0 0 0");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("a backdrop in a scroll scope's content leaves the runs before it beneath it") {
     // Red beneath a backdrop that inverts it to cyan, in a scroll scope whose content is planned past what shows: the
     // read ends the pass that the red is in, whose runs the content's runs must not draw again over the backdrop.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
     PrDrawFilterNode invert = nodeOf(PrDrawFilterKind_ColorMatrix, PrDrawFilterInput_Backdrop);
     const float matrix[20] = {-1, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 1, 0};
     for (uint32_t i = 0; i < 20; ++i)
         invert.matrix.m[i / 5][i % 5] = matrix[i];
-    // Pictures of many shapes, each a run: blue on the right, then red.
-    const PrDrawPicture* parts[2];
+    // Lists of many shapes, each a run: blue on the right, then red.
+    const PrDrawList* parts[2];
     for (uint32_t i = 0; i < 2; ++i) {
-        prDrawRecorderBegin(recorder);
+        PrDrawList* list = prDrawListCreate();
         for (uint32_t j = 0; j < 64; ++j) {
             PrRect rect = i == 0 ? PrRect{3, 0, 4, 1} : PrRect{0, 0, 3, 1};
-            shape(recorder, prDrawGeometryRect(rect), PrDrawPaint{.color = i == 0 ? PrColor{0, 0, 1, 1} : PrColor{1, 0, 0, 1}});
+            shape(list, prDrawGeometryRect(rect), PrDrawPaint{.color = i == 0 ? PrColor{0, 0, 1, 1} : PrColor{1, 0, 0, 1}});
         }
-        parts[i] = prDrawRecorderFinish(recorder);
+        parts[i] = prDrawListFreeze(list);
     }
-    prDrawRecorderBegin(recorder);
-    for (const PrDrawPicture* part : parts)
-        prDrawEmbed(recorder, part, PrDVec2{0, 0});
-    prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, 4, 1})});
-    prDrawPushScroll(recorder, 1, PrRect{});
+    PrDrawList* list = prDrawListCreate();
+    for (const PrDrawList* part : parts)
+        prDrawEmbed(list, part, PrDVec2{0, 0});
+    prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, 4, 1})});
+    prDrawPushScroll(list, 1, PrRect{});
     PrDrawLayer layer = prDrawLayerDefault();
     layer.bounds = PrRect{0, 0, 4, 1};
     layer.backdrop = filterOf(invert);
-    prDrawPushLayer(recorder, &layer);
-    prDrawPop(recorder);
+    prDrawPushLayer(list, &layer);
+    prDrawPop(list);
     prDrawFilterRelease(layer.backdrop);
-    prDrawPop(recorder);
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawPop(list);
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     PrUVec2 extent{4, 1};
     CpuRenderer r;
-    CHECK(pixel(r.render(picture, extent), extent, 2, 0) == "0 255 255 255");
-    prDrawPictureRelease(picture);
-    for (const PrDrawPicture* part : parts)
-        prDrawPictureRelease(part);
-    prDrawRecorderDestroy(recorder);
+    CHECK(pixel(r.render(frozen, extent), extent, 2, 0) == "0 255 255 255");
+    prDrawListRelease(frozen);
+    for (const PrDrawList* part : parts)
+        prDrawListRelease(part);
 }
 
 TEST_CASE("a keyed layer that plays with no effect leaves what blends inside it to blend with what lies beneath") {
     // Yellow blends by difference over red, inside a keyed layer: green, as if there were no layer.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    shape(recorder, prDrawGeometryRect(PrRect{0, 0, 4, 1}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+    PrDrawList* list = prDrawListCreate();
+    shape(list, prDrawGeometryRect(PrRect{0, 0, 4, 1}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
     PrDrawLayer keyed = prDrawLayerDefault();
     keyed.key = 1;
-    prDrawPushLayer(recorder, &keyed);
+    prDrawPushLayer(list, &keyed);
     PrDrawLayer blended = prDrawLayerDefault();
     blended.blendMode = PrDrawBlendMode_Difference;
-    prDrawPushLayer(recorder, &blended);
-    shape(recorder, prDrawGeometryRect(PrRect{0, 0, 4, 1}), PrDrawPaint{.color = PrColor{1, 1, 0, 1}});
-    prDrawPop(recorder);
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawPushLayer(list, &blended);
+    shape(list, prDrawGeometryRect(PrRect{0, 0, 4, 1}), PrDrawPaint{.color = PrColor{1, 1, 0, 1}});
+    prDrawPop(list);
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     PrUVec2 extent{4, 1};
     CpuRenderer r;
-    CHECK(pixel(r.render(picture, extent), extent, 1, 0) == "0 255 0 255");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    CHECK(pixel(r.render(frozen, extent), extent, 1, 0) == "0 255 0 255");
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a layer draws what a keyed layer inside it that the play moves draws past its recorded bounds") {
     // A keyed layer inside another, each bounded by what it holds: one pixel, which the inner one's value moves right.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrDrawLayer outer = prDrawLayerDefault();
     outer.key = 1;
-    prDrawPushLayer(recorder, &outer);
+    prDrawPushLayer(list, &outer);
     PrDrawLayer inner = prDrawLayerDefault();
     inner.key = 2;
-    prDrawPushLayer(recorder, &inner);
-    shape(recorder, prDrawGeometryRect(PrRect{0, 0, 1, 1}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
-    prDrawPop(recorder);
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawPushLayer(list, &inner);
+    shape(list, prDrawGeometryRect(PrRect{0, 0, 1, 1}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+    prDrawPop(list);
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     PrDrawValue moved{
         .key = 2,
         .flags = PrDrawValueFlag_Transform,
@@ -882,11 +829,10 @@ TEST_CASE("a layer draws what a keyed layer inside it that the play moves draws 
     };
     PrUVec2 extent{4, 1};
     CpuRenderer r;
-    Array<uint8_t> pixels = r.render(PrDrawPlay{.picture = picture, .values = &moved, .valueCount = 1}, extent);
+    Array<uint8_t> pixels = r.render(PrDrawPlay{.list = frozen, .values = &moved, .valueCount = 1}, extent);
     CHECK(pixel(pixels, extent, 0, 0) == "0 0 0 0");
     CHECK(pixel(pixels, extent, 2, 0) == "255 0 0 255");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a backdrop inside an isolated layer reads what lies beneath it, unless the layer is a backdrop root") {
@@ -899,49 +845,45 @@ TEST_CASE("a backdrop inside an isolated layer reads what lies beneath it, unles
     inner.backdrop = filter;
     const PrDrawBlendMode blends[] = {PrDrawBlendMode_Multiply, PrDrawBlendMode_Normal};
     const bool roots[] = {false, true};
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
     PrUVec2 extent{32, 32};
     for (PrDrawBlendMode blend : blends) {
         CAPTURE(int(blend));
         for (bool root : roots) {
             CAPTURE(root);
-            prDrawRecorderBegin(recorder);
-            shape(recorder, prDrawGeometryRect(PrRect{0, 0, 16, 32}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+            PrDrawList* list = prDrawListCreate();
+            shape(list, prDrawGeometryRect(PrRect{0, 0, 16, 32}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
             PrDrawLayer isolated = prDrawLayerDefault();
             isolated.isolated = true;
             isolated.backdropRoot = root;
-            prDrawPushLayer(recorder, &isolated);
-            shape(recorder, prDrawGeometryRect(PrRect{0, 16, 16, 32}),
-                PrDrawPaint{.color = PrColor{0, 1, 0, 1}, .blendMode = blend});
-            prDrawPushLayer(recorder, &inner);
-            prDrawPop(recorder);
-            prDrawPop(recorder);
-            const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+            prDrawPushLayer(list, &isolated);
+            shape(list, prDrawGeometryRect(PrRect{0, 16, 16, 32}), PrDrawPaint{.color = PrColor{0, 1, 0, 1}, .blendMode = blend});
+            prDrawPushLayer(list, &inner);
+            prDrawPop(list);
+            prDrawPop(list);
+            const PrDrawList* frozen = prDrawListFreeze(list);
             const PrDrawPlanReferenceFlags references[] = {0, PrDrawPlanReferenceFlag_Layers};
             for (PrDrawPlanReferenceFlags reference : references) {
                 CAPTURE(reference);
-                Array<uint8_t> pixels = render(picture, reference, extent);
+                Array<uint8_t> pixels = render(frozen, reference, extent);
                 // A backdrop root's backdrop reads only what the layer drew.
                 CHECK(pixel(pixels, extent, 24, 8) == (root ? "0 0 0 0" : "255 0 0 255"));
                 CHECK(pixel(pixels, extent, 24, 24) == "0 255 0 255");
                 CHECK(pixel(pixels, extent, 8, 8) == "255 0 0 255");
                 CHECK(pixel(pixels, extent, 8, 24) == "0 255 0 255");
             }
-            prDrawPictureRelease(picture);
+            prDrawListRelease(frozen);
         }
     }
     prDrawFilterRelease(filter);
-    prDrawRecorderDestroy(recorder);
 }
 
 TEST_CASE("an operator is bounded to the shape, and the coverage mixes its result with the destination") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordOperators(recorder);
+    const PrDrawList* list = recordOperators();
     PrUVec2 extent{8, 4};
     const PrDrawPlanReferenceFlags references[] = {0, PrDrawPlanReferenceFlag_Paths};
     for (PrDrawPlanReferenceFlags reference : references) {
         CAPTURE(reference);
-        Array<uint8_t> pixels = render(picture, reference, extent);
+        Array<uint8_t> pixels = render(list, reference, extent);
         CHECK(pixel(pixels, extent, 0, 1) == "128 0 127 255");
         CHECK(pixel(pixels, extent, 1, 1) == "255 0 0 255");
         CHECK(pixel(pixels, extent, 3, 1) == "0 0 255 255");
@@ -949,69 +891,63 @@ TEST_CASE("an operator is bounded to the shape, and the coverage mixes its resul
         CHECK(pixel(pixels, extent, 6, 1) == "0 0 127 127");
         CHECK(pixel(pixels, extent, 7, 1) == "0 0 255 255");
     }
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("a layer cuts its contents at its bounds, rounded out to whole pixels") {
     // Overlapping fills that reach past the bounds of a translucent layer, which draws them into a surface.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrDrawLayer layer = prDrawLayerDefault();
     layer.bounds = PrRect{0, 0, 4.5f, 2};
     layer.opacity = 0.6f;
-    prDrawPushLayer(recorder, &layer);
-    shape(recorder, prDrawGeometryRect(PrRect{0, 0, 8, 2}), PrDrawPaint{.color = kWhite});
-    shape(recorder, prDrawGeometryRect(PrRect{2, 0, 8, 2}), PrDrawPaint{.color = kWhite});
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawPushLayer(list, &layer);
+    shape(list, prDrawGeometryRect(PrRect{0, 0, 8, 2}), PrDrawPaint{.color = kWhite});
+    shape(list, prDrawGeometryRect(PrRect{2, 0, 8, 2}), PrDrawPaint{.color = kWhite});
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     PrUVec2 extent{8, 2};
-    Array<uint8_t> pixels = render(picture, 0, extent);
+    Array<uint8_t> pixels = render(frozen, 0, extent);
     // The pixel that the bounds cover in part takes the layer's result whole.
     CHECK(pixel(pixels, extent, 3, 1) == "153 153 153 153");
     CHECK(pixel(pixels, extent, 4, 1) == "153 153 153 153");
     CHECK(pixel(pixels, extent, 5, 1) == "0 0 0 0");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a backdrop draws only within its layer's bounds") {
     // Red then blue beneath a blurred backdrop over the red and a pixel of the blue.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    shape(recorder, prDrawGeometryRect(PrRect{0, 0, 5, 4}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
-    shape(recorder, prDrawGeometryRect(PrRect{5, 0, 16, 4}), PrDrawPaint{.color = PrColor{0, 0, 1, 1}});
+    PrDrawList* list = prDrawListCreate();
+    shape(list, prDrawGeometryRect(PrRect{0, 0, 5, 4}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+    shape(list, prDrawGeometryRect(PrRect{5, 0, 16, 4}), PrDrawPaint{.color = PrColor{0, 0, 1, 1}});
     PrDrawLayer layer = prDrawLayerDefault();
     layer.bounds = PrRect{0, 0, 6, 4};
     PrDrawFilterNode blur = blurOf(2);
     blur.blur.edge = PrImageEdgeMode_Duplicate;
     layer.backdrop = filterOf(blur);
-    prDrawPushLayer(recorder, &layer);
-    prDrawPop(recorder);
+    prDrawPushLayer(list, &layer);
+    prDrawPop(list);
     prDrawFilterRelease(layer.backdrop);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     PrUVec2 extent{16, 4};
     const PrDrawPlanReferenceFlags references[] = {0, PrDrawPlanReferenceFlag_Layers};
     for (PrDrawPlanReferenceFlags reference : references) {
         CAPTURE(reference);
-        Array<uint8_t> pixels = render(picture, reference, extent);
+        Array<uint8_t> pixels = render(frozen, reference, extent);
         // The blur mixes the colors within the bounds, and leaves the blue past them as it is.
         CHECK(pixels[(1 * extent.x + 4) * 4 + 2] > 0);
         CHECK(pixel(pixels, extent, 6, 1) == "0 0 255 255");
         CHECK(pixel(pixels, extent, 7, 1) == "0 0 255 255");
     }
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("what draws before a backdrop stays drawn outside the clips around the backdrop") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordBackdrops(recorder);
+    const PrDrawList* list = recordBackdrops();
     PrUVec2 extent{64, 32};
     const PrDrawPlanReferenceFlags references[] = {0, PrDrawPlanReferenceFlag_Layers};
     for (PrDrawPlanReferenceFlags reference : references) {
         CAPTURE(reference);
-        Array<uint8_t> pixels = render(picture, reference, extent);
+        Array<uint8_t> pixels = render(list, reference, extent);
         // The background stays around the backdrops, and each backdrop inverts it.
         const char* red = "219 51 46 255";
         const char* inverted = "36 204 209 255";
@@ -1021,52 +957,48 @@ TEST_CASE("what draws before a backdrop stays drawn outside the clips around the
         CHECK(pixel(pixels, extent, 16, 16) == inverted);
         CHECK(pixel(pixels, extent, 48, 16) == inverted);
     }
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("a projected layer whose matrix is affine draws as its contents under that transform") {
     PrAffine2 t = prAffine2Concat(prAffine2Rotate(0.3f), prAffine2Translate(PrVec2{16, 16}));
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrDrawTransform transform{.affine = prDAffine2FromAffine2(t)};
-    prDrawPushTransform(recorder, transform);
-    shape(recorder, prDrawGeometryEllipse(PrVec2{0, 0}, PrVec2{10, 6}), PrDrawPaint{.color = kBlack});
-    prDrawPop(recorder);
-    const PrDrawPicture* flat = prDrawRecorderFinish(recorder);
-    prDrawRecorderBegin(recorder);
+    prDrawPushTransform(list, transform);
+    shape(list, prDrawGeometryEllipse(PrVec2{0, 0}, PrVec2{10, 6}), PrDrawPaint{.color = kBlack});
+    prDrawPop(list);
+    const PrDrawList* flat = prDrawListFreeze(list);
+    list = prDrawListCreate();
     PrMatrix4 m = prMatrix4FromAffine2(t);
     PrDrawLayer layer = prDrawLayerDefault();
     layer.bounds = PrRect{-12, -12, 12, 12};
     layer.projection = &m;
-    prDrawPushLayer(recorder, &layer);
-    shape(recorder, prDrawGeometryEllipse(PrVec2{0, 0}, PrVec2{10, 6}), PrDrawPaint{.color = kBlack});
-    prDrawPop(recorder);
-    const PrDrawPicture* projected = prDrawRecorderFinish(recorder);
+    prDrawPushLayer(list, &layer);
+    shape(list, prDrawGeometryEllipse(PrVec2{0, 0}, PrVec2{10, 6}), PrDrawPaint{.color = kBlack});
+    prDrawPop(list);
+    const PrDrawList* projected = prDrawListFreeze(list);
     PrUVec2 extent{32, 32};
     Array<uint8_t> a = render(flat, 0, extent);
     Array<uint8_t> b = render(projected, 0, extent);
     // The content is resampled once, bilinearly, so it agrees within that resampling's error along its edge.
     CHECK(differenceOf(a, b).worst <= 64);
     CHECK(pixel(b, extent, 16, 16) == "0 0 0 255");
-    prDrawPictureRelease(flat);
-    prDrawPictureRelease(projected);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(flat);
+    prDrawListRelease(projected);
 }
 
 TEST_CASE("a projected layer tilted back is narrower at its far edge") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrMatrix4 seen = tiltedPlane(0.8f, 60, PrVec2{20, 20});
     PrDrawLayer layer = prDrawLayerDefault();
     layer.bounds = PrRect{-16, -16, 16, 16};
     layer.projection = &seen;
-    prDrawPushLayer(recorder, &layer);
-    shape(recorder, prDrawGeometryRect(PrRect{-16, -16, 16, 16}), PrDrawPaint{.color = kBlack});
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawPushLayer(list, &layer);
+    shape(list, prDrawGeometryRect(PrRect{-16, -16, 16, 16}), PrDrawPaint{.color = kBlack});
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     PrUVec2 extent{40, 40};
-    Array<uint8_t> pixels = render(picture, 0, extent);
+    Array<uint8_t> pixels = render(frozen, 0, extent);
     auto widthOf = [&](uint32_t y) {
         uint32_t count = 0;
         for (uint32_t x = 0; x < 40; ++x)
@@ -1081,16 +1013,14 @@ TEST_CASE("a projected layer tilted back is narrower at its far edge") {
         --bottom;
     REQUIRE(top < bottom);
     CHECK(widthOf(top + 1) < widthOf(bottom - 1));
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("lighter adds without a limit of its own, which an 8-bit target clips and a half-float target keeps") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordAdds(recorder, PrDrawComposite_Lighter);
+    const PrDrawList* list = recordAdds(PrDrawComposite_Lighter);
     const PrUVec2 extent{32, 8};
     CpuRenderer r;
-    PrDrawPlay play{.picture = picture};
+    PrDrawPlay play{.list = list};
     // Each draw adds (0.5, 0.25, 0, 0.5), rounded to 8 bits, reading nothing.
     Array<uint8_t> narrow = r.render(play, extent);
     CHECK(destinationReads(*prDrawFramePlan(r.frame)) == 0);
@@ -1111,16 +1041,14 @@ TEST_CASE("lighter adds without a limit of its own, which an 8-bit target clips 
     PrColor opaque = halfPixel(wide, extent, 28, 4);
     CHECK(opaque.r == doctest::Approx(0.75f).epsilon(0.01));
     CHECK(opaque.a == doctest::Approx(2).epsilon(0.01));
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("plus-lighter limits its sums at one, adding in 8 bits and reading the destination in half floats") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordAdds(recorder, PrDrawComposite_PlusLighter);
+    const PrDrawList* list = recordAdds(PrDrawComposite_PlusLighter);
     const PrUVec2 extent{32, 8};
     CpuRenderer r;
-    PrDrawPlay play{.picture = picture};
+    PrDrawPlay play{.list = list};
     // An 8-bit surface's clip is plus-lighter's limit, so it adds as lighter does.
     Array<uint8_t> narrow = r.render(play, extent);
     CHECK(destinationReads(*prDrawFramePlan(r.frame)) == 0);
@@ -1140,16 +1068,14 @@ TEST_CASE("plus-lighter limits its sums at one, adding in 8 bits and reading the
     PrColor opaque = halfPixel(wide, extent, 28, 4);
     CHECK(opaque.r == doctest::Approx(0.75f).epsilon(0.01));
     CHECK(opaque.a == doctest::Approx(1).epsilon(0.01));
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("colors beyond one stay unclamped until a surface stores them") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordExtended(recorder);
+    const PrDrawList* list = recordExtended();
     const PrUVec2 extent{16, 8};
     CpuRenderer r;
-    PrDrawPlay play{.picture = picture};
+    PrDrawPlay play{.list = list};
     // The 8-bit target clips the premultiplied color as it stores it, not the color before alpha applies.
     Array<uint8_t> narrow = r.render(play, extent);
     CHECK(pixel(narrow, extent, 4, 4) == "255 0 0 128");
@@ -1162,8 +1088,7 @@ TEST_CASE("colors beyond one stay unclamped until a surface stores them") {
     CHECK(layered.r == doctest::Approx(1.5f).epsilon(0.01));
     CHECK(layered.g == doctest::Approx(0.25f).epsilon(0.01));
     CHECK(layered.a == doctest::Approx(0.5f).epsilon(0.01));
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
 }
 
 TEST_CASE("cubic sampling stays within the texels that it reads, without clipping a texture beyond one") {
@@ -1176,10 +1101,9 @@ TEST_CASE("cubic sampling stays within the texels that it reads, without clippin
         PrPixelView{reinterpret_cast<const uint8_t*>(texels.data()), 4 * sizeof(PrFloat16) * 4, {4, 4}});
     PrTextureView view = prTextureViewWhole(r.device, texture, PrTextureAlpha_Premultiplied);
     PrTexture* handle = prTextureCreate(r.device, &view, 0);
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = recordCubic(recorder, handle);
+    const PrDrawList* list = recordCubic(handle);
     const PrUVec2 extent{32, 8};
-    Array<uint8_t> wide = r.render(PrDrawPlay{.picture = picture}, extent, nullptr, nullptr, PrPixelFormat_RgbaF16);
+    Array<uint8_t> wide = r.render(PrDrawPlay{.list = list}, extent, nullptr, nullptr, PrPixelFormat_RgbaF16);
     // Within each half, the texels are alike, and the cubic is what they hold.
     PrColor bright = halfPixel(wide, extent, 2, 4);
     CHECK(bright.r == doctest::Approx(2).epsilon(0.01));
@@ -1196,15 +1120,13 @@ TEST_CASE("cubic sampling stays within the texels that it reads, without clippin
         CHECK(c.g <= 2.002f);
         CHECK(c.a == doctest::Approx(1).epsilon(0.01));
     }
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(list);
     prTextureRelease(handle);
     prGpuTextureRelease(r.device, texture);
 }
 
 TEST_CASE("a faded layer renders what its surface would, which an 8-bit surface clips before the layer's opacity") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     // A color past one, and a gradient whose colors are past one, each alone in a layer at half opacity.
     PrDrawColorStop stops[2] = {
         {.offset = 0, .color = PR_COLOR16(3, 0.5f, 0, 1)},
@@ -1215,18 +1137,17 @@ TEST_CASE("a faded layer renders what its surface would, which an 8-bit surface 
     for (uint32_t i = 0; i < 2; ++i) {
         PrDrawLayer layer = prDrawLayerDefault();
         layer.opacity = 0.5f;
-        prDrawPushLayer(recorder, &layer);
-        shape(recorder, prDrawGeometryRect(PrRect{8 * float(i), 0, 8 * float(i) + 8, 8}), paints[i]);
-        prDrawPop(recorder);
+        prDrawPushLayer(list, &layer);
+        shape(list, prDrawGeometryRect(PrRect{8 * float(i), 0, 8 * float(i) + 8, 8}), paints[i]);
+        prDrawPop(list);
     }
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     const PrUVec2 extent{16, 8};
-    Array<uint8_t> faded = render(picture, 0, extent);
-    Array<uint8_t> surfaces = render(picture, PrDrawPlanReferenceFlag_Layers, extent);
+    Array<uint8_t> faded = render(frozen, 0, extent);
+    Array<uint8_t> surfaces = render(frozen, PrDrawPlanReferenceFlag_Layers, extent);
     CHECK(pixel(faded, extent, 4, 4) == "128 64 0 128");
     for (uint32_t x = 8; x < 16; ++x)
         CHECK(pixel(faded, extent, x, 4) == pixel(surfaces, extent, x, 4));
     CHECK(prMemEquals(faded.data(), surfaces.data(), faded.count()));
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }

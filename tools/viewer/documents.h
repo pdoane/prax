@@ -24,7 +24,7 @@
 #include "pr/app.h"
 #include "pr/app_display.h"
 #include "pr/app_user_preferences.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_writer_select.h"
 #include "pr/font.h"
@@ -220,7 +220,7 @@ struct Rasterizer {
 // of waiting for it to load. A page in print media prints as a user prints it, afresh through lib/html's print job
 // (printHtml), which waits for its document and the images that its pages draw, and writes its pages tagged with its
 // document's structure. Any other input loads with the settings, draws until it has loaded with the images that it
-// draws, and writes its pages (convertsPaged), each drawn into a picture. Returns PrStatus_Ok, or the status of what
+// draws, and writes its pages (convertsPaged), each drawn into a list. Returns PrStatus_Ok, or the status of what
 // failed, saying why on stderr, or PrStatus_Cancelled once `stop` is set. A conversion may take seconds.
 PrStatus convert(const Source& input, PrDrawWriterBackend format, const ConversionSettings& settings,
     const Rasterizer& rasterizer, const std::filesystem::path& out, const std::atomic<bool>* PR_NULLABLE stop = nullptr,
@@ -247,11 +247,11 @@ const LoadFailure& loadFailure(const Loaded& loaded);
 // loop on the system's clock.
 double update(Loaded& loaded, double time);
 
-// Records the source into `recorder` as its viewport of `width` by `height` CSS pixels shows it, at the time it was
-// brought to, for `display` and the user's `preferences`. The recorder's transform applies the display's pixel ratio. A
-// source that snaps to target pixels, as a page's layout does, lays out for the pixel ratio. A page resolves its colors
-// for the display, and follows the preferences.
-void draw(Loaded& loaded, PrDrawRecorder* recorder, float width, float height, const PrAppDisplay& display,
+// Records the source into `list` as its viewport of `width` by `height` CSS pixels shows it, at the time it was brought
+// to, for `display` and the user's `preferences`. The list's transform applies the display's pixel ratio. A source that
+// snaps to target pixels, as a page's layout does, lays out for the pixel ratio. A page resolves its colors for the
+// display, and follows the preferences.
+void draw(Loaded& loaded, PrDrawList* list, float width, float height, const PrAppDisplay& display,
     const PrAppUserPreferences& preferences);
 
 // Sends the source a host's input. A position is in the source's viewport, in CSS pixels. A page takes the pointer, the

@@ -1,11 +1,11 @@
-// The Canvas 2D executor's rendering, in a browser: each picture renders through the browser's 2D context and through
-// the CPU executor, on the same Canvas 2D device, and the two must agree within the differences of their rasterizers.
+// The Canvas 2D executor's rendering, in a browser: each list renders through the browser's 2D context and through the
+// CPU executor, on the same Canvas 2D device, and the two must agree within the differences of their rasterizers.
 
 #include "pr/array.h"
 #include "pr/draw_canvas.h"
 #include "pr/draw_cpu.h"
 #include "pr/draw_filter.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_play.h"
 #include "pr/draw_renderer_backend.h"
 #include "pr/draw_select.h"
@@ -33,7 +33,7 @@ namespace {
 
 using namespace pr;
 
-// How a picture's two renders differ.
+// How a list's two renders differ.
 struct Difference {
     double canvasInk;       // the sum of the canvas render's alpha, in pixels
     double cpuInk;          // the same of the CPU render
@@ -127,8 +127,8 @@ struct Renderers {
         return d;
     }
 
-    Difference compare(const PrDrawPicture* picture, PrUVec2 extent, int tolerance) {
-        return compare(PrDrawPlay{.picture = picture}, extent, tolerance);
+    Difference compare(const PrDrawList* list, PrUVec2 extent, int tolerance) {
+        return compare(PrDrawPlay{.list = list}, extent, tolerance);
     }
 };
 
@@ -139,7 +139,7 @@ enum {
 };
 typedef uint8_t Drawn;
 
-// Checks that a picture's renders agree: their ink within `inkEpsilon` of each other, as a fraction, and at most
+// Checks that a list's renders agree: their ink within `inkEpsilon` of each other, as a fraction, and at most
 // `differing` of the pixels differing. Both draw something, and the canvas render rasterizes as `drawn` says.
 void agree(const Difference& d, double inkEpsilon, double differing, Drawn drawn = Drawn_Native) {
     CHECK(d.cpuInk > 0);
@@ -148,31 +148,28 @@ void agree(const Difference& d, double inkEpsilon, double differing, Drawn drawn
     CHECK(d.differing <= differing);
 }
 
-// A recording, released with its recorder.
+// A list that one test records and freezes, released at its end.
 struct Recording {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = nullptr;
+    PrDrawList* list = prDrawListCreate();
 
-    Recording() { prDrawRecorderBegin(recorder); }
+    Recording() = default;
     ~Recording() {
-        prDrawPictureRelease(picture);
-        prDrawRecorderDestroy(recorder);
+        prDrawListRelease(list);
     }
     Recording(const Recording&) = delete;
     Recording& operator=(const Recording&) = delete;
 
-    const PrDrawPicture* finish() {
-        picture = prDrawRecorderFinish(recorder);
-        return picture;
+    const PrDrawList* freeze() {
+        return prDrawListFreeze(list);
     }
 };
 
-void shape(PrDrawRecorder* recorder, PrDrawGeometry g, PrDrawPaint paint) {
-    prDrawShape(recorder, g, paint);
+void shape(PrDrawList* list, PrDrawGeometry g, PrDrawPaint paint) {
+    prDrawShape(list, g, paint);
 }
 
-void rect(PrDrawRecorder* recorder, PrRect r, PrDrawPaint paint) {
-    shape(recorder, prDrawGeometryRect(r), paint);
+void rect(PrDrawList* list, PrRect r, PrDrawPaint paint) {
+    shape(list, prDrawGeometryRect(r), paint);
 }
 
 PrColor16 color(float r, float g, float b, float a) {
@@ -232,20 +229,20 @@ using namespace pr_impl;
 TEST_CASE("the canvas executor fills shapes as the cpu executor does") {
     Renderers r;
     Recording g;
-    rect(g.recorder, PrRect{4.25f, 6.5f, 40.75f, 30}, PrDrawPaint{.color = color(1, 0, 0, 1)});
-    prDrawPushTransform(g.recorder, PrDrawTransform{
+    rect(g.list, PrRect{4.25f, 6.5f, 40.75f, 30}, PrDrawPaint{.color = color(1, 0, 0, 1)});
+    prDrawPushTransform(g.list, PrDrawTransform{
         .affine = prDAffine2FromAffine2(prAffine2Concat(prAffine2Rotate(0.3f), prAffine2Translate(PrVec2{70, 32}))),
     });
-    shape(g.recorder, prDrawGeometryEllipse(PrVec2{0, 0}, PrVec2{22, 14}), PrDrawPaint{.color = color(0, 0, 1, 0.8f)});
-    prDrawPop(g.recorder);
-    shape(g.recorder, prDrawGeometryCornerRect(prCornerRectRound(PrRect{6, 36, 44, 60}, 8)),
+    shape(g.list, prDrawGeometryEllipse(PrVec2{0, 0}, PrVec2{22, 14}), PrDrawPaint{.color = color(0, 0, 1, 0.8f)});
+    prDrawPop(g.list);
+    shape(g.list, prDrawGeometryCornerRect(prCornerRectRound(PrRect{6, 36, 44, 60}, 8)),
         PrDrawPaint{.color = color(0, 0.5f, 0, 1)});
     PrDrawStroke capsule = prDrawStrokeDefault();
     capsule.shape.width = 12;
     capsule.shape.startCap = capsule.shape.endCap = PrPathCap_Round;
-    shape(g.recorder, prDrawGeometryLine(PrVec2{100, 10}, PrVec2{120, 54}),
+    shape(g.list, prDrawGeometryLine(PrVec2{100, 10}, PrVec2{120, 54}),
         PrDrawPaint{.color = color(0.5f, 0, 0.5f, 1), .stroke = &capsule});
-    agree(r.compare(g.finish(), PrUVec2{128, 64}, 32), 0.01, 0.01);
+    agree(r.compare(g.freeze(), PrUVec2{128, 64}, 32), 0.01, 0.01);
 }
 
 TEST_CASE("the canvas executor fills a path by its rule") {
@@ -260,8 +257,8 @@ TEST_CASE("the canvas executor fills a path by its rule") {
     for (PrPathFillRule rule : rules) {
         CAPTURE(int(rule));
         Recording g;
-        shape(g.recorder, prDrawGeometryPath(path, rule), PrDrawPaint{.color = color(0, 0, 0, 1)});
-        agree(r.compare(g.finish(), PrUVec2{128, 64}, 32), 0.01, 0.01);
+        shape(g.list, prDrawGeometryPath(path, rule), PrDrawPaint{.color = color(0, 0, 0, 1)});
+        agree(r.compare(g.freeze(), PrUVec2{128, 64}, 32), 0.01, 0.01);
     }
     prPathDestroy(path);
 }
@@ -296,8 +293,8 @@ TEST_CASE("the canvas executor strokes with each join, cap and dash, and lowers 
         PrDrawPaint paint{.color = color(0, 0, 0, 1), .stroke = &stroke};
         if (i == 5)
             paint.brush = &brush;
-        shape(g.recorder, prDrawGeometryPath(path, PrPathFillRule_NonZero), paint);
-        agree(r.compare(g.finish(), PrUVec2{128, 64}, 48), 0.02, 0.02);
+        shape(g.list, prDrawGeometryPath(path, PrPathFillRule_NonZero), paint);
+        agree(r.compare(g.freeze(), PrUVec2{128, 64}, 48), 0.02, 0.02);
     }
     prPathDestroy(path);
 }
@@ -348,16 +345,16 @@ TEST_CASE("the canvas executor paints each kind of gradient as the cpu executor 
             brush.conic = {PrVec2{50, 20}, 0.4f};
         if (k.kind == PrDrawBrushKind_Diamond)
             brush.diamond = {PrVec2{50, 20}, PrVec2{25, 15}};
-        shape(g.recorder, prDrawGeometryEllipse(PrVec2{50, 50}, PrVec2{45, 40}),
+        shape(g.list, prDrawGeometryEllipse(PrVec2{50, 50}, PrVec2{45, 40}),
             PrDrawPaint{.color = color(1, 1, 1, 1), .brush = &brush});
         // A ramp whose alpha changes mixes unpremultiplied in the context, through stops that come close to the
         // premultiplied mix, so its ink differs a little.
         Drawn drawn = k.kind == PrDrawBrushKind_Diamond ? Drawn_Rasterized : Drawn_Native;
-        agree(r.compare(g.finish(), PrUVec2{100, 100}, 16), 0.02, 0.03, drawn);
+        agree(r.compare(g.freeze(), PrUVec2{100, 100}, 16), 0.02, 0.03, drawn);
     }
 }
 
-TEST_CASE("the canvas executor draws textures, the cache's textures and pictures as images and brushes") {
+TEST_CASE("the canvas executor draws textures, the cache's textures and lists as images and brushes") {
     Renderers r;
     uint8_t texels[64];
     checkerTexels(texels);
@@ -375,15 +372,15 @@ TEST_CASE("the canvas executor draws textures, the cache's textures and pictures
     PrTextureView cachedView{};
     prTextureView(cached, &cachedView);
     Recording inner;
-    prDrawPushTransform(inner.recorder, PrDrawTransform{
+    prDrawPushTransform(inner.list, PrDrawTransform{
         .affine = prDAffine2FromAffine2(prAffine2Concat(prAffine2Rotate(0.5f), prAffine2Translate(PrVec2{8, 8}))),
     });
-    shape(inner.recorder, prDrawGeometryEllipse(PrVec2{0, 0}, PrVec2{7, 5}), PrDrawPaint{.color = color(0, 0.6f, 0.2f, 1)});
-    prDrawPop(inner.recorder);
+    shape(inner.list, prDrawGeometryEllipse(PrVec2{0, 0}, PrVec2{7, 5}), PrDrawPaint{.color = color(0, 0.6f, 0.2f, 1)});
+    prDrawPop(inner.list);
     const PrDrawSource sources[3] = {
         prDrawSourceTexture(handle, PrRect{0, 0, 4, 4}, 0),
         prDrawSourceTexture(cached, PrRect{0, 0, 4, 4}, 0),
-        prDrawSourcePicture(inner.finish(), PrRect{0, 0, 16, 16}),
+        prDrawSourceList(inner.freeze(), PrRect{0, 0, 16, 16}),
     };
     const PrDrawSampling samplings[] = {PrDrawSampling_Nearest, PrDrawSampling_Linear};
     for (uint32_t s = 0; s < 3; ++s) {
@@ -393,16 +390,16 @@ TEST_CASE("the canvas executor draws textures, the cache's textures and pictures
             Recording g;
             // The source over one tile, as a brush and as an image, then repeated across a turned rectangle.
             PrDrawBrush brush = prDrawBrushImage(sources[s], PrRect{8, 8, 40, 40}, sampling);
-            rect(g.recorder, PrRect{8, 8, 40, 40}, PrDrawPaint{.color = color(1, 1, 1, 1), .brush = &brush});
+            rect(g.list, PrRect{8, 8, 40, 40}, PrDrawPaint{.color = color(1, 1, 1, 1), .brush = &brush});
             PrDrawImageDraw draw{.source = sources[s], .destination = PrRect{8, 44, 24, 60}, .sampling = sampling};
-            prDrawImage(g.recorder, &draw, PrDrawPaint{.color = color(1, 1, 1, 0.8f)});
+            prDrawImage(g.list, &draw, PrDrawPaint{.color = color(1, 1, 1, 0.8f)});
             brush.image.tiles.x = PrDrawExtend_Repeat;
             brush.image.tiles.y = PrDrawExtend_Repeat;
             brush.transform = prAffine2Rotate(0.2f);
-            rect(g.recorder, PrRect{48, 4, 124, 60}, PrDrawPaint{.color = color(1, 1, 1, 1), .brush = &brush});
+            rect(g.list, PrRect{48, 4, 124, 60}, PrDrawPaint{.color = color(1, 1, 1, 1), .brush = &brush});
             // A texture of premultiplied texels is native, and anything else rasterizes.
             bool native = s == 0 || (s == 1 && cachedView.alpha == PrTextureAlpha_Premultiplied);
-            agree(r.compare(g.finish(), PrUVec2{128, 64}, 48), 0.02, 0.04, native ? Drawn_Native : Drawn_Rasterized);
+            agree(r.compare(g.freeze(), PrUVec2{128, 64}, 48), 0.02, 0.04, native ? Drawn_Native : Drawn_Rasterized);
         }
     }
     prTextureRelease(cached);
@@ -416,46 +413,46 @@ TEST_CASE("the canvas executor clips to rects and paths, nested") {
     Recording g;
     // An ellipse, and inside it a rect in a rotated space.
     PrDrawClip ellipse{.geometry = prDrawGeometryEllipse(PrVec2{48, 32}, PrVec2{30, 20})};
-    prDrawPushClip(g.recorder, ellipse);
+    prDrawPushClip(g.list, ellipse);
     PrDrawTransform turned{
         .affine = prDAffine2FromAffine2(prAffine2Concat(prAffine2Rotate(0.4f), prAffine2Translate(PrVec2{40, 4}))),
     };
-    prDrawPushTransform(g.recorder, turned);
+    prDrawPushTransform(g.list, turned);
     PrDrawClip box{.geometry = prDrawGeometryRect(PrRect{0, 0, 40, 30})};
-    prDrawPushClip(g.recorder, box);
-    rect(g.recorder, PrRect{-100, -100, 128, 64}, PrDrawPaint{.color = color(0, 0, 0, 1)});
-    prDrawPop(g.recorder);
-    prDrawPop(g.recorder);
-    prDrawPop(g.recorder);
+    prDrawPushClip(g.list, box);
+    rect(g.list, PrRect{-100, -100, 128, 64}, PrDrawPaint{.color = color(0, 0, 0, 1)});
+    prDrawPop(g.list);
+    prDrawPop(g.list);
+    prDrawPop(g.list);
     PrDrawClip round{.geometry = prDrawGeometryCornerRect(prCornerRectRound(PrRect{90, 8, 124, 56}, 10))};
-    prDrawPushClip(g.recorder, round);
-    rect(g.recorder, PrRect{0, 0, 128, 64}, PrDrawPaint{.color = color(0.8f, 0.2f, 0, 1)});
-    prDrawPop(g.recorder);
-    agree(r.compare(g.finish(), PrUVec2{128, 64}, 48), 0.02, 0.02);
+    prDrawPushClip(g.list, round);
+    rect(g.list, PrRect{0, 0, 128, 64}, PrDrawPaint{.color = color(0.8f, 0.2f, 0, 1)});
+    prDrawPop(g.list);
+    agree(r.compare(g.freeze(), PrUVec2{128, 64}, 48), 0.02, 0.02);
 }
 
 TEST_CASE("the canvas executor composites layers with opacity, blend modes and operators") {
     Renderers r;
     Recording g;
-    rect(g.recorder, PrRect{0, 0, 128, 32}, PrDrawPaint{.color = color(0.9f, 0.7f, 0.1f, 1)});
+    rect(g.list, PrRect{0, 0, 128, 32}, PrDrawPaint{.color = color(0.9f, 0.7f, 0.1f, 1)});
     PrDrawLayer layer = prDrawLayerDefault();
     layer.opacity = 0.6f;
-    prDrawPushLayer(g.recorder, &layer);
-    rect(g.recorder, PrRect{8, 8, 48, 56}, PrDrawPaint{.color = color(0, 0, 1, 1)});
-    rect(g.recorder, PrRect{28, 16, 68, 48}, PrDrawPaint{.color = color(1, 0, 0, 1)});
-    prDrawPop(g.recorder);
+    prDrawPushLayer(g.list, &layer);
+    rect(g.list, PrRect{8, 8, 48, 56}, PrDrawPaint{.color = color(0, 0, 1, 1)});
+    rect(g.list, PrRect{28, 16, 68, 48}, PrDrawPaint{.color = color(1, 0, 0, 1)});
+    prDrawPop(g.list);
     layer = prDrawLayerDefault();
     layer.blendMode = PrDrawBlendMode_Multiply;
-    prDrawPushLayer(g.recorder, &layer);
-    shape(g.recorder, prDrawGeometryEllipse(PrVec2{100, 32}, PrVec2{22, 22}), PrDrawPaint{.color = color(0.2f, 0.6f, 1, 1)});
-    prDrawPop(g.recorder);
-    rect(g.recorder, PrRect{80, 40, 124, 60},
+    prDrawPushLayer(g.list, &layer);
+    shape(g.list, prDrawGeometryEllipse(PrVec2{100, 32}, PrVec2{22, 22}), PrDrawPaint{.color = color(0.2f, 0.6f, 1, 1)});
+    prDrawPop(g.list);
+    rect(g.list, PrRect{80, 40, 124, 60},
         PrDrawPaint{.color = color(0, 1, 0, 0.7f), .blendMode = PrDrawBlendMode_Screen});
     // An operator that the context has, and one that it would apply past the draw, which rasterizes.
-    rect(g.recorder, PrRect{4, 4, 20, 20}, PrDrawPaint{.color = color(0, 0, 0, 1), .composite = PrDrawComposite_Xor});
-    rect(g.recorder, PrRect{50, 2, 70, 12},
+    rect(g.list, PrRect{4, 4, 20, 20}, PrDrawPaint{.color = color(0, 0, 0, 1), .composite = PrDrawComposite_Xor});
+    rect(g.list, PrRect{50, 2, 70, 12},
         PrDrawPaint{.color = color(0, 0.5f, 0, 1), .composite = PrDrawComposite_SourceIn});
-    agree(r.compare(g.finish(), PrUVec2{128, 64}, 32), 0.01, 0.01, Drawn_Rasterized);
+    agree(r.compare(g.freeze(), PrUVec2{128, 64}, 32), 0.01, 0.01, Drawn_Rasterized);
 }
 
 TEST_CASE("the canvas executor filters a layer with blurs and drop shadows, and rasterizes other filters") {
@@ -474,12 +471,12 @@ TEST_CASE("the canvas executor filters a layer with blurs and drop shadows, and 
         PrDrawLayer layer = prDrawLayerDefault();
         layer.bounds = PrRect{0, 0, 128, 64};
         layer.filter = filter;
-        prDrawPushLayer(g.recorder, &layer);
-        shape(g.recorder, prDrawGeometryCornerRect(prCornerRectRound(PrRect{20, 14, 70, 44}, 6)),
+        prDrawPushLayer(g.list, &layer);
+        shape(g.list, prDrawGeometryCornerRect(prCornerRectRound(PrRect{20, 14, 70, 44}, 6)),
             PrDrawPaint{.color = color(0.1f, 0.4f, 0.9f, 1)});
-        prDrawPop(g.recorder);
+        prDrawPop(g.list);
         Drawn drawn = node == &saturate ? Drawn_Rasterized : Drawn_Native;
-        agree(r.compare(g.finish(), PrUVec2{128, 64}, 16), 0.03, 0.05, drawn);
+        agree(r.compare(g.freeze(), PrUVec2{128, 64}, 16), 0.03, 0.05, drawn);
         prDrawFilterRelease(filter);
     }
 }
@@ -495,20 +492,20 @@ TEST_CASE("the canvas executor reads a backdrop through an isolated layer that i
     for (bool root : roots) {
         CAPTURE(root);
         Recording g;
-        rect(g.recorder, PrRect{8, 8, 56, 56}, PrDrawPaint{.color = color(0.8f, 0.1f, 0.1f, 1)});
+        rect(g.list, PrRect{8, 8, 56, 56}, PrDrawPaint{.color = color(0.8f, 0.1f, 0.1f, 1)});
         PrDrawLayer isolated = prDrawLayerDefault();
         isolated.isolated = true;
         isolated.backdropRoot = root;
-        prDrawPushLayer(g.recorder, &isolated);
-        rect(g.recorder, PrRect{40, 16, 100, 48}, PrDrawPaint{.color = color(0.1f, 0.5f, 0.9f, 1)});
+        prDrawPushLayer(g.list, &isolated);
+        rect(g.list, PrRect{40, 16, 100, 48}, PrDrawPaint{.color = color(0.1f, 0.5f, 0.9f, 1)});
         PrDrawLayer inner = prDrawLayerDefault();
         inner.bounds = PrRect{24, 4, 120, 60};
         inner.backdrop = filter;
-        prDrawPushLayer(g.recorder, &inner);
-        rect(g.recorder, PrRect{24, 4, 120, 60}, PrDrawPaint{.color = color(1, 1, 1, 0.2f)});
-        prDrawPop(g.recorder);
-        prDrawPop(g.recorder);
-        agree(r.compare(g.finish(), PrUVec2{128, 64}, 16), 0.03, 0.05);
+        prDrawPushLayer(g.list, &inner);
+        rect(g.list, PrRect{24, 4, 120, 60}, PrDrawPaint{.color = color(1, 1, 1, 0.2f)});
+        prDrawPop(g.list);
+        prDrawPop(g.list);
+        agree(r.compare(g.freeze(), PrUVec2{128, 64}, 16), 0.03, 0.05);
     }
     prDrawFilterRelease(filter);
 }
@@ -517,7 +514,7 @@ TEST_CASE("the canvas executor casts drop and inner shadows") {
     Renderers r;
     Recording g;
     PrDrawShadow drop{.shape = prCornerRectRound(PrRect{10, 10, 54, 50}, 8), .offset = PrVec2{3, 4}, .sigma = 4};
-    prDrawShadow(g.recorder, &drop, PrDrawPaint{.color = color(0, 0, 0, 0.7f)});
+    prDrawShadow(g.list, &drop, PrDrawPaint{.color = color(0, 0, 0, 0.7f)});
     PrDrawShadow inner{
         .kind = PrDrawShadowKind_Inner,
         .shape = prCornerRectRound(PrRect{72, 10, 118, 50}, 8),
@@ -525,24 +522,24 @@ TEST_CASE("the canvas executor casts drop and inner shadows") {
         .sigma = 3,
         .spread = 1,
     };
-    prDrawShadow(g.recorder, &inner, PrDrawPaint{.color = color(0.5f, 0, 0, 0.8f)});
+    prDrawShadow(g.list, &inner, PrDrawPaint{.color = color(0.5f, 0, 0, 0.8f)});
     // The context blurs with its own approximation of a Gaussian, so the ink differs by a few percent while few pixels
     // differ much.
-    agree(r.compare(g.finish(), PrUVec2{128, 64}, 16), 0.1, 0.02);
+    agree(r.compare(g.freeze(), PrUVec2{128, 64}, 16), 0.1, 0.02);
 }
 
-TEST_CASE("the canvas executor masks a layer by alpha and by luminance, with a brush or a picture") {
+TEST_CASE("the canvas executor masks a layer by alpha and by luminance, with a brush or a list") {
     Renderers r;
     PrDrawColorStop stops[2] = {{.offset = 0, .color = color(1, 1, 1, 1)}, {.offset = 1, .color = color(0, 0, 0, 0)}};
     PrDrawBrush fade = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{128, 0}, stops, 2);
     PrRect area{0, 0, 128, 64};
     Recording masking;
-    shape(masking.recorder, prDrawGeometryEllipse(PrVec2{64, 32}, PrVec2{56, 26}),
+    shape(masking.list, prDrawGeometryEllipse(PrVec2{64, 32}, PrVec2{56, 26}),
         PrDrawPaint{.color = color(1, 1, 1, 1), .brush = &fade});
-    // The context paints the gradient itself, and draws the picture as the CPU executor rasterizes it.
+    // The context paints the gradient itself, and draws the list as the CPU executor rasterizes it.
     const PrDrawBrush brushes[] = {
         fade,
-        prDrawBrushImage(prDrawSourcePicture(masking.finish(), area), area, PrDrawSampling_Linear),
+        prDrawBrushImage(prDrawSourceList(masking.freeze(), area), area, PrDrawSampling_Linear),
     };
     const PrDrawMaskMode modes[] = {PrDrawMaskMode_Alpha, PrDrawMaskMode_Luminance};
     const bool inverts[] = {false, true};
@@ -557,11 +554,11 @@ TEST_CASE("the canvas executor masks a layer by alpha and by luminance, with a b
                 PrDrawLayer layer = prDrawLayerDefault();
                 layer.bounds = area;
                 layer.mask = &mask;
-                prDrawPushLayer(g.recorder, &layer);
-                rect(g.recorder, area, PrDrawPaint{.color = color(0.2f, 0.3f, 0.9f, 1)});
-                prDrawPop(g.recorder);
+                prDrawPushLayer(g.list, &layer);
+                rect(g.list, area, PrDrawPaint{.color = color(0.2f, 0.3f, 0.9f, 1)});
+                prDrawPop(g.list);
                 Drawn drawn = b == 0 ? Drawn_Native : Drawn_Rasterized;
-                agree(r.compare(g.finish(), PrUVec2{128, 64}, 16), 0.02, 0.03, drawn);
+                agree(r.compare(g.freeze(), PrUVec2{128, 64}, 16), 0.02, 0.03, drawn);
             }
         }
     }
@@ -590,8 +587,8 @@ TEST_CASE("the canvas executor draws glyphs, filled and stroked") {
         // The second play draws the outlines that the first cached.
         for (uint32_t play = 0; play < 2; ++play) {
             Recording g;
-            prDrawGlyphs(g.recorder, &run, PrVec2{}, PrDrawPaint{.color = color(0, 0, 0, 1), .stroke = outline});
-            agree(r.compare(g.finish(), PrUVec2{128, 64}, 64), 0.03, 0.04);
+            prDrawGlyphs(g.list, &run, PrVec2{}, PrDrawPaint{.color = color(0, 0, 0, 1), .stroke = outline});
+            agree(r.compare(g.freeze(), PrUVec2{128, 64}, 64), 0.03, 0.04);
         }
     }
     prFontRelease(font);
@@ -605,10 +602,10 @@ TEST_CASE("the canvas executor rasterizes a projected layer, which it cannot pla
     PrDrawLayer layer = prDrawLayerDefault();
     layer.projection = &projection;
     layer.bounds = PrRect{10, 10, 110, 54};
-    prDrawPushLayer(g.recorder, &layer);
-    rect(g.recorder, PrRect{10, 10, 110, 54}, PrDrawPaint{.color = color(0.3f, 0.6f, 0.1f, 1)});
-    prDrawPop(g.recorder);
-    agree(r.compare(g.finish(), PrUVec2{128, 64}, 8), 0.01, 0.01, Drawn_Rasterized);
+    prDrawPushLayer(g.list, &layer);
+    rect(g.list, PrRect{10, 10, 110, 54}, PrDrawPaint{.color = color(0.3f, 0.6f, 0.1f, 1)});
+    prDrawPop(g.list);
+    agree(r.compare(g.freeze(), PrUVec2{128, 64}, 8), 0.01, 0.01, Drawn_Rasterized);
 }
 
 TEST_CASE("the canvas executor draws what it rasterized again, while it holds still, without rasterizing it") {
@@ -619,10 +616,10 @@ TEST_CASE("the canvas executor draws what it rasterized again, while it holds st
     PrDrawLayer layer = prDrawLayerDefault();
     layer.projection = &projection;
     layer.bounds = PrRect{10, 10, 110, 54};
-    prDrawPushLayer(g.recorder, &layer);
-    rect(g.recorder, PrRect{10, 10, 110, 54}, PrDrawPaint{.color = color(0.3f, 0.6f, 0.1f, 1)});
-    prDrawPop(g.recorder);
-    PrDrawPlay play{.picture = g.finish()};
+    prDrawPushLayer(g.list, &layer);
+    rect(g.list, PrRect{10, 10, 110, 54}, PrDrawPaint{.color = color(0.3f, 0.6f, 0.1f, 1)});
+    prDrawPop(g.list);
+    PrDrawPlay play{.list = g.freeze()};
     Array<uint8_t> first = r.render(r.canvas, play, PrUVec2{128, 64});
     uint64_t uploaded = r.stats.uploadBytes;
     Array<uint8_t> again = r.render(r.canvas, play, PrUVec2{128, 64});
@@ -636,18 +633,18 @@ TEST_CASE("the canvas executor draws a play's keyed layers with their values") {
     Recording g;
     PrDrawLayer layer = prDrawLayerDefault();
     layer.key = 5;
-    prDrawPushLayer(g.recorder, &layer);
-    shape(g.recorder, prDrawGeometryCornerRect(prCornerRectRound(PrRect{0, 0, 40, 30}, 6)),
+    prDrawPushLayer(g.list, &layer);
+    shape(g.list, prDrawGeometryCornerRect(prCornerRectRound(PrRect{0, 0, 40, 30}, 6)),
         PrDrawPaint{.color = color(0.7f, 0.2f, 0.2f, 1)});
-    prDrawPop(g.recorder);
-    const PrDrawPicture* picture = g.finish();
+    prDrawPop(g.list);
+    const PrDrawList* list = g.freeze();
     PrDrawValue moved{
         .key = 5,
         .flags = PrDrawValueFlag_Transform | PrDrawValueFlag_Opacity,
         .opacity = 0.5f,
         .transform = {.affine = prDAffine2Translate(50, 20)},
     };
-    agree(r.compare(PrDrawPlay{.picture = picture, .values = &moved, .valueCount = 1}, PrUVec2{128, 64}, 16), 0.01, 0.01);
+    agree(r.compare(PrDrawPlay{.list = list, .values = &moved, .valueCount = 1}, PrUVec2{128, 64}, 16), 0.01, 0.01);
 }
 
 TEST_CASE("the selector creates the canvas executor on a canvas device, with a rasterizer") {
@@ -661,10 +658,10 @@ TEST_CASE("the selector creates the canvas executor on a canvas device, with a r
     const PrDrawFilter* filter = filterOf(saturate);
     PrDrawLayer layer = prDrawLayerDefault();
     layer.filter = filter;
-    prDrawPushLayer(g.recorder, &layer);
-    rect(g.recorder, PrRect{4, 4, 28, 28}, PrDrawPaint{.color = color(0.2f, 0.6f, 0.9f, 1)});
-    prDrawPop(g.recorder);
-    PrDrawPlay play{.picture = g.finish()};
+    prDrawPushLayer(g.list, &layer);
+    rect(g.list, PrRect{4, 4, 28, 28}, PrDrawPaint{.color = color(0.2f, 0.6f, 0.9f, 1)});
+    prDrawPop(g.list);
+    PrDrawPlay play{.list = g.freeze()};
     // The layer's filter rasterizes, as the CPU executor renders it.
     Array<uint8_t> drawn = r.render(renderer, play, PrUVec2{32, 32});
     CHECK(r.stats.uploadBytes != 0);

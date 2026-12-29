@@ -1208,12 +1208,12 @@ TEST_CASE("text-overflow: ellipsis ends a line that overflows its clipping box w
         uint16_t id;
         float x;
     };
-    // Collects the glyphs that the tree paints, in order, through the pictures that it plays. A scroll container paints
-    // into a picture of its own.
+    // Collects the glyphs that the tree paints, in order, through the lists that it plays. A scroll container paints
+    // into a list of its own.
     auto paint = [](Stage& s) {
         Painting painting = paintTree(s.f.tree);
         Array<Painted> out;
-        harnessWalkPicture(painting.picture, [&](PrDrawItem item, const PrDrawPlace& space) {
+        harnessWalkList(painting.list, [&](PrDrawItem item, const PrDrawPlace& space) {
             if (prDrawItemKind(item) != PrDrawItemKind_Glyphs)
                 return;
             const PrFontGlyphRun& run = prDrawItemGlyphs(item)->run;

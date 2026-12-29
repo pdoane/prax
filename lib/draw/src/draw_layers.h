@@ -24,15 +24,15 @@ float drawLayerResolution(float reach);
 PrUVec2 drawLayerExtent(PrVec2 extent, PrVec2 scale, uint32_t limit);
 
 // Returns the image fill, read only over `visible`, the target pixels where it can show, which `toPixels` maps its
-// brush space onto. A fill of a picture keeps, along each axis, only the part of its tile over those pixels and the
-// pixels that its filter reads around them, if one copy of its tile holds them all there: the tile itself for tiles
-// that do not repeat, of which the part outside the tile is transparent, or that extend by Pad, and any copy for tiles
-// that repeat, but a mirrored one. The kept part draws once, so no more of the picture renders than can show, however
-// large the tile is. Its edges lie whole texels from its copy's corner, at the largest scale from brush space to the
-// pixels, at which a picture renders, so that the picture renders onto the texels that the whole tile would if the tile
-// is a whole number of them, and onto texels a fraction of one apart otherwise. The mip levels of a kept part hold less
-// of the picture near its edges than the whole tile's. Any other fill, of another source or whose tile shows whole, is
-// returned as it is. Over `visible`, the result paints what the fill paints, filtered from those texels.
+// brush space onto. A fill of a list keeps, along each axis, only the part of its tile over those pixels and the pixels
+// that its filter reads around them, if one copy of its tile holds them all there: the tile itself for tiles that do
+// not repeat, of which the part outside the tile is transparent, or that extend by Pad, and any copy for tiles that
+// repeat, but a mirrored one. The kept part draws once, so no more of the list renders than can show, however large the
+// tile is. Its edges lie whole texels from its copy's corner, at the largest scale from brush space to the pixels, at
+// which a list renders, so that the list renders onto the texels that the whole tile would if the tile is a whole
+// number of them, and onto texels a fraction of one apart otherwise. The mip levels of a kept part hold less of the
+// list near its edges than the whole tile's. Any other fill, of another source or whose tile shows whole, is returned
+// as it is. Over `visible`, the result paints what the fill paints, filtered from those texels.
 PrDrawImageFill drawImageFillWithin(const PrDrawImageFill* image, PrAffine2 toPixels, PrIRect visible);
 
 // Returns the mask, read only over `visible`, the pixels of the layer where its result can show, which `toPixels` maps

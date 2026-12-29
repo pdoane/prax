@@ -160,20 +160,20 @@ uint32_t parseCount(PrStringView text) {
     return value > UINT32_MAX ? UINT32_MAX : uint32_t(value);
 }
 
-// The printed document: its pages' pictures and sheets, and its structure.
+// The printed document: its pages' lists and sheets, and its structure.
 struct Printed {
     PrHtmlPage* page;
     PrHtmlView* view;
     PrSemanticTree* structure;
-    Array<const PrDrawPicture*> pictures;
+    Array<const PrDrawList*> lists;
     Array<PrDrawWriterPage> pages;
 };
 
-// Releases the pictures of the printed pages.
+// Releases the lists of the printed pages.
 void release(Printed* printed) {
-    for (const PrDrawPicture* picture : printed->pictures)
-        prDrawPictureRelease(picture);
-    printed->pictures.clear();
+    for (const PrDrawList* list : printed->lists)
+        prDrawListRelease(list);
+    printed->lists.clear();
     printed->pages.clear();
 }
 
@@ -187,8 +187,8 @@ void paint(Printed* printed) {
     PrLayoutPlayer* player = prLayoutPlayerCreate();
     for (uint32_t i = 0; i < count; ++i) {
         PrDrawPlay play = prHtmlViewPaintPage(printed->view, i, player);
-        prDrawPictureRetain(play.picture);
-        printed->pictures.push(play.picture);
+        prDrawListRetain(play.list);
+        printed->lists.push(play.list);
         PrLayoutPage page = prHtmlViewPage(printed->view, i);
         PrLayoutPageSheet sheet = prLayoutPageBoxSheet(&page.box);
         printed->pages.push(PrDrawWriterPage{

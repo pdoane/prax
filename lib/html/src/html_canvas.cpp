@@ -72,14 +72,14 @@ bool textSourceOf(void* PR_NULLABLE data, PrCanvasTextSource* out) {
 
 // Draws the bitmap that a canvas's texture holds over the rectangle from the origin to `extent` (PrLayoutPaintFn). The
 // texture is the painter's context, which the painter shares.
-void paintBitmap(void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
+void paintBitmap(void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
     const PrTexture* texture = static_cast<const PrTexture*>(context);
     PrTextureView view{};
     prTextureView(texture, &view);
     PrRect texels{0, 0, float(view.extent.x), float(view.extent.y)};
     PrRect shown{0, 0, extent.x, extent.y};
     PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, texels, 0), shown, PrDrawSampling_Linear);
-    prDrawShape(recorder, prDrawGeometryRect(shown), PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1), .brush = &brush});
+    prDrawShape(list, prDrawGeometryRect(shown), PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1), .brush = &brush});
 }
 
 // Shows the canvas's bitmap as the content of its element: the texture that the context presents, which the element's

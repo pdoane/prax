@@ -1,4 +1,4 @@
-// Spaces: where a consumer of a picture is as it walks the transforms from the root, and the values it snaps there.
+// Spaces: where a consumer of a list is as it walks the transforms from the root, and the values it snaps there.
 //
 // A consumer snaps what it draws. A draw whose edges are PrDrawEdges_Snapped passes the values that snap through the
 // functions below, under the space that it draws in, and draws what they return. Each function rounds only where the
@@ -36,7 +36,7 @@ DrawSpace drawSpaceFromDAffine2(PrDAffine2 transform);
 // say, in the snap space of `space`.
 DrawSpace drawSpacePush(const DrawSpace* space, const PrDrawTransform* transform);
 
-// Returns `space` moved by `offset`, which applies before it, as inside an embedded picture.
+// Returns `space` moved by `offset`, which applies before it, as inside an embedded list.
 DrawSpace drawSpaceMoved(const DrawSpace* space, PrDVec2 offset);
 
 // Returns `rect`, a rect, a corner rect's rect or a clip rect, with its edges rounded to target pixels.

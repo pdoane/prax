@@ -216,11 +216,11 @@ inline bool layoutKindIsBox(PrLayoutNodeKind kind) {
 struct LayoutReplaced {
     PrLayoutNaturalSize natural;
 
-    // What it draws: the picture that the client set, or the drawing of a painter, which it holds a reference to; the
+    // What it draws: the list that the client set, or the drawing of a painter, which it holds a reference to; the
     // painter, whose context it holds a reference to if the painter shares it; the image, which it holds a reference
     // to; and the extent that a painter's drawing is for, the size that fitting gives it.
     PrLayoutContentKind contentKind;
-    mutable const PrDrawPicture* PR_NULLABLE content;
+    mutable const PrDrawList* PR_NULLABLE content;
     PrLayoutPainter painter;
     const PrTextureSource* PR_NULLABLE image;
     PrLayoutPath path;                // Path: the tree's own parts and clones of their paths, which the tree frees
@@ -275,7 +275,7 @@ struct LayoutLaidRoot {
     LayoutNodeIndex node;
     PrLayoutVec extent;
     const LayoutFragment* PR_NULLABLE fragment;
-    const PrDrawPicture* PR_NULLABLE drawing;
+    const PrDrawList* PR_NULLABLE drawing;
     uint64_t revision;          // the drawing's number among the tree's root drawings, or 0 before the first
 
     // The scene that the drawing played, which a compositor presents as a content of its own (prLayoutNodeScene).

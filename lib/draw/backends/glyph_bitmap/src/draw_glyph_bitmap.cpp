@@ -4,7 +4,7 @@
 
 #include "pr/alloc.h"
 #include "pr/draw_glyph_backend.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/image_texture_source.h"
 #include "pr/mutex.h"
 #include "pr/raw_array.h"
@@ -14,7 +14,7 @@ namespace pr_impl {
 namespace {
 
 // The number of images whose sources the decoder keeps. Beyond it, the decoder drops the least recently used, and a
-// picture that draws its image holds its texture.
+// list that draws its image holds its texture.
 constexpr uint32_t kOpenedImages = 64;
 
 // A glyph's image from a strike, opened as a source, which the font, the glyph and the strike name.
@@ -61,7 +61,7 @@ const PrTextureSource* PR_NULLABLE sourceOf(BitmapDecoder& d, const PrFont* font
 }
 
 bool decode(PrDrawGlyphDecoder* decoder, const PrFont* font, uint16_t glyph, float pixelsPerEm,
-        const PrFontPalette* PR_NULLABLE, PrColor, PrDrawRecorder* recorder) {
+        const PrFontPalette* PR_NULLABLE, PrColor, PrDrawList* list) {
     BitmapDecoder& d = *static_cast<BitmapDecoder*>(decoder);
     PrFontGlyphImage image{};
     if (!prFontGlyphImage(font, glyph, pixelsPerEm, &image))
@@ -90,12 +90,12 @@ bool decode(PrDrawGlyphDecoder* decoder, const PrFont* font, uint16_t glyph, flo
     // A mirrored image reflects about the vertical line through the middle of its bounds.
     if (image.mirrored) {
         PrDAffine2 mirror{-1, 0, 0, 1, double(image.bounds.left) + double(image.bounds.right), 0};
-        prDrawPushTransform(recorder, PrDrawTransform{.affine = mirror});
+        prDrawPushTransform(list, PrDrawTransform{.affine = mirror});
     }
-    prDrawShape(recorder, prDrawGeometryRect(image.bounds), PrDrawPaint{.brush = &brush});
+    prDrawShape(list, prDrawGeometryRect(image.bounds), PrDrawPaint{.brush = &brush});
     if (image.mirrored)
-        prDrawPop(recorder);
-    // The picture holds the texture now.
+        prDrawPop(list);
+    // The list holds the texture now.
     prTextureRelease(texture);
     prTextureSourceRelease(source);
     return true;

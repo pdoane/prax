@@ -33,7 +33,7 @@
 #include "pr/color.h"
 #include "pr/css_intersection_observer.h"
 #include "pr/dom.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/html.h"
 #include "pr/html_page.h"
 #include "pr/html_pdf.h"
@@ -65,7 +65,7 @@ struct HtmlPdfPage {
     uint32_t index;
     PrVec2 extent;                      // the page's space, in points (prPdfPageExtent)
     PrMutex lock;
-    const PrDrawPicture* PR_NULLABLE recording;  // its content in its space, guarded by `lock`, or null
+    const PrDrawList* PR_NULLABLE recording;     // its content in its space, guarded by `lock`, or null
     RawArray<PrRect> highlight;                  // what the viewer's selection covers of it, in its space, under `lock`
     PrColor16 highlightColor;                    // the highlight's color, guarded by `lock`
 };
@@ -75,7 +75,7 @@ struct HtmlPdfPage {
 // asked for, by the PDF's count of asks.
 struct HtmlPdfThumbnail {
     uint32_t page;
-    const PrDrawPicture* recording;
+    const PrDrawList* recording;
     uint64_t arrivals;
     uint64_t generation;
     uint64_t used;

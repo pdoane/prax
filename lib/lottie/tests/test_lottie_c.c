@@ -11,12 +11,10 @@ int prTestLottieCApi(void) {
         return 1;
     PrLottieInfo info = prLottieAnimationInfo(animation);
     int result = info.extent.x != 20 || info.extent.y != 10 || info.frameRate != 25 || info.outPoint != 50;
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    prLottieAnimationDraw(animation, 10, recorder);
-    result |= prDrawRecorderDepth(recorder) != 0;
-    prDrawPictureRelease(prDrawRecorderFinish(recorder));
-    prDrawRecorderDestroy(recorder);
+    PrDrawList* list = prDrawListCreate();
+    prLottieAnimationDraw(animation, 10, list);
+    result |= prDrawListOpenScopes(list) != 0;
+    prDrawListRelease(prDrawListFreeze(list));
     prLottieAnimationDestroy(animation);
     return result;
 }

@@ -1,4 +1,4 @@
-// Lottie animations, drawn into pictures.
+// Lottie animations, drawn into lists.
 //
 // lottie-spec - https://lottie.github.io/lottie-spec/
 
@@ -53,13 +53,13 @@ double prLottieAnimationFrameAt(const PrLottieAnimation* animation, double secon
     return info.inPoint + prF64Fmod(frames, length);
 }
 
-void prLottieAnimationDraw(const PrLottieAnimation* animation, double frame, PrDrawRecorder* recorder) {
+void prLottieAnimationDraw(const PrLottieAnimation* animation, double frame, PrDrawList* list) {
     LottieRender r{};
-    lottieRenderInit(r, *animation, recorder);
+    lottieRenderInit(r, *animation, list);
     PrRect extent{0, 0, animation->info.extent.x, animation->info.extent.y};
-    prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(extent)});
+    prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryRect(extent)});
     lottieDrawComp(r, 0, frame, animation->info.extent);
-    prDrawPop(recorder);
+    prDrawPop(list);
     lottieRenderReset(r);
 }
 

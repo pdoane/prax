@@ -1095,7 +1095,7 @@ TEST_CASE("a half-float texture clips to [0, 1] as an 8-bit target reads it, and
 }
 
 TEST_CASE("a picture of Y'CbCr samples its planes in place and converts them, in 8 bits and in 16") {
-    // A 4 by 4 picture of one color, full range BT.601, in each planar format.
+    // A 4 by 4 list of one color, full range BT.601, in each planar format.
     PrColorYcbcr ycbcr{
         .kr = 0.299f,
         .kb = 0.114f,

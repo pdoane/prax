@@ -136,8 +136,8 @@ PrLayoutNode presentationForeignRoot(void* PR_NULLABLE context, const PrDomEleme
 
 // Records a layout root of the presentation's tree, which the presentation's paint drew before the content that draws
 // it.
-void drawPresentationRoot(void* PR_NULLABLE context, PrLayoutNode root, PrDrawRecorder* recorder) {
-    prLayoutNodeDraw(static_cast<PrCssPresentation*>(context)->tree, root, recorder);
+void drawPresentationRoot(void* PR_NULLABLE context, PrLayoutNode root, PrDrawList* list) {
+    prLayoutNodeDraw(static_cast<PrCssPresentation*>(context)->tree, root, list);
 }
 
 // Writes the image that an image element of a document that has no presentation names, as the host's loader in the
@@ -250,10 +250,10 @@ CssPresentationSvgUpdate contentUpdate(SvgContent* content, PrVec2 extent, RawAr
     };
 }
 
-void contentPaint(void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
+void contentPaint(void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
     const SvgContent* content = static_cast<const SvgContent*>(context);
     SvgDrawHost host{.drawRoot = drawPresentationRoot, .context = content->presentation};
-    svgTreeDraw(&content->tree, extent, &host, recorder);
+    svgTreeDraw(&content->tree, extent, &host, list);
 }
 
 uint32_t contentHitTest(const void* content, PrVec2 point, CssPresentationSvgHit* PR_NULLABLE out, uint32_t capacity) {
@@ -322,16 +322,15 @@ PrVec2 viewportOf(PrRect box) {
     return PrVec2{prRectWidth(box), prRectHeight(box)};
 }
 
-bool sourceDraw(void* PR_NULLABLE context, PrRect box, PrDrawRecorder* recorder, PrLayoutSourceMask* out) {
+bool sourceDraw(void* PR_NULLABLE context, PrRect box, PrDrawList* list, PrLayoutSourceMask* out) {
     const SvgReferenceSource* source = static_cast<const SvgReferenceSource*>(context);
     const SvgTree* tree = &source->references->tree;
     const SvgResource& resource = tree->resources.data[source->resource];
     if (resource.kind == SvgResourceKind_ClipPath) {
         *out = PrLayoutSourceMask{.mode = PrDrawMaskMode_Alpha, .space = PrColorSpace_Srgb};
-        return svgDrawClipCoverage(tree, source->resource, box, viewportOf(box), recorder, &out->area);
+        return svgDrawClipCoverage(tree, source->resource, box, viewportOf(box), list, &out->area);
     }
-    return svgDrawMaskContent(tree, source->resource, box, viewportOf(box), recorder, &out->area, &out->mode,
-        &out->space);
+    return svgDrawMaskContent(tree, source->resource, box, viewportOf(box), list, &out->area, &out->mode, &out->space);
 }
 
 bool sourceFilter(void* PR_NULLABLE context, PrRect box, PrRect bounds, PrDrawFilterInput input,
@@ -631,7 +630,7 @@ void follow(SvgPresentation* state) {
 
 // Draws `element` of a document that has no presentation, as `root` says, into a viewport of `viewport`.
 void drawStatic(const PrDomElement* element, SvgRoot root, PrVec2 viewport,
-        const PrSvgDrawOptions* PR_NULLABLE options, PrDrawRecorder* recorder) {
+        const PrSvgDrawOptions* PR_NULLABLE options, PrDrawList* list) {
     PrSvgDrawOptions own = options != nullptr ? *options : prSvgDrawOptionsDefault();
     SvgCascade cascade{};
     svgCascadeInit(&cascade, const_cast<PrDomDocument*>(element->document), own, viewport, nullptr);
@@ -647,7 +646,7 @@ void drawStatic(const PrDomElement* element, SvgRoot root, PrVec2 viewport,
     };
     SvgTree tree{};
     svgTreeBuild(&tree, element, root, build);
-    svgTreeDraw(&tree, viewport, nullptr, recorder);
+    svgTreeDraw(&tree, viewport, nullptr, list);
     svgTreeReset(&tree);
     svgCascadeReset(&cascade);
 }
@@ -1144,16 +1143,14 @@ PrSvgDrawOptions prSvgDrawOptionsDefault(void) {
     return PrSvgDrawOptions{};
 }
 
-void prSvgElementDraw(PrSvgElement* svg, PrVec2 viewport, const PrSvgDrawOptions* PR_NULLABLE options,
-        PrDrawRecorder* recorder) {
+void prSvgElementDraw(PrSvgElement* svg, PrVec2 viewport, const PrSvgDrawOptions* PR_NULLABLE options, PrDrawList* list) {
     PR_ASSERT(viewport.x >= 0 && viewport.y >= 0);
-    drawStatic(svg, SvgRoot_Outermost, viewport, options, recorder);
+    drawStatic(svg, SvgRoot_Outermost, viewport, options, list);
 }
 
-void prSvgElementDrawBox(PrSvgElement* svg, PrVec2 extent, const PrSvgDrawOptions* PR_NULLABLE options,
-        PrDrawRecorder* recorder) {
+void prSvgElementDrawBox(PrSvgElement* svg, PrVec2 extent, const PrSvgDrawOptions* PR_NULLABLE options, PrDrawList* list) {
     PR_ASSERT(extent.x >= 0 && extent.y >= 0);
-    drawStatic(svg, SvgRoot_Box, extent, options, recorder);
+    drawStatic(svg, SvgRoot_Box, extent, options, list);
 }
 
 PrSvgNaturalSize prSvgElementNaturalSize(const PrSvgElement* svg) {
@@ -1189,12 +1186,12 @@ PrLayoutPainter prSvgImagePainter(const PrSvgImage* image) {
     return svgImagePainter(image);
 }
 
-void prSvgImageDraw(const PrSvgImage* image, PrVec2 extent, PrDrawRecorder* recorder) {
-    svgImageDraw(image, extent, recorder);
+void prSvgImageDraw(const PrSvgImage* image, PrVec2 extent, PrDrawList* list) {
+    svgImageDraw(image, extent, list);
 }
 
 void prSvgElementDrawInPlace(PrSvgElement* element, PrVec2 viewport, const PrSvgDrawOptions* PR_NULLABLE options,
-        PrDrawRecorder* recorder) {
+        PrDrawList* list) {
     PR_ASSERT(viewport.x >= 0 && viewport.y >= 0);
-    drawStatic(element, SvgRoot_InPlace, viewport, options, recorder);
+    drawStatic(element, SvgRoot_InPlace, viewport, options, list);
 }

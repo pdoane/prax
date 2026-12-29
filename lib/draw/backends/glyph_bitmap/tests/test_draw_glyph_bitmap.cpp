@@ -5,7 +5,7 @@
 #include "pr/compress_select.h"
 #include "pr/draw_glyph.h"
 #include "pr/draw_glyph_bitmap.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/file.h"
 #include "pr/image_select.h"
 #include "pr/image_texture_source.h"
@@ -111,11 +111,9 @@ const PrFont* load(const char* name) {
 // bitmap glyphs, if the codec is given, reads glyphs' images with it.
 template <typename Record>
 Array<uint8_t> render(uint32_t size, PrImageCodecSet* PR_NULLABLE imageCodec, Record record) {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    record(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
+    PrDrawList* list = prDrawListCreate();
+    record(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     PrDrawGlyphDecoderSet* decoders = nullptr;
     if (imageCodec != nullptr) {
         PrDrawGlyphDecoder* decoder = prDrawGlyphBitmapCreate(imageCodec, harnessMemoryTextures());
@@ -123,12 +121,12 @@ Array<uint8_t> render(uint32_t size, PrImageCodecSet* PR_NULLABLE imageCodec, Re
     }
     PrDrawRenderer* renderer = harnessCpuRenderer(decoders);
     Array<uint8_t> bytes(size_t(size) * size * 4);
-    PrDrawPlay play{.picture = picture};
+    PrDrawPlay play{.list = frozen};
     REQUIRE(prDrawRendererRenderPixels(renderer, &play, PrPixels{bytes.data(), size_t(size) * 4, {size, size}},
         PrPixelFormat_Rgba8) == PrStatus_Ok);
     prDrawRendererDestroy(renderer);
     prDrawGlyphDecoderSetDestroy(decoders);
-    prDrawPictureRelease(picture);
+    prDrawListRelease(frozen);
     return bytes;
 }
 
@@ -157,8 +155,8 @@ TEST_CASE("a TIFF image in an sbix strike draws through the image codec") {
     run.size = 32;
     run.glyphs = &glyph;
     run.glyphCount = 1;
-    Array<uint8_t> pixels = render(80, imageCodec, [&](PrDrawRecorder* recorder) {
-        prDrawGlyphs(recorder, &run, PrVec2{}, {.color = PrColor{0, 0, 0, 1}});
+    Array<uint8_t> pixels = render(80, imageCodec, [&](PrDrawList* list) {
+        prDrawGlyphs(list, &run, PrVec2{}, {.color = PrColor{0, 0, 0, 1}});
     });
     const uint8_t* inside = pixels.data() + (size_t(24) * 80 + 56) * 4;
     CHECK(inside[2] == 255);
@@ -195,8 +193,8 @@ TEST_CASE("a bitmap glyph draws its strike's image, and nothing without a codec"
         run.size = 64;
         run.glyphs = &glyph;
         run.glyphCount = 1;
-        auto glyphs = [&](PrDrawRecorder* recorder) {
-            prDrawGlyphs(recorder, &run, PrVec2{}, {.color = PrColor{0, 0, 0, 1}});
+        auto glyphs = [&](PrDrawList* list) {
+            prDrawGlyphs(list, &run, PrVec2{}, {.color = PrColor{0, 0, 0, 1}});
         };
         // The glyph is opaque somewhere, and is drawn in its own colors instead of the black tint.
         auto most = [](const Array<uint8_t>& bytes, uint32_t channel) {
@@ -240,7 +238,7 @@ TEST_CASE("a bitmap glyph that mirrors another glyph's image draws it reflected"
     const uint32_t height = image.extent.y;
     PrDrawGlyphDecoder* decoder = prDrawGlyphBitmapCreate(imageCodec, harnessMemoryTextures());
     const uint32_t size = width > height ? width : height;
-    const Array<uint8_t> drawn = render(size, nullptr, [&](PrDrawRecorder* recorder) {
+    const Array<uint8_t> drawn = render(size, nullptr, [&](PrDrawList* list) {
         double scale = double(image.pixelsPerEm);
         PrDrawTransform placed{
             .affine = PrDAffine2{
@@ -248,16 +246,16 @@ TEST_CASE("a bitmap glyph that mirrors another glyph's image draws it reflected"
                 -double(image.bounds.top) * scale,
             },
         };
-        prDrawPushTransform(recorder, placed);
-        REQUIRE(prDrawGlyphDecoderDecode(decoder, font, glyph, 64, nullptr, PrColor{0, 0, 0, 1}, recorder));
-        prDrawPop(recorder);
+        prDrawPushTransform(list, placed);
+        REQUIRE(prDrawGlyphDecoderDecode(decoder, font, glyph, 64, nullptr, PrColor{0, 0, 0, 1}, list));
+        prDrawPop(list);
     });
     prDrawGlyphDecoderDestroy(decoder);
     const PrRect whole{0, 0, float(width), float(height)};
-    const Array<uint8_t> unmirrored = render(size, nullptr, [&](PrDrawRecorder* recorder) {
+    const Array<uint8_t> unmirrored = render(size, nullptr, [&](PrDrawList* list) {
         PrDrawBrush brush = prDrawBrushImage(harnessMemoryTexture(decoded, whole, PrTextureCacheFlag_Levels), whole,
             PrDrawSampling_Mipmap);
-        prDrawShape(recorder, prDrawGeometryRect(whole), {.brush = &brush});
+        prDrawShape(list, prDrawGeometryRect(whole), {.brush = &brush});
     });
     // Each pixel is that of the image across the vertical line through its middle.
     uint32_t differing = 0;

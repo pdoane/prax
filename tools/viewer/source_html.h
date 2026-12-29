@@ -9,7 +9,7 @@
 #include "pr/app.h"
 #include "pr/app_display.h"
 #include "pr/app_user_preferences.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_writer_select.h"
 #include "pr/font.h"
@@ -111,8 +111,8 @@ PrStatus printHtml(const HtmlLoad& load, PrDrawWriter* writer, PrDrawWriterWrite
 // Runs the page's event loop for a frame: the tasks that are due, within a frame's budget.
 void htmlRun(HtmlSource& html);
 
-// Records the page into `recorder` as its compositor's frame shows it now.
-void drawHtml(HtmlSource& html, PrDrawRecorder* recorder, float width, float height, const PrAppDisplay& display,
+// Records the page into `list` as its compositor's frame shows it now.
+void drawHtml(HtmlSource& html, PrDrawList* list, float width, float height, const PrAppDisplay& display,
     const PrAppUserPreferences& preferences);
 
 // Sends the page a user's input through its view. A position is in the page's viewport, in CSS pixels.

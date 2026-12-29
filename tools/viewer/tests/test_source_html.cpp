@@ -42,8 +42,8 @@ TEST_CASE("a page loads on its own clock and draws for the screen, and for print
     PrRect drawn = drawLoaded(*screen);
     CHECK(loaded(*screen));
     CHECK(drawn.right > 0);
-    // A printed page shows on US letter paper, 816 px wide, which reaches past the viewport. A picture's bounds may
-    // reach a pixel past what it draws.
+    // A printed page shows on US letter paper, 816 px wide, which reaches past the viewport. A list's bounds may reach
+    // a pixel past what it draws.
     std::shared_ptr<Loaded> print = load(source, TextBackends{}, Media_Print, nullptr, PageRenderers{}, nullptr);
     drawn = drawLoaded(*print);
     CHECK(loaded(*print));

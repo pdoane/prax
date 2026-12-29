@@ -84,13 +84,13 @@ PrAffine2 svgImageFitTransform(const SvgImageFit& fit, PrVec2 extent);
 
 // Records the image over the rectangle from the origin to `extent`, as CSS shows an image: its view placed in that
 // size.
-void svgImageDraw(const SvgImage* image, PrVec2 extent, PrDrawRecorder* recorder);
+void svgImageDraw(const SvgImage* image, PrVec2 extent, PrDrawList* list);
 
 // Records the image as an image element shows an SVG image (SVG2/embedded.html#ImageElement): `area` is the
 // image-rendering rectangle, which is the image's viewport, and the root's preserveAspectRatio is ignored, as if it
 // were none. A root with a width and a height but no viewBox takes them as its viewBox (w3c/svgwg#249). The content is
 // clipped to `area` unless the root's overflow is visible.
-void svgImageDrawRendering(const SvgImage* image, PrRect area, PrDrawRecorder* recorder);
+void svgImageDrawRendering(const SvgImage* image, PrRect area, PrDrawList* list);
 
 // Adds or releases a reference. The last release frees the image.
 void svgImageRetain(const SvgImage* image);

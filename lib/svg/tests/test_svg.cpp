@@ -76,10 +76,9 @@ TEST_CASE("a fill resolves for the display's headroom, beyond the sRGB gamut") {
     auto green = [&](float headroom) {
         PrSvgDrawOptions options = prSvgDrawOptionsDefault();
         options.headroom = headroom;
-        const PrDrawPicture* picture =
-            recordPicture([&](PrDrawRecorder* recorder) { prSvgElementDraw(root, PrVec2{10, 10}, &options, recorder); });
-        Array<Drawn> commands = Drawing::commandsOf(picture);
-        prDrawPictureRelease(picture);
+        const PrDrawList* frozen = recordList([&](PrDrawList* list) { prSvgElementDraw(root, PrVec2{10, 10}, &options, list); });
+        Array<Drawn> commands = Drawing::commandsOf(frozen);
+        prDrawListRelease(frozen);
         return commands.isEmpty() ? -1.0f : commands[0].color.g;
     };
     CHECK(green(0) == doctest::Approx(1.0f).epsilon(0.01));

@@ -324,21 +324,21 @@ struct KitFixture {
             harnessWritePng(path, PrPixelView{rgba.data(), size_t(kRenderWidth) * 4, {kRenderWidth, kRenderHeight}});
     }
 
-    // Returns the number of items that painting the tree records, including those of the pictures that it plays.
+    // Returns the number of items that painting the tree records, including those of the lists that it plays.
     uint32_t paintedItems() {
-        const PrDrawPicture* picture = prLayoutTreePaint(tree);
-        uint32_t count = itemsOf(prDrawPictureItems(picture));
-        prDrawPictureRelease(picture);
+        const PrDrawList* list = prLayoutTreePaint(tree);
+        uint32_t count = itemsOf(prDrawListItems(list));
+        prDrawListRelease(list);
         return count;
     }
 
-    // Returns the number of `items`, their children and the items of the pictures that they play.
+    // Returns the number of `items`, their children and the items of the lists that they play.
     static uint32_t itemsOf(PrDrawItems items) {
         uint32_t count = 0;
         for (PrDrawItem item : items) {
             ++count;
             if (prDrawItemKind(item) == PrDrawItemKind_Embed)
-                count += itemsOf(prDrawPictureItems(prDrawItemEmbed(item)->picture));
+                count += itemsOf(prDrawListItems(prDrawItemEmbed(item)->list));
             else if (prDrawItemIsScope(item))
                 count += itemsOf(prDrawItemChildren(item));
         }

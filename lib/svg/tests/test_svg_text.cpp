@@ -379,7 +379,7 @@ TEST_CASE("characters of different text chunks do not join") {
     prFontRelease(font);
     PrSvgDrawOptions options{};
     options.fonts = set;
-    // Returns the glyphs that `content` draws, in the order of the picture.
+    // Returns the glyphs that `content` draws, in the order of the list.
     auto glyphsOf = [&](const char* content) {
         String source = format("<svg xmlns='http://www.w3.org/2000/svg'><text font-family='Noto Sans Arabic'"
             " font-size='20' x='10' y='30'>{}</text></svg>", content);

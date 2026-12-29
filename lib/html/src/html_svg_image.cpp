@@ -240,25 +240,25 @@ void release(HtmlSvgImage* PR_NULLABLE image) {
     prMemoryFree(image);
 }
 
-void painterDraw(void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
+void painterDraw(void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
     const HtmlSvgImage* image = static_cast<const HtmlSvgImage*>(context);
     const PrLayoutScene* PR_NULLABLE scene = image->scene;
     if (scene == nullptr) {
-        prSvgImageDraw(image->still, extent, recorder);
+        prSvgImageDraw(image->still, extent, list);
         return;
     }
     // The image's viewport clips its content, whatever the root's overflow, as nothing outside the image draws.
     PrDrawClip clip{.geometry = prDrawGeometryRect(PrRect{0, 0, extent.x, extent.y})};
-    prDrawPushClip(recorder, clip);
+    prDrawPushClip(list, clip);
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.effects = image->effects.data;
     options.effectCount = image->effects.count;
     options.transform = svgImageFitTransform(image->fit, extent);
     PrLayoutPlayer* player = prLayoutPlayerCreate();
     PrDrawPlay play = prLayoutScenePlay(scene, player, &options);
-    prDrawPlayRecord(recorder, &play);
+    prDrawPlayRecord(list, &play);
     prLayoutPlayerDestroy(player);
-    prDrawPop(recorder);
+    prDrawPop(list);
 }
 
 void painterRetain(void* PR_NULLABLE context) {
@@ -432,9 +432,9 @@ void sizedPlace(void* PR_NULLABLE context, PrVec2 extent) {
 }
 
 // Draws the build at `extent`, building it first if no layout placed the image at that extent.
-void sizedDraw(void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
+void sizedDraw(void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
     const PrSvgImage* still = sizedBuild(static_cast<HtmlSvgImageSized*>(context), extent);
-    prSvgImageDraw(still, extent, recorder);
+    prSvgImageDraw(still, extent, list);
     prSvgImageRelease(still);
 }
 

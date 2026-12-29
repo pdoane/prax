@@ -15,7 +15,7 @@
 #pragma once
 
 #include "pr/base.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/html.h"
 #include "pr/pdf_document.h"
 
@@ -75,11 +75,11 @@ const PrPdfDocument* prHtmlPdfDocument(const PrHtmlPdf* pdf);
 PR_CONSTANT uint32_t kPrHtmlPdfThumbnails = 64;
 
 // Returns the recording of the page at `index` that the PDF keeps for its thumbnail, retained for the caller, or null
-// if it keeps none: a picture that draws the page in its space (prPdfPageExtent), as the viewer draws the page, over no
+// if it keeps none: a list that draws the page in its space (prPdfPageExtent), as the viewer draws the page, over no
 // paper. Writes to `current` whether the recording is current: kept, and drawn since the last of the images that it
-// awaits arrived. A caller shows a recording at a thumbnail's size, as a picture source (prDrawSourcePicture), which a
+// awaits arrived. A caller shows a recording at a thumbnail's size, as a list source (prDrawSourceList), which a
 // renderer renders once at that size, and draws the page (prHtmlPdfThumbnailDraw) while the recording is not current.
-const PrDrawPicture* PR_NULLABLE prHtmlPdfThumbnail(PrHtmlPdf* pdf, uint32_t index, bool* current);
+const PrDrawList* PR_NULLABLE prHtmlPdfThumbnail(PrHtmlPdf* pdf, uint32_t index, bool* current);
 
 // Draws the page at `index` into the recording that the PDF keeps for its thumbnail, unless the recording is current
 // already, and keeps it as the recording asked for most recently. It costs a page's drawing, and reuses a recording

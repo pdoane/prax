@@ -4,7 +4,7 @@
 
 #include "pr/count_of.h"
 #include "pr/draw.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/string.h"
 
 #include "examples/ui_features/theme.h"
@@ -124,11 +124,11 @@ void pageElements(Features& f, UiBuilder& ui, PrLayoutNode page) {
         ui.image(s, UiImage{.source = f.picture}).w(144).h(90).rounded(6);
     }
     s = sample(ui, replaced, "ui.drawing(parent, revision, record)", 200, 112);
-    ui.drawing(s, 1, [](PrDrawRecorder* recorder) {
+    ui.drawing(s, 1, [](PrDrawList* list) {
         static const float kHeights[] = {30, 52, 22, 64, 44, 72};
         for (uint32_t i = 0; i < countOf(kHeights); ++i) {
             float x = float(i) * 22;
-            prDrawShape(recorder, prDrawGeometryRect(PrRect{x, 76 - kHeights[i], x + 16, 76}), {.color = kTones[i][1]});
+            prDrawShape(list, prDrawGeometryRect(PrRect{x, 76 - kHeights[i], x + 16, 76}), {.color = kTones[i][1]});
         }
     }).w(128).h(76);
     s = sample(ui, replaced, "ui.replaced(parent)", 200, 112);

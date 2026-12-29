@@ -1,7 +1,7 @@
 #include "pr/draw.h"
 #include "pr/draw_filter.h"
 #include "pr/draw_items.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/float.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
@@ -25,29 +25,31 @@ using namespace pr;
 
 constexpr PrColor kRed{1, 0, 0, 1};
 
-// Records pictures for one test, and releases them at its end.
-struct Pictures {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    Array<const PrDrawPicture*> finished;
+// Records lists for one test, and releases them at its end.
+struct Lists {
+    PrDrawList* list = prDrawListCreate();      // the list being recorded
+    Array<const PrDrawList*> frozen;
 
-    Pictures() { prDrawRecorderBegin(recorder); }
-    ~Pictures() {
-        for (const PrDrawPicture* picture : finished)
-            prDrawPictureRelease(picture);
-        prDrawRecorderDestroy(recorder);
+    Lists() = default;
+    ~Lists() {
+        for (const PrDrawList* done : frozen)
+            prDrawListRelease(done);
+        prDrawListRelease(list);
     }
+    Lists(const Lists&) = delete;
+    Lists& operator=(const Lists&) = delete;
 
-    // Finishes the picture and begins the next.
-    const PrDrawPicture* finish() {
-        const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-        finished.push(picture);
-        prDrawRecorderBegin(recorder);
-        return picture;
+    // Freezes the list being recorded, and begins the next.
+    const PrDrawList* freeze() {
+        const PrDrawList* done = prDrawListFreeze(list);
+        frozen.push(done);
+        list = prDrawListCreate();
+        return done;
     }
 };
 
-String dump(const PrDrawPicture* picture) {
-    return String::adopt(prDrawPictureDump(picture));
+String dump(const PrDrawList* list) {
+    return String::adopt(prDrawListDump(list));
 }
 
 // Returns the number of items in `items`, and in every scope among them.
@@ -58,8 +60,8 @@ uint32_t countItems(PrDrawItems items) {
     return count;
 }
 
-PrDrawItem firstItem(const PrDrawPicture* picture) {
-    return PrDrawItem{prDrawPictureItems(picture).first};
+PrDrawItem firstItem(const PrDrawList* list) {
+    return PrDrawItem{prDrawListItems(list).first};
 }
 
 PrDrawStroke stroke(float width) {
@@ -68,19 +70,19 @@ PrDrawStroke stroke(float width) {
     return s;
 }
 
-void rect(PrDrawRecorder* recorder, PrRect r, PrDrawPaint paint) {
+void rect(PrDrawList* list, PrRect r, PrDrawPaint paint) {
     PrDrawGeometry geometry = prDrawGeometryRect(r);
-    prDrawShape(recorder, geometry, paint);
+    prDrawShape(list, geometry, paint);
 }
 
-void pushTranslate(PrDrawRecorder* recorder, PrVec2 offset) {
+void pushTranslate(PrDrawList* list, PrVec2 offset) {
     PrDrawTransform transform{.affine = prDAffine2Translate(double(offset.x), double(offset.y))};
-    prDrawPushTransform(recorder, transform);
+    prDrawPushTransform(list, transform);
 }
 
-void pushClipRect(PrDrawRecorder* recorder, PrRect r, PrDrawEdges edges = PrDrawEdges_Antialiased) {
+void pushClipRect(PrDrawList* list, PrRect r, PrDrawEdges edges = PrDrawEdges_Antialiased) {
     PrDrawClip clip{.geometry = prDrawGeometryRect(r), .edges = edges};
-    prDrawPushClip(recorder, clip);
+    prDrawPushClip(list, clip);
 }
 
 bool same(PrRect a, PrRect b) {
@@ -103,32 +105,32 @@ const PrDrawFilter* filterOf(const PrDrawFilterNode& node, PrRect region = PrRec
 using namespace pr_impl;
 
 TEST_CASE("shapes fill without a stroke and are stroked with one") {
-    Pictures p;
-    rect(p.recorder, PrRect{0, 0, 10, 5}, {.color = kRed});
+    Lists p;
+    rect(p.list, PrRect{0, 0, 10, 5}, {.color = kRed});
     PrDrawStroke thin = stroke(2);
     PrDrawGeometry ellipse = prDrawGeometryEllipse(PrVec2{5, 5}, PrVec2{3, 2});
-    prDrawShape(p.recorder, ellipse, {.color = PrColor{0, 0, 1, 0.5f}, .stroke = &thin});
+    prDrawShape(p.list, ellipse, {.color = PrColor{0, 0, 1, 0.5f}, .stroke = &thin});
     PrDrawGeometry line{.kind = PrDrawGeometryKind_Line};
     line.line = {.start = {0, 0}, .end = {4, 4}};
-    prDrawShape(p.recorder, line, {.color = kRed, .stroke = &thin});
-    CHECK(dump(p.finish()) == "shape rect 0 0 10 5 color 1 0 0 1\n"
+    prDrawShape(p.list, line, {.color = kRed, .stroke = &thin});
+    CHECK(dump(p.freeze()) == "shape rect 0 0 10 5 color 1 0 0 1\n"
         "shape ellipse 5 5 3 2 stroke 2 4 0 miter butt butt butt color 0 0 1 0.5\n"
         "shape line 0 0 4 4 stroke 2 4 0 miter butt butt butt color 1 0 0 1\n");
 }
 
 TEST_CASE("a paint's operator, blend mode and edges are recorded into its item") {
-    Pictures p;
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {.color = kRed});
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {
+    Lists p;
+    rect(p.list, PrRect{0, 0, 1, 1}, {.color = kRed});
+    rect(p.list, PrRect{0, 0, 1, 1}, {
         .color = kRed,
         .composite = PrDrawComposite_Copy,
         .blendMode = PrDrawBlendMode_Multiply,
         .edges = PrDrawEdges_Aliased,
     });
-    const PrDrawPicture* picture = p.finish();
-    PrDrawItem first = firstItem(picture);
+    const PrDrawList* list = p.freeze();
+    PrDrawItem first = firstItem(list);
     PrDrawItem second = prDrawItemNext(first);
-    CHECK(prDrawItemNext(second).record == prDrawPictureItems(picture).last);
+    CHECK(prDrawItemNext(second).record == prDrawListItems(list).last);
     CHECK(prDrawItemEdges(first) == PrDrawEdges_Antialiased);
     CHECK(prDrawItemComposite(first) == PrDrawComposite_SourceOver);
     CHECK(prDrawItemBlendMode(first) == PrDrawBlendMode_Normal);
@@ -136,158 +138,158 @@ TEST_CASE("a paint's operator, blend mode and edges are recorded into its item")
     CHECK(paint.edges == PrDrawEdges_Aliased);
     CHECK(paint.composite == PrDrawComposite_Copy);
     CHECK(paint.blendMode == PrDrawBlendMode_Multiply);
-    CHECK(dump(picture) == "shape rect 0 0 1 1 color 1 0 0 1\nshape rect 0 0 1 1 color 1 0 0 1 composite 2 blend 1 aliased\n");
-    CHECK((prDrawPictureFacts(picture).flags & PrDrawPictureFlag_ReadsDestination) != 0);
+    CHECK(dump(list) == "shape rect 0 0 1 1 color 1 0 0 1\nshape rect 0 0 1 1 color 1 0 0 1 composite 2 blend 1 aliased\n");
+    CHECK((prDrawListFacts(list).flags & PrDrawListFlag_ReadsDestination) != 0);
     // The operator is bounded to the shape.
-    CHECK(!prDrawPictureFacts(picture).unbounded);
-    CHECK(same(prDrawPictureFacts(picture).bounds, PrRect{0, 0, 1, 1}));
+    CHECK(!prDrawListFacts(list).unbounded);
+    CHECK(same(prDrawListFacts(list).bounds, PrRect{0, 0, 1, 1}));
 }
 
-TEST_CASE("scopes and embedded pictures nest no deeper than a picture holds") {
-    Pictures p;
+TEST_CASE("scopes and embedded lists nest no deeper than a list holds") {
+    Lists p;
     // Scopes within the depth record, with what they hold.
     for (uint32_t i = 0; i < kPrDrawMaxDepth; ++i)
-        pushTranslate(p.recorder, PrVec2{1, 0});
-    rect(p.recorder, PrRect{0, 0, 10, 10}, {.color = kRed});
+        pushTranslate(p.list, PrVec2{1, 0});
+    rect(p.list, PrRect{0, 0, 10, 10}, {.color = kRed});
     // A scope deeper records nothing, nor anything inside it, however deep.
     for (uint32_t i = 0; i < 3; ++i)
-        pushTranslate(p.recorder, PrVec2{1, 0});
-    rect(p.recorder, PrRect{0, 0, 10, 10}, {.color = kRed});
+        pushTranslate(p.list, PrVec2{1, 0});
+    rect(p.list, PrRect{0, 0, 10, 10}, {.color = kRed});
     for (uint32_t i = 0; i < kPrDrawMaxDepth + 3; ++i)
-        prDrawPop(p.recorder);
-    const PrDrawPicture* deepest = p.finish();
-    CHECK(prDrawPictureDepth(deepest) == kPrDrawMaxDepth);
-    CHECK(countItems(prDrawPictureItems(deepest)) == kPrDrawMaxDepth + 1);
-    // An embed nests the picture one deeper than the scopes around it.
-    prDrawEmbed(p.recorder, deepest, PrDVec2{0, 0});
-    CHECK(countItems(prDrawPictureItems(p.finish())) == 0);
-    rect(p.recorder, PrRect{0, 0, 10, 10}, {.color = kRed});
-    const PrDrawPicture* leaf = p.finish();
-    CHECK(prDrawPictureDepth(leaf) == 0);
-    pushTranslate(p.recorder, PrVec2{1, 0});
-    prDrawEmbed(p.recorder, leaf, PrDVec2{0, 0});
-    prDrawPop(p.recorder);
-    CHECK(prDrawPictureDepth(p.finish()) == 2);
+        prDrawPop(p.list);
+    const PrDrawList* deepest = p.freeze();
+    CHECK(prDrawListDepth(deepest) == kPrDrawMaxDepth);
+    CHECK(countItems(prDrawListItems(deepest)) == kPrDrawMaxDepth + 1);
+    // An embed nests the list one deeper than the scopes around it.
+    prDrawEmbed(p.list, deepest, PrDVec2{0, 0});
+    CHECK(countItems(prDrawListItems(p.freeze())) == 0);
+    rect(p.list, PrRect{0, 0, 10, 10}, {.color = kRed});
+    const PrDrawList* leaf = p.freeze();
+    CHECK(prDrawListDepth(leaf) == 0);
+    pushTranslate(p.list, PrVec2{1, 0});
+    prDrawEmbed(p.list, leaf, PrDVec2{0, 0});
+    prDrawPop(p.list);
+    CHECK(prDrawListDepth(p.freeze()) == 2);
 }
 
-TEST_CASE("a walk through every embedded picture visits a bounded multiple of the distinct items that it reaches") {
-    Pictures p;
-    rect(p.recorder, PrRect{0, 0, 10, 10}, {.color = kRed});
-    const PrDrawPicture* leaf = p.finish();
-    CHECK(prDrawPictureWalkItems(leaf) == 1);
-    CHECK(prDrawPictureDistinctItems(leaf) == 1);
+TEST_CASE("a walk through every embedded list visits a bounded multiple of the distinct items that it reaches") {
+    Lists p;
+    rect(p.list, PrRect{0, 0, 10, 10}, {.color = kRed});
+    const PrDrawList* leaf = p.freeze();
+    CHECK(prDrawListWalkItems(leaf) == 1);
+    CHECK(prDrawListDistinctItems(leaf) == 1);
 
-    // Each picture embeds the one before twice, until an embed would take it past the limit, which is the least limit
-    // for so few distinct items.
-    const PrDrawPicture* inner = leaf;
+    // Each list embeds the one before twice, until an embed would take it past the limit, which is the least limit for
+    // so few distinct items.
+    const PrDrawList* inner = leaf;
     uint64_t walked = 1;
     for (uint32_t level = 0; level < 40; ++level) {
-        prDrawEmbed(p.recorder, inner, PrDVec2{0, 0});
-        prDrawEmbed(p.recorder, inner, PrDVec2{1, 0});
-        inner = p.finish();
-        CHECK(prDrawPictureWalkItems(inner) <= uint64_t(kPrDrawMaxWalkItems));
-        walked = prDrawPictureWalkItems(inner);
+        prDrawEmbed(p.list, inner, PrDVec2{0, 0});
+        prDrawEmbed(p.list, inner, PrDVec2{1, 0});
+        inner = p.freeze();
+        CHECK(prDrawListWalkItems(inner) <= uint64_t(kPrDrawMaxWalkItems));
+        walked = prDrawListWalkItems(inner);
     }
     CHECK(walked > uint64_t(kPrDrawMaxWalkItems) / 4);
-    // A picture that reaches few pictures counts their items exactly: the leaf, then two embeds a level.
-    prDrawEmbed(p.recorder, leaf, PrDVec2{0, 0});
-    const PrDrawPicture* once = p.finish();
-    CHECK(prDrawPictureDistinctItems(once) == 2);
+    // A list that reaches few lists counts their items exactly: the leaf, then two embeds a level.
+    prDrawEmbed(p.list, leaf, PrDVec2{0, 0});
+    const PrDrawList* once = p.freeze();
+    CHECK(prDrawListDistinctItems(once) == 2);
 
-    // Pictures that each embed two distinct pictures, each of which embeds the one before: distinct pictures, whose
-    // walk doubles a level all the same.
+    // Lists that each embed two distinct lists, each of which embeds the one before: distinct lists, whose walk doubles
+    // a level all the same.
     inner = leaf;
     uint64_t distinct = 1;
     for (uint32_t level = 0; level < 40; ++level) {
-        const PrDrawPicture* halves[2];
-        for (const PrDrawPicture*& half : halves) {
-            prDrawEmbed(p.recorder, inner, PrDVec2{0, 0});
-            half = p.finish();
+        const PrDrawList* halves[2];
+        for (const PrDrawList*& half : halves) {
+            prDrawEmbed(p.list, inner, PrDVec2{0, 0});
+            half = p.freeze();
         }
-        prDrawEmbed(p.recorder, halves[0], PrDVec2{0, 0});
-        prDrawEmbed(p.recorder, halves[1], PrDVec2{1, 0});
-        inner = p.finish();
+        prDrawEmbed(p.list, halves[0], PrDVec2{0, 0});
+        prDrawEmbed(p.list, halves[1], PrDVec2{1, 0});
+        inner = p.freeze();
         distinct += 4;
-        uint64_t estimate = prDrawPictureDistinctItems(inner);
+        uint64_t estimate = prDrawListDistinctItems(inner);
         CHECK(estimate > distinct / 2);
         CHECK(estimate < distinct * 2);
-        CHECK(prDrawPictureWalkItems(inner) <= uint64_t(kPrDrawMaxWalkItems));
+        CHECK(prDrawListWalkItems(inner) <= uint64_t(kPrDrawMaxWalkItems));
     }
 
-    // A body of more items than the least limit, embedded once and in a picture that embeds it, draws whole, and so
-    // does a page that shows it twice.
+    // A body of more items than the least limit, embedded once and in a list that embeds it, draws whole, and so does a
+    // page that shows it twice.
     for (uint32_t i = 0; i < uint32_t(kPrDrawMaxWalkItems) + 1000; ++i)
-        rect(p.recorder, PrRect{float(i % 100), float(i / 100), float(i % 100) + 1, float(i / 100) + 1}, {.color = kRed});
-    const PrDrawPicture* body = p.finish();
-    prDrawEmbed(p.recorder, body, PrDVec2{0, 0});
-    const PrDrawPicture* scene = p.finish();
-    CHECK(prDrawPictureWalkItems(scene) == prDrawPictureWalkItems(body) + 1);
-    prDrawEmbed(p.recorder, scene, PrDVec2{0, 0});
-    prDrawEmbed(p.recorder, body, PrDVec2{0, 0});
-    CHECK(prDrawPictureWalkItems(p.finish()) == 2 * prDrawPictureWalkItems(body) + 3);
+        rect(p.list, PrRect{float(i % 100), float(i / 100), float(i % 100) + 1, float(i / 100) + 1}, {.color = kRed});
+    const PrDrawList* body = p.freeze();
+    prDrawEmbed(p.list, body, PrDVec2{0, 0});
+    const PrDrawList* scene = p.freeze();
+    CHECK(prDrawListWalkItems(scene) == prDrawListWalkItems(body) + 1);
+    prDrawEmbed(p.list, scene, PrDVec2{0, 0});
+    prDrawEmbed(p.list, body, PrDVec2{0, 0});
+    CHECK(prDrawListWalkItems(p.freeze()) == 2 * prDrawListWalkItems(body) + 3);
 }
 
 TEST_CASE("what cannot paint is not recorded") {
-    Pictures p;
-    rect(p.recorder, PrRect{5, 5, 5, 10}, {.color = kRed});
-    rect(p.recorder, PrRect{0, 0, 10, 10}, {.color = PrColor{1, 0, 0, 0}});
+    Lists p;
+    rect(p.list, PrRect{5, 5, 5, 10}, {.color = kRed});
+    rect(p.list, PrRect{0, 0, 10, 10}, {.color = PrColor{1, 0, 0, 0}});
     PrVec2 two[] = {{0, 0}, {1, 1}};
     uint32_t start = 0;
     uint64_t closed = 1;
     PrPathPolyline flat{two, &start, &closed, 2, 2, 1, 1};
     PrDrawGeometry polyline{.kind = PrDrawGeometryKind_Polyline};
     polyline.polyline = &flat;
-    prDrawShape(p.recorder, polyline, {.color = kRed});
+    prDrawShape(p.list, polyline, {.color = kRed});
     PrPath* empty = prPathCreate();
     PrDrawGeometry path = prDrawGeometryPath(empty, PrPathFillRule_NonZero);
-    prDrawShape(p.recorder, path, {.color = kRed});
+    prDrawShape(p.list, path, {.color = kRed});
     PrDrawStroke thin = stroke(1);
-    prDrawShape(p.recorder, path, {.color = kRed, .stroke = &thin});
+    prDrawShape(p.list, path, {.color = kRed, .stroke = &thin});
     prPathDestroy(empty);
     PrDrawStroke none = stroke(0);
-    rect(p.recorder, PrRect{0, 0, 10, 10}, {.color = kRed, .stroke = &none});
+    rect(p.list, PrRect{0, 0, 10, 10}, {.color = kRed, .stroke = &none});
     // A gradient without stops, or with no opacity, paints nothing.
     PrDrawColorStop stops[] = {{.offset = 0, .color = kRed}, {.offset = 1, .color = PrColor{0, 0, 1, 1}}};
     PrDrawBrush noStops = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{10, 0}, stops, 0);
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {.brush = &noStops});
+    rect(p.list, PrRect{0, 0, 1, 1}, {.brush = &noStops});
     PrDrawBrush faded = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{10, 0}, stops, 2);
     faded.opacity = 0;
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {.brush = &faded});
+    rect(p.list, PrRect{0, 0, 1, 1}, {.brush = &faded});
     // An image brush over a source that is not valid paints nothing.
     PrDrawBrush image = prDrawBrushImage(PrDrawSource{}, PrRect{0, 0, 1, 1}, PrDrawSampling_Linear);
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {.brush = &image});
-    const PrDrawPicture* nothing = p.finish();
-    CHECK(prDrawPictureItems(nothing).first == prDrawPictureItems(nothing).last);
-    CHECK(prRectIsEmpty(prDrawPictureFacts(nothing).bounds));
-    CHECK(prDrawPictureMisses(nothing, prAffine2Identity(), PrRect{-1e6f, -1e6f, 1e6f, 1e6f}));
+    rect(p.list, PrRect{0, 0, 1, 1}, {.brush = &image});
+    const PrDrawList* nothing = p.freeze();
+    CHECK(prDrawListItems(nothing).first == prDrawListItems(nothing).last);
+    CHECK(prRectIsEmpty(prDrawListFacts(nothing).bounds));
+    CHECK(prDrawListMisses(nothing, prAffine2Identity(), PrRect{-1e6f, -1e6f, 1e6f, 1e6f}));
     // A rectangle with no area still strokes.
-    rect(p.recorder, PrRect{5, 5, 5, 10}, {.color = kRed, .stroke = &thin});
-    CHECK(countItems(prDrawPictureItems(p.finish())) == 1);
+    rect(p.list, PrRect{5, 5, 5, 10}, {.color = kRed, .stroke = &thin});
+    CHECK(countItems(prDrawListItems(p.freeze())) == 1);
 }
 
-TEST_CASE("a picture's regions and slots are bounded where they lie, apart from what it paints") {
-    Pictures p;
-    rect(p.recorder, PrRect{0, 0, 10, 10}, {.color = kRed});
-    prDrawPushTransform(p.recorder, PrDrawTransform{.affine = prDAffine2Translate(100, 0)});
-    prDrawRegion(p.recorder, 1, prDrawGeometryRect(PrRect{0, 0, 20, 20}));
+TEST_CASE("a list's regions and slots are bounded where they lie, apart from what it paints") {
+    Lists p;
+    rect(p.list, PrRect{0, 0, 10, 10}, {.color = kRed});
+    prDrawPushTransform(p.list, PrDrawTransform{.affine = prDAffine2Translate(100, 0)});
+    prDrawRegion(p.list, 1, prDrawGeometryRect(PrRect{0, 0, 20, 20}));
     // A clip cuts the regions inside it.
-    prDrawPushClip(p.recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 50, 10, 60})});
-    prDrawRegion(p.recorder, 2, prDrawGeometryRect(PrRect{0, 40, 30, 70}));
-    prDrawPop(p.recorder);
-    prDrawPop(p.recorder);
-    const PrDrawPicture* picture = p.finish();
-    const PrDrawPictureFacts facts = prDrawPictureFacts(picture);
+    prDrawPushClip(p.list, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 50, 10, 60})});
+    prDrawRegion(p.list, 2, prDrawGeometryRect(PrRect{0, 40, 30, 70}));
+    prDrawPop(p.list);
+    prDrawPop(p.list);
+    const PrDrawList* list = p.freeze();
+    const PrDrawListFacts facts = prDrawListFacts(list);
     CHECK(same(facts.bounds, PrRect{0, 0, 10, 10}));
     CHECK(same(facts.regions, PrRect{100, 0, 120, 60}));
     // A scroll's regions lie wherever its range moves them.
-    prDrawPushScroll(p.recorder, 3, PrRect{0, 0, 0, 100});
-    prDrawRegion(p.recorder, 4, prDrawGeometryRect(PrRect{0, 200, 10, 210}));
-    prDrawPop(p.recorder);
-    CHECK(same(prDrawPictureFacts(p.finish()).regions, PrRect{0, 100, 10, 210}));
+    prDrawPushScroll(p.list, 3, PrRect{0, 0, 0, 100});
+    prDrawRegion(p.list, 4, prDrawGeometryRect(PrRect{0, 200, 10, 210}));
+    prDrawPop(p.list);
+    CHECK(same(prDrawListFacts(p.freeze()).regions, PrRect{0, 100, 10, 210}));
 }
 
 TEST_CASE("strokes, dashes, points and paths are copied as they are when recorded") {
-    Pictures p;
+    Lists p;
     float dashes[] = {3, 1};
     PrDrawStroke dashed = stroke(1);
     dashed.shape.dashes = dashes;
@@ -298,81 +300,81 @@ TEST_CASE("strokes, dashes, points and paths are copied as they are when recorde
     PrPathPolyline polyline{points, &start, &open, 3, 3, 1, 1};
     PrDrawGeometry shape{.kind = PrDrawGeometryKind_Polyline};
     shape.polyline = &polyline;
-    prDrawShape(p.recorder, shape, {.color = kRed, .stroke = &dashed});
+    prDrawShape(p.list, shape, {.color = kRed, .stroke = &dashed});
     PrPath* path = prPathCreate();
     prPathMoveTo(path, PrVec2{0, 0});
     prPathQuadTo(path, PrVec2{5, 10}, PrVec2{10, 0});
     prPathClose(path);
     uint64_t id = prPathId(path);
     PrDrawGeometry curve = prDrawGeometryPath(path, PrPathFillRule_EvenOdd);
-    prDrawShape(p.recorder, curve, {.color = kRed});
+    prDrawShape(p.list, curve, {.color = kRed});
     dashes[0] = 9;
     points[1] = PrVec2{7, 7};
     prPathClear(path);
     prPathDestroy(path);
-    // Enough points to grow the picture's storage many times, which moves what its items point to.
+    // Enough points to grow the list's storage many times, which moves what its items point to.
     for (int i = 0; i < 300; ++i)
-        prDrawShape(p.recorder, shape, {.color = kRed, .stroke = &dashed});
-    const PrDrawPicture* picture = p.finish();
-    String text = dump(picture);
+        prDrawShape(p.list, shape, {.color = kRed, .stroke = &dashed});
+    const PrDrawList* list = p.freeze();
+    String text = dump(list);
     CHECK(prStringStartsWith(text, "shape polyline open 0 0 10 0 10 10 stroke 1 4 0 miter butt butt butt dashes 3 1 "
         "color 1 0 0 1\nshape path M 0 0 Q 5 10 10 0 Z evenodd color 1 0 0 1\n"));
     // The clone keeps the path's id, which caches key on.
-    PrDrawGeometry cloned = prDrawItemGeometry(prDrawItemNext(firstItem(picture)));
+    PrDrawGeometry cloned = prDrawItemGeometry(prDrawItemNext(firstItem(list)));
     CHECK(prPathId(cloned.path) == id);
     CHECK(prStringEndsWith(text, "open 0 0 7 7 10 10 stroke 1 4 0 miter butt butt butt dashes 9 1 color 1 0 0 1\n"));
 }
 
 TEST_CASE("a polyline records every contour, whether each is closed, and a copy of its points") {
-    Pictures p;
+    Lists p;
     PrVec2 points[] = {{0, 0}, {10, 0}, {10, 10}, {20, 0}, {30, 0}};
     uint32_t contours[] = {0, 3};
     uint64_t closed = 1;
     PrPathPolyline polyline{points, contours, &closed, 5, 5, 2, 2};
     PrDrawGeometry shape{.kind = PrDrawGeometryKind_Polyline, .rule = PrPathFillRule_EvenOdd};
     shape.polyline = &polyline;
-    prDrawShape(p.recorder, shape, {.color = kRed});
+    prDrawShape(p.list, shape, {.color = kRed});
     points[0] = PrVec2{5, 5};
     closed = 0;
     // A fill with no contour of three points has no area.
     PrPathPolyline flat{points + 3, contours, &closed, 2, 2, 1, 1};
     shape = PrDrawGeometry{.kind = PrDrawGeometryKind_Polyline};
     shape.polyline = &flat;
-    prDrawShape(p.recorder, shape, {.color = kRed});
+    prDrawShape(p.list, shape, {.color = kRed});
     PrDrawStroke thin = stroke(1);
-    prDrawShape(p.recorder, shape, {.color = kRed, .stroke = &thin});
-    CHECK(dump(p.finish()) == "shape polyline closed 0 0 10 0 10 10 open 20 0 30 0 evenodd color 1 0 0 1\n"
+    prDrawShape(p.list, shape, {.color = kRed, .stroke = &thin});
+    CHECK(dump(p.freeze()) == "shape polyline closed 0 0 10 0 10 10 open 20 0 30 0 evenodd color 1 0 0 1\n"
         "shape polyline open 20 0 30 0 stroke 1 4 0 miter butt butt butt color 1 0 0 1\n");
 }
 
 TEST_CASE("scopes hold their children, which a reader skips with the scope") {
-    Pictures p;
-    pushTranslate(p.recorder, PrVec2{2, 3});
-    pushClipRect(p.recorder, PrRect{0, 0, 5, 5});
-    CHECK(prDrawRecorderDepth(p.recorder) == 2);
-    rect(p.recorder, PrRect{1, 1, 4, 4}, {.color = kRed});
-    prDrawPop(p.recorder);
-    prDrawPushMark(p.recorder, 7);
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {.color = kRed});
-    prDrawPop(p.recorder);
-    prDrawPop(p.recorder);
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {.color = kRed});
-    CHECK(prDrawRecorderDepth(p.recorder) == 0);
-    const PrDrawPicture* picture = p.finish();
-    CHECK(dump(picture) == "transform 1 0 0 1 2 3\n"
+    Lists p;
+    pushTranslate(p.list, PrVec2{2, 3});
+    pushClipRect(p.list, PrRect{0, 0, 5, 5});
+    CHECK(prDrawListOpenScopes(p.list) == 2);
+    rect(p.list, PrRect{1, 1, 4, 4}, {.color = kRed});
+    prDrawPop(p.list);
+    prDrawPushMark(p.list, 7);
+    rect(p.list, PrRect{0, 0, 1, 1}, {.color = kRed});
+    prDrawPop(p.list);
+    prDrawPop(p.list);
+    rect(p.list, PrRect{0, 0, 1, 1}, {.color = kRed});
+    CHECK(prDrawListOpenScopes(p.list) == 0);
+    const PrDrawList* list = p.freeze();
+    CHECK(dump(list) == "transform 1 0 0 1 2 3\n"
         "  clip rect 0 0 5 5\n"
         "    shape rect 1 1 4 4 color 1 0 0 1\n"
         "  mark 7\n"
         "    shape rect 0 0 1 1 color 1 0 0 1\n"
         "shape rect 0 0 1 1 color 1 0 0 1\n");
     uint32_t top = 0;
-    for (PrDrawItem item : prDrawPictureItems(picture)) {
+    for (PrDrawItem item : prDrawListItems(list)) {
         (void)item;
         ++top;
     }
     CHECK(top == 2);
-    CHECK(countItems(prDrawPictureItems(picture)) == 6);
-    PrDrawItem transform = firstItem(picture);
+    CHECK(countItems(prDrawListItems(list)) == 6);
+    PrDrawItem transform = firstItem(list);
     CHECK(prDrawItemTransform(transform)->affine.e == 2);
     PrDrawItem clip = PrDrawItem{prDrawItemChildren(transform).first};
     CHECK(same(prDrawItemClip(clip).geometry.rect, PrRect{0, 0, 5, 5}));
@@ -380,45 +382,45 @@ TEST_CASE("scopes hold their children, which a reader skips with the scope") {
     // A scope's facts are in the space that it is recorded in.
     CHECK(same(prDrawItemFacts(clip).bounds, PrRect{1, 1, 4, 4}));
     CHECK(same(prDrawItemFacts(transform).bounds, PrRect{2, 3, 6, 7}));
-    CHECK((prDrawItemFacts(transform).flags & PrDrawPictureFlag_Marks) != 0);
-    CHECK(same(prDrawPictureFacts(picture).bounds, PrRect{0, 0, 6, 7}));
+    CHECK((prDrawItemFacts(transform).flags & PrDrawListFlag_Marks) != 0);
+    CHECK(same(prDrawListFacts(list).bounds, PrRect{0, 0, 6, 7}));
 }
 
 TEST_CASE("an empty scope, an identity transform and a layer with no effect record nothing of their own") {
-    Pictures p;
-    pushTranslate(p.recorder, PrVec2{2, 3});
-    prDrawPushMark(p.recorder, 1);
-    pushClipRect(p.recorder, PrRect{0, 0, 5, 5});
-    prDrawPop(p.recorder);
-    prDrawPop(p.recorder);
-    prDrawPop(p.recorder);
-    pushTranslate(p.recorder, PrVec2{0, 0});
+    Lists p;
+    pushTranslate(p.list, PrVec2{2, 3});
+    prDrawPushMark(p.list, 1);
+    pushClipRect(p.list, PrRect{0, 0, 5, 5});
+    prDrawPop(p.list);
+    prDrawPop(p.list);
+    prDrawPop(p.list);
+    pushTranslate(p.list, PrVec2{0, 0});
     PrDrawLayer plain = prDrawLayerDefault();
-    prDrawPushLayer(p.recorder, &plain);
-    CHECK(prDrawRecorderDepth(p.recorder) == 2);
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {.color = kRed});
-    prDrawPop(p.recorder);
-    prDrawPop(p.recorder);
-    CHECK(dump(p.finish()) == "shape rect 0 0 1 1 color 1 0 0 1\n");
+    prDrawPushLayer(p.list, &plain);
+    CHECK(prDrawListOpenScopes(p.list) == 2);
+    rect(p.list, PrRect{0, 0, 1, 1}, {.color = kRed});
+    prDrawPop(p.list);
+    prDrawPop(p.list);
+    CHECK(dump(p.freeze()) == "shape rect 0 0 1 1 color 1 0 0 1\n");
 }
 
 TEST_CASE("a transform that collapses the plane draws nothing inside it") {
-    Pictures p;
+    Lists p;
     PrDrawTransform flat{.affine = prDAffine2FromAffine2(prAffine2Scale(PrVec2{0, 1}))};
-    prDrawPushTransform(p.recorder, flat);
-    rect(p.recorder, PrRect{0, 0, 10, 10}, {.color = kRed});
-    prDrawPop(p.recorder);
-    CHECK(dump(p.finish()).isEmpty());
+    prDrawPushTransform(p.list, flat);
+    rect(p.list, PrRect{0, 0, 10, 10}, {.color = kRed});
+    prDrawPop(p.list);
+    CHECK(dump(p.freeze()).isEmpty());
 }
 
 TEST_CASE("a clip path that outlines a rectangle with round or square corners is recorded as that rectangle") {
-    Pictures p;
+    Lists p;
     PrPath* path = prPathCreate();
     auto clipPath = [&](PrPathFillRule rule, PrDrawEdges edges) {
         PrDrawClip clip{.geometry = prDrawGeometryPath(path, rule), .edges = edges};
-        prDrawPushClip(p.recorder, clip);
-        rect(p.recorder, PrRect{0, 0, 100, 100}, {.color = kRed});
-        prDrawPop(p.recorder);
+        prDrawPushClip(p.list, clip);
+        rect(p.list, PrRect{0, 0, 100, 100}, {.color = kRed});
+        prDrawPop(p.list);
     };
     // A rectangle, whose edges keep the path's: a path's edges do not snap.
     prPathAddRect(path, PrRect{1, 1, 2, 2});
@@ -438,7 +440,7 @@ TEST_CASE("a clip path that outlines a rectangle with round or square corners is
     clipPath(PrPathFillRule_NonZero, PrDrawEdges_Antialiased);
     prPathDestroy(built);
     prPathDestroy(path);
-    String text = dump(p.finish());
+    String text = dump(p.freeze());
     CHECK(prStringStartsWith(text, "clip rect 1 1 2 2\n  shape rect 0 0 100 100 color 1 0 0 1\n"
         "clip rect 1 1 2 2 aliased\n  shape rect 0 0 100 100 color 1 0 0 1\n"
         "clip corner-rect 10 20 14 28 corners 1 2 1 0 0 1 1 2 1 0 0 1\n  shape rect 0 0 100 100 color 1 0 0 1\n"
@@ -446,23 +448,23 @@ TEST_CASE("a clip path that outlines a rectangle with round or square corners is
 }
 
 TEST_CASE("a brush is copied, and consecutive items in an equal brush or stroke share the copy") {
-    Pictures p;
+    Lists p;
     PrDrawColorStop stops[] = {{.offset = 0, .color = kRed}, {.offset = 1, .color = PrColor{0, 0, 1, 1}}};
     PrDrawBrush brush = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{10, 0}, stops, 2);
     PrDrawStroke thin = stroke(1);
     PrDrawStroke wide = stroke(1);
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {.brush = &brush, .stroke = &thin});
+    rect(p.list, PrRect{0, 0, 1, 1}, {.brush = &brush, .stroke = &thin});
     PrDrawGeometry ellipse = prDrawGeometryEllipse(PrVec2{5, 5}, PrVec2{1, 1});
-    prDrawShape(p.recorder, ellipse, {.brush = &brush, .stroke = &wide});
+    prDrawShape(p.list, ellipse, {.brush = &brush, .stroke = &wide});
     stops[0].offset = 0.5f;
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {.brush = &brush});
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {.color = kRed});
+    rect(p.list, PrRect{0, 0, 1, 1}, {.brush = &brush});
+    rect(p.list, PrRect{0, 0, 1, 1}, {.color = kRed});
     brush.opacity = 0.5f;
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {.brush = &brush});
-    const PrDrawPicture* picture = p.finish();
+    rect(p.list, PrRect{0, 0, 1, 1}, {.brush = &brush});
+    const PrDrawList* list = p.freeze();
     PrDrawItem items[5];
     uint32_t count = 0;
-    for (PrDrawItem item : prDrawPictureItems(picture))
+    for (PrDrawItem item : prDrawListItems(list))
         items[count++] = item;
     REQUIRE(count == 5);
     CHECK(prDrawItemBrush(items[0]) == prDrawItemBrush(items[1]));
@@ -482,142 +484,142 @@ TEST_CASE("a brush is copied, and consecutive items in an equal brush or stroke 
 }
 
 TEST_CASE("bounds follow the transforms and clips, and a draw covers its shape whatever its operator") {
-    Pictures p;
+    Lists p;
     PrDrawTransform scale{.affine = prDAffine2FromAffine2(prAffine2Scale(PrVec2{2, 3}))};
-    prDrawPushTransform(p.recorder, scale);
-    pushClipRect(p.recorder, PrRect{0, 0, 10, 10});
-    rect(p.recorder, PrRect{5, 5, 20, 20}, {.color = kRed});
-    rect(p.recorder, PrRect{1, 1, 2, 2}, {.color = kRed, .composite = PrDrawComposite_Copy});
-    prDrawPop(p.recorder);
-    prDrawPop(p.recorder);
-    const PrDrawPicture* picture = p.finish();
-    PrDrawPictureFacts facts = prDrawPictureFacts(picture);
+    prDrawPushTransform(p.list, scale);
+    pushClipRect(p.list, PrRect{0, 0, 10, 10});
+    rect(p.list, PrRect{5, 5, 20, 20}, {.color = kRed});
+    rect(p.list, PrRect{1, 1, 2, 2}, {.color = kRed, .composite = PrDrawComposite_Copy});
+    prDrawPop(p.list);
+    prDrawPop(p.list);
+    const PrDrawList* list = p.freeze();
+    PrDrawListFacts facts = prDrawListFacts(list);
     CHECK(!facts.unbounded);
     CHECK(same(facts.bounds, PrRect{2, 3, 20, 30}));
-    CHECK(prDrawPictureMisses(picture, prAffine2Identity(), PrRect{22, 0, 40, 40}));
-    CHECK(!prDrawPictureMisses(picture, prAffine2Identity(), PrRect{20.5f, 0, 40, 40}));
-    CHECK(prDrawPictureMisses(picture, prAffine2Translate(PrVec2{100, 0}), PrRect{0, 0, 98, 40}));
+    CHECK(prDrawListMisses(list, prAffine2Identity(), PrRect{22, 0, 40, 40}));
+    CHECK(!prDrawListMisses(list, prAffine2Identity(), PrRect{20.5f, 0, 40, 40}));
+    CHECK(prDrawListMisses(list, prAffine2Translate(PrVec2{100, 0}), PrRect{0, 0, 98, 40}));
     // Without a clip, an operator that changes what lies beneath where the source is transparent still covers only its
     // shape.
-    rect(p.recorder, PrRect{1, 1, 2, 2}, {.color = kRed, .composite = PrDrawComposite_Clear});
-    const PrDrawPicture* clear = p.finish();
-    CHECK(!prDrawPictureFacts(clear).unbounded);
-    CHECK(same(prDrawPictureFacts(clear).bounds, PrRect{1, 1, 2, 2}));
-    CHECK(prDrawPictureMisses(clear, prAffine2Identity(), PrRect{50, 50, 60, 60}));
+    rect(p.list, PrRect{1, 1, 2, 2}, {.color = kRed, .composite = PrDrawComposite_Clear});
+    const PrDrawList* clear = p.freeze();
+    CHECK(!prDrawListFacts(clear).unbounded);
+    CHECK(same(prDrawListFacts(clear).bounds, PrRect{1, 1, 2, 2}));
+    CHECK(prDrawListMisses(clear, prAffine2Identity(), PrRect{50, 50, 60, 60}));
     // Contents clipped to nothing cover nothing, and are not recorded.
-    pushClipRect(p.recorder, PrRect{0, 0, 0, 0}, PrDrawEdges_Snapped);
-    rect(p.recorder, PrRect{0, 0, 4, 4}, {.color = kRed});
-    prDrawPop(p.recorder);
-    pushClipRect(p.recorder, PrRect{10, 10, 20, 20});
-    rect(p.recorder, PrRect{0, 0, 4, 4}, {.color = kRed});
-    prDrawPop(p.recorder);
-    CHECK(dump(p.finish()).isEmpty());
+    pushClipRect(p.list, PrRect{0, 0, 0, 0}, PrDrawEdges_Snapped);
+    rect(p.list, PrRect{0, 0, 4, 4}, {.color = kRed});
+    prDrawPop(p.list);
+    pushClipRect(p.list, PrRect{10, 10, 20, 20});
+    rect(p.list, PrRect{0, 0, 4, 4}, {.color = kRed});
+    prDrawPop(p.list);
+    CHECK(dump(p.freeze()).isEmpty());
 }
 
 TEST_CASE("a non-scaling shadow reaches past its bounds in target pixels, which clips and misses keep") {
-    Pictures p;
+    Lists p;
     PrDrawShadow shadow{.nonScaling = true, .shape = {.rect = {0, 0, 10, 10}}, .offset = {0, 0}, .sigma = 1};
     PrDrawTransform scale{.affine = prDAffine2FromAffine2(prAffine2Scale(PrVec2{10, 10}))};
-    prDrawPushTransform(p.recorder, scale);
-    pushClipRect(p.recorder, PrRect{10, 0, 20, 10});
-    prDrawShadow(p.recorder, &shadow, {.color = kRed});
-    prDrawPop(p.recorder);
-    prDrawPop(p.recorder);
-    const PrDrawPicture* picture = p.finish();
-    PrDrawPictureFacts facts = prDrawPictureFacts(picture);
+    prDrawPushTransform(p.list, scale);
+    pushClipRect(p.list, PrRect{10, 0, 20, 10});
+    prDrawShadow(p.list, &shadow, {.color = kRed});
+    prDrawPop(p.list);
+    prDrawPop(p.list);
+    const PrDrawList* list = p.freeze();
+    PrDrawListFacts facts = prDrawListFacts(list);
     // The blur reaches past the box into the clip, which bounds it.
     CHECK(same(facts.bounds, PrRect{100, 0, 200, 100}));
     CHECK(facts.reach == 0);
-    prDrawShadow(p.recorder, &shadow, {.color = kRed});
-    facts = prDrawPictureFacts(p.finish());
+    prDrawShadow(p.list, &shadow, {.color = kRed});
+    facts = prDrawListFacts(p.freeze());
     CHECK(same(facts.bounds, PrRect{0, 0, 10, 10}));
     CHECK(facts.reach == 4);
-    CHECK(!prDrawPictureMisses(p.finished.last(), prAffine2Identity(), PrRect{13, 0, 20, 10}));
-    CHECK(prDrawPictureMisses(p.finished.last(), prAffine2Identity(), PrRect{16, 0, 20, 10}));
+    CHECK(!prDrawListMisses(p.frozen.last(), prAffine2Identity(), PrRect{13, 0, 20, 10}));
+    CHECK(prDrawListMisses(p.frozen.last(), prAffine2Identity(), PrRect{16, 0, 20, 10}));
 }
 
 TEST_CASE("a layer without bounds takes the bounds of its contents") {
-    Pictures p;
+    Lists p;
     PrDrawLayer isolated = prDrawLayerDefault();
     isolated.isolated = true;
-    prDrawPushLayer(p.recorder, &isolated);
-    pushTranslate(p.recorder, PrVec2{10, 20});
-    rect(p.recorder, PrRect{0, 0, 4, 4}, {.color = kRed});
-    prDrawPop(p.recorder);
-    prDrawPop(p.recorder);
-    const PrDrawPicture* picture = p.finish();
-    CHECK(dump(picture) == "layer 10 20 14 24 isolated\n  transform 1 0 0 1 10 20\n    shape rect 0 0 4 4 color 1 0 0 1\n");
+    prDrawPushLayer(p.list, &isolated);
+    pushTranslate(p.list, PrVec2{10, 20});
+    rect(p.list, PrRect{0, 0, 4, 4}, {.color = kRed});
+    prDrawPop(p.list);
+    prDrawPop(p.list);
+    const PrDrawList* list = p.freeze();
+    CHECK(dump(list) == "layer 10 20 14 24 isolated\n  transform 1 0 0 1 10 20\n    shape rect 0 0 4 4 color 1 0 0 1\n");
     // An operator that changes what lies outside the contents does not, and covers whatever it is clipped to.
     PrDrawLayer copy = prDrawLayerDefault();
     copy.composite = PrDrawComposite_Copy;
-    prDrawPushLayer(p.recorder, &copy);
-    rect(p.recorder, PrRect{0, 0, 4, 4}, {.color = kRed});
-    prDrawPop(p.recorder);
-    picture = p.finish();
-    CHECK(prRectIsEmpty(prDrawItemLayer(firstItem(picture))->bounds));
-    CHECK(prDrawPictureFacts(picture).unbounded);
+    prDrawPushLayer(p.list, &copy);
+    rect(p.list, PrRect{0, 0, 4, 4}, {.color = kRed});
+    prDrawPop(p.list);
+    list = p.freeze();
+    CHECK(prRectIsEmpty(prDrawItemLayer(firstItem(list))->bounds));
+    CHECK(prDrawListFacts(list).unbounded);
     // With bounds, it covers them, even with no contents.
     copy.bounds = PrRect{0, 0, 8, 8};
-    prDrawPushLayer(p.recorder, &copy);
-    prDrawPop(p.recorder);
-    picture = p.finish();
-    CHECK(!prDrawPictureFacts(picture).unbounded);
-    CHECK(same(prDrawPictureFacts(picture).bounds, PrRect{0, 0, 8, 8}));
+    prDrawPushLayer(p.list, &copy);
+    prDrawPop(p.list);
+    list = p.freeze();
+    CHECK(!prDrawListFacts(list).unbounded);
+    CHECK(same(prDrawListFacts(list).bounds, PrRect{0, 0, 8, 8}));
     // A clip in the target's pixels, which need not be the layer's space, does not cut the contents' bounds.
     PrDrawLayer faded = prDrawLayerDefault();
     faded.opacity = 0.5f;
-    prDrawPushLayer(p.recorder, &faded);
+    prDrawPushLayer(p.list, &faded);
     PrDrawClip target{.geometry = prDrawGeometryRect(PrRect{0, 0, 105, 105}), .target = true};
-    prDrawPushClip(p.recorder, target);
-    rect(p.recorder, PrRect{100, 100, 120, 130}, {.color = kRed});
-    prDrawPop(p.recorder);
-    prDrawPop(p.recorder);
-    picture = p.finish();
-    CHECK(same(prDrawItemLayer(firstItem(picture))->bounds, PrRect{100, 100, 120, 130}));
+    prDrawPushClip(p.list, target);
+    rect(p.list, PrRect{100, 100, 120, 130}, {.color = kRed});
+    prDrawPop(p.list);
+    prDrawPop(p.list);
+    list = p.freeze();
+    CHECK(same(prDrawItemLayer(firstItem(list))->bounds, PrRect{100, 100, 120, 130}));
 }
 
 TEST_CASE("a layer that draws nothing is removed with its contents") {
-    Pictures p;
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {.color = kRed});
+    Lists p;
+    rect(p.list, PrRect{0, 0, 1, 1}, {.color = kRed});
     PrDrawLayer transparent = prDrawLayerDefault();
     transparent.opacity = 0;
-    prDrawPushLayer(p.recorder, &transparent);
-    rect(p.recorder, PrRect{0, 0, 4, 4}, {.color = kRed});
-    prDrawPop(p.recorder);
+    prDrawPushLayer(p.list, &transparent);
+    rect(p.list, PrRect{0, 0, 4, 4}, {.color = kRed});
+    prDrawPop(p.list);
     PrDrawLayer isolated = prDrawLayerDefault();
     isolated.isolated = true;
-    prDrawPushLayer(p.recorder, &isolated);
-    pushClipRect(p.recorder, PrRect{0, 0, 0, 0}, PrDrawEdges_Snapped);
-    rect(p.recorder, PrRect{0, 0, 4, 4}, {.color = kRed});
-    prDrawPop(p.recorder);
-    prDrawPop(p.recorder);
-    CHECK(dump(p.finish()) == "shape rect 0 0 1 1 color 1 0 0 1\n");
+    prDrawPushLayer(p.list, &isolated);
+    pushClipRect(p.list, PrRect{0, 0, 0, 0}, PrDrawEdges_Snapped);
+    rect(p.list, PrRect{0, 0, 4, 4}, {.color = kRed});
+    prDrawPop(p.list);
+    prDrawPop(p.list);
+    CHECK(dump(p.freeze()) == "shape rect 0 0 1 1 color 1 0 0 1\n");
 
     // A transparent child of a knockout layer still knocks out what its siblings drew.
     PrDrawLayer knockout = prDrawLayerDefault();
     knockout.knockout = true;
-    prDrawPushLayer(p.recorder, &knockout);
-    prDrawPushLayer(p.recorder, &transparent);
-    rect(p.recorder, PrRect{0, 0, 4, 4}, {.color = kRed});
-    prDrawPop(p.recorder);
-    prDrawPop(p.recorder);
-    const PrDrawPicture* picture = p.finish();
-    CHECK(countItems(prDrawPictureItems(picture)) == 3);
-    CHECK((prDrawPictureFacts(picture).flags & PrDrawPictureFlag_ReadsDestination) != 0);
+    prDrawPushLayer(p.list, &knockout);
+    prDrawPushLayer(p.list, &transparent);
+    rect(p.list, PrRect{0, 0, 4, 4}, {.color = kRed});
+    prDrawPop(p.list);
+    prDrawPop(p.list);
+    const PrDrawList* list = p.freeze();
+    CHECK(countItems(prDrawListItems(list)) == 3);
+    CHECK((prDrawListFacts(list).flags & PrDrawListFlag_ReadsDestination) != 0);
 
     // What a removed layer referenced is released at once.
     PrTexture* texture = hostTexture(7, PrUVec2{1, 1});
     PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, PrRect{0, 0, 1, 1}, 0), PrRect{0, 0, 4, 4},
         PrDrawSampling_Linear);
-    prDrawPushLayer(p.recorder, &transparent);
-    rect(p.recorder, PrRect{0, 0, 4, 4}, {.brush = &brush});
+    prDrawPushLayer(p.list, &transparent);
+    rect(p.list, PrRect{0, 0, 4, 4}, {.brush = &brush});
     CHECK(prTextureReferences(texture) == 2);
-    prDrawPop(p.recorder);
+    prDrawPop(p.list);
     CHECK(prTextureReferences(texture) == 1);
     // And the next item in the same brush holds it again.
-    rect(p.recorder, PrRect{0, 0, 4, 4}, {.brush = &brush});
-    picture = p.finish();
-    CHECK(prDrawItemBrush(firstItem(picture))->image.source.texture == texture);
+    rect(p.list, PrRect{0, 0, 4, 4}, {.brush = &brush});
+    list = p.freeze();
+    CHECK(prDrawItemBrush(firstItem(list))->image.source.texture == texture);
     CHECK(prTextureReferences(texture) == 2);
     prTextureRelease(texture);
 }
@@ -633,16 +635,16 @@ TEST_CASE("a layer's result spreads past its contents by its filter's spread, wi
     const PrDrawFilter* regionFlood = filterOf(flood, PrRect{50, 60, 70, 80});
     // Records the layer over a rect, and returns its facts.
     auto record = [](const PrDrawLayer& layer) {
-        Pictures p;
-        prDrawPushLayer(p.recorder, &layer);
-        rect(p.recorder, PrRect{100, 100, 120, 130}, {.color = kRed});
-        prDrawPop(p.recorder);
-        return prDrawPictureFacts(p.finish());
+        Lists p;
+        prDrawPushLayer(p.list, &layer);
+        rect(p.list, PrRect{100, 100, 120, 130}, {.color = kRed});
+        prDrawPop(p.list);
+        return prDrawListFacts(p.freeze());
     };
     // The shadow moves right and up, and blurs by four sigmas.
     PrDrawLayer l = prDrawLayerDefault();
     l.filter = shadows;
-    PrDrawPictureFacts facts = record(l);
+    PrDrawListFacts facts = record(l);
     REQUIRE(!facts.unbounded);
     CHECK(facts.bounds.left == doctest::Approx(100 - 8));
     CHECK(facts.bounds.top == doctest::Approx(100 - 6 - 8));
@@ -667,36 +669,36 @@ TEST_CASE("a layer's result spreads past its contents by its filter's spread, wi
     facts = record(behind);
     CHECK(facts.bounds.left == doctest::Approx(50));
     CHECK(facts.bounds.right == doctest::Approx(120));
-    CHECK((facts.flags & PrDrawPictureFlag_ReadsBackdrop) != 0);
+    CHECK((facts.flags & PrDrawListFlag_ReadsBackdrop) != 0);
     behind.backdrop = shadows;
     facts = record(behind);
     REQUIRE(!facts.unbounded);
     CHECK(facts.bounds.left == doctest::Approx(100));
     CHECK(facts.bounds.right == doctest::Approx(120));
     // A layer holds its filters.
-    Pictures p;
-    prDrawPushLayer(p.recorder, &l);
-    prDrawPop(p.recorder);
+    Lists p;
+    prDrawPushLayer(p.list, &l);
+    prDrawPop(p.list);
     prDrawFilterRelease(floods);
-    const PrDrawPicture* picture = p.finish();
-    CHECK(prDrawFilterNodeCount(prDrawItemLayer(firstItem(picture))->filter) == 1);
+    const PrDrawList* list = p.freeze();
+    CHECK(prDrawFilterNodeCount(prDrawItemLayer(firstItem(list))->filter) == 1);
     prDrawFilterRelease(shadows);
     prDrawFilterRelease(cut);
     prDrawFilterRelease(regionFlood);
 }
 
-TEST_CASE("a backdrop reads beneath the picture unless a backdrop root holds it") {
+TEST_CASE("a backdrop reads beneath the list unless a backdrop root holds it") {
     PrDrawFilterNode node{.kind = PrDrawFilterKind_Offset, .inputs = {PrDrawFilterInput_Backdrop}};
     const PrDrawFilter* filter = filterOf(node, PrRect{0, 0, 10, 10});
     PrDrawLayer inner = prDrawLayerDefault();
     inner.backdrop = filter;
     auto reads = [&](const PrDrawLayer& outer) {
-        Pictures p;
-        prDrawPushLayer(p.recorder, &outer);
-        prDrawPushLayer(p.recorder, &inner);
-        prDrawPop(p.recorder);
-        prDrawPop(p.recorder);
-        return (prDrawPictureFacts(p.finish()).flags & PrDrawPictureFlag_ReadsBackdrop) != 0;
+        Lists p;
+        prDrawPushLayer(p.list, &outer);
+        prDrawPushLayer(p.list, &inner);
+        prDrawPop(p.list);
+        prDrawPop(p.list);
+        return (prDrawListFacts(p.freeze()).flags & PrDrawListFlag_ReadsBackdrop) != 0;
     };
     // A projection or isolation alone does not make a backdrop root, and opacity or the flag does.
     PrMatrix4 identity = prMatrix4Identity();
@@ -717,38 +719,38 @@ TEST_CASE("a backdrop reads beneath the picture unless a backdrop root holds it"
     projected.bounds = PrRect{0, 0, 10, 10};
     projected.projection = &identity;
     projected.backdrop = filter;
-    Pictures p;
-    prDrawPushLayer(p.recorder, &projected);
-    prDrawPop(p.recorder);
-    CHECK((prDrawPictureFacts(p.finish()).flags & PrDrawPictureFlag_ReadsBackdrop) != 0);
+    Lists p;
+    prDrawPushLayer(p.list, &projected);
+    prDrawPop(p.list);
+    CHECK((prDrawListFacts(p.freeze()).flags & PrDrawListFlag_ReadsBackdrop) != 0);
     prDrawFilterRelease(filter);
 }
 
 TEST_CASE("a layer in sRGB-linear is one layer, which reads the destination") {
-    Pictures p;
+    Lists p;
     PrDrawLayer linear = prDrawLayerDefault();
     linear.space = PrColorSpace_SrgbLinear;
     linear.blendMode = PrDrawBlendMode_Multiply;
-    prDrawPushLayer(p.recorder, &linear);
+    prDrawPushLayer(p.list, &linear);
     PrDrawLayer faded = prDrawLayerDefault();
     faded.opacity = 0.5f;
-    prDrawPushLayer(p.recorder, &faded);
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {.color = PrColor{1, 1, 1, 1}, .blendMode = PrDrawBlendMode_Screen});
-    prDrawPop(p.recorder);
-    prDrawPop(p.recorder);
-    const PrDrawPicture* picture = p.finish();
-    CHECK(dump(picture) == "layer 0 0 1 1 blend 1 linear\n  layer 0 0 1 1 opacity 0.5\n"
+    prDrawPushLayer(p.list, &faded);
+    rect(p.list, PrRect{0, 0, 1, 1}, {.color = PrColor{1, 1, 1, 1}, .blendMode = PrDrawBlendMode_Screen});
+    prDrawPop(p.list);
+    prDrawPop(p.list);
+    const PrDrawList* list = p.freeze();
+    CHECK(dump(list) == "layer 0 0 1 1 blend 1 linear\n  layer 0 0 1 1 opacity 0.5\n"
         "    shape rect 0 0 1 1 color 1 1 1 1 blend 2\n");
-    PrDrawItem outer = firstItem(picture);
+    PrDrawItem outer = firstItem(list);
     CHECK(prDrawItemLayer(outer)->space == PrColorSpace_SrgbLinear);
-    CHECK((prDrawPictureFacts(picture).flags & PrDrawPictureFlag_ReadsDestination) != 0);
+    CHECK((prDrawListFacts(list).flags & PrDrawListFlag_ReadsDestination) != 0);
     // The faded layer isolates the screen blend inside it.
     PrDrawItem fadedItem{prDrawItemChildren(outer).first};
-    CHECK((prDrawItemFacts(fadedItem).flags & PrDrawPictureFlag_ReadsDestination) == 0);
+    CHECK((prDrawItemFacts(fadedItem).flags & PrDrawListFlag_ReadsDestination) == 0);
 }
 
 TEST_CASE("a projected layer is copied and bounded by its projected plane, and holds the pixels written in it") {
-    Pictures p;
+    Lists p;
     PrMatrix4 seen = prMatrix4Perspective(100);
     PrMatrix4 tilt = prMatrix4Rotate(PrVec3{1, 0, 0}, 0.8f);
     seen = prMatrix4Concat(&tilt, &seen);
@@ -756,91 +758,90 @@ TEST_CASE("a projected layer is copied and bounded by its projected plane, and h
     PrDrawLayer layer = prDrawLayerDefault();
     layer.bounds = PrRect{-20, -20, 20, 20};
     layer.projection = &seen;
-    prDrawPushLayer(p.recorder, &layer);
-    rect(p.recorder, PrRect{-1000, -1000, 1000, 1000}, {.color = kRed});
+    prDrawPushLayer(p.list, &layer);
+    rect(p.list, PrRect{-1000, -1000, 1000, 1000}, {.color = kRed});
     PrTexture* texture = hostTexture(7, PrUVec2{1, 1});
-    prDrawPixels(p.recorder, prDrawSourceTexture(texture, PrRect{0, 0, 1, 1}, 0), PrIVec2{500, 500});
+    prDrawPixels(p.list, prDrawSourceTexture(texture, PrRect{0, 0, 1, 1}, 0), PrIVec2{500, 500});
     prTextureRelease(texture);
-    prDrawPop(p.recorder);
+    prDrawPop(p.list);
     seen.m[0][0] = 0;
-    const PrDrawPicture* picture = p.finish();
-    const PrDrawLayer* recorded = prDrawItemLayer(firstItem(picture));
+    const PrDrawList* list = p.freeze();
+    const PrDrawLayer* recorded = prDrawItemLayer(firstItem(list));
     CHECK(recorded->projection != &seen);
     CHECK(recorded->projection->m[0][0] == original.m[0][0]);
-    PrDrawPictureFacts facts = prDrawPictureFacts(picture);
+    PrDrawListFacts facts = prDrawListFacts(list);
     PrRect landed = drawProjectionBounds(&original, PrRect{-20, -20, 20, 20});
     CHECK(facts.bounds.left == doctest::Approx(landed.left));
     CHECK(facts.bounds.bottom == doctest::Approx(landed.bottom));
     CHECK(!facts.unbounded);
-    CHECK((facts.flags & PrDrawPictureFlag_WritesPixels) == 0);
+    CHECK((facts.flags & PrDrawListFlag_WritesPixels) == 0);
 }
 
 TEST_CASE("pixels are written wherever the clips are, and a source that is not valid writes none") {
-    Pictures p;
-    prDrawPixels(p.recorder, PrDrawSource{}, PrIVec2{10, 20});
-    CHECK(dump(p.finish()).isEmpty());
+    Lists p;
+    prDrawPixels(p.list, PrDrawSource{}, PrIVec2{10, 20});
+    CHECK(dump(p.freeze()).isEmpty());
     PrTexture* texture = hostTexture(7, PrUVec2{4, 4});
     PrDrawSource image = prDrawSourceTexture(texture, PrRect{0, 0, 4, 4}, 0);
     PrDrawTransform scale{.affine = PrDAffine2{2, 0, 0, 2, 100, 100}};
-    prDrawPushTransform(p.recorder, scale);
-    pushClipRect(p.recorder, PrRect{0, 0, 1, 1});
-    prDrawPixels(p.recorder, image, PrIVec2{10, 20});
-    prDrawPop(p.recorder);
-    prDrawPop(p.recorder);
+    prDrawPushTransform(p.list, scale);
+    pushClipRect(p.list, PrRect{0, 0, 1, 1});
+    prDrawPixels(p.list, image, PrIVec2{10, 20});
+    prDrawPop(p.list);
+    prDrawPop(p.list);
     prTextureRelease(texture);
-    const PrDrawPicture* picture = p.finish();
-    PrDrawPictureFacts facts = prDrawPictureFacts(picture);
+    const PrDrawList* list = p.freeze();
+    PrDrawListFacts facts = prDrawListFacts(list);
     CHECK(facts.unbounded);
-    CHECK((facts.flags & PrDrawPictureFlag_WritesPixels) != 0);
-    CHECK(!prDrawPictureMisses(picture, prAffine2Identity(), PrRect{500, 500, 501, 501}));
-    CHECK(dump(picture) == "transform 2 0 0 2 100 100\n  clip rect 0 0 1 1\n    pixels 10 20 source texture 0 0 4 4\n");
+    CHECK((facts.flags & PrDrawListFlag_WritesPixels) != 0);
+    CHECK(!prDrawListMisses(list, prAffine2Identity(), PrRect{500, 500, 501, 501}));
+    CHECK(dump(list) == "transform 2 0 0 2 100 100\n  clip rect 0 0 1 1\n    pixels 10 20 source texture 0 0 4 4\n");
 }
 
-TEST_CASE("a picture embeds another, which it holds, moved by an offset") {
-    Pictures p;
-    rect(p.recorder, PrRect{0, 0, 4, 4}, {.color = kRed});
-    prDrawPushMark(p.recorder, 3);
-    rect(p.recorder, PrRect{0, 0, 1, 1}, {.color = PrColor{1, 1, 1, 0}});
-    prDrawPop(p.recorder);
-    const PrDrawPicture* inner = prDrawRecorderFinish(p.recorder);
-    prDrawRecorderBegin(p.recorder);
-    prDrawEmbed(p.recorder, inner, PrDVec2{100, 50});
-    uint64_t id = prDrawPictureId(inner);
-    prDrawPictureRelease(inner);
-    const PrDrawPicture* outer = p.finish();
-    CHECK(prDrawPictureId(outer) != id);
+TEST_CASE("a list embeds another, which it holds, moved by an offset") {
+    Lists p;
+    rect(p.list, PrRect{0, 0, 4, 4}, {.color = kRed});
+    prDrawPushMark(p.list, 3);
+    rect(p.list, PrRect{0, 0, 1, 1}, {.color = PrColor{1, 1, 1, 0}});
+    prDrawPop(p.list);
+    const PrDrawList* inner = prDrawListFreeze(p.list);
+    p.list = prDrawListCreate();
+    prDrawEmbed(p.list, inner, PrDVec2{100, 50});
+    uint64_t id = prDrawListId(inner);
+    prDrawListRelease(inner);
+    const PrDrawList* outer = p.freeze();
+    CHECK(prDrawListId(outer) != id);
     const PrDrawItemEmbedDraw* embed = prDrawItemEmbed(firstItem(outer));
-    CHECK(prDrawPictureId(embed->picture) == id);
+    CHECK(prDrawListId(embed->list) == id);
     CHECK(embed->offset.x == 100.0);
-    CHECK(same(prDrawPictureFacts(outer).bounds, PrRect{100, 50, 104, 54}));
+    CHECK(same(prDrawListFacts(outer).bounds, PrRect{100, 50, 104, 54}));
     CHECK(dump(outer) == "embed 100 50\n  shape rect 0 0 4 4 color 1 0 0 1\n");
-    // A picture that paints nothing is not embedded.
-    const PrDrawPicture* empty = p.finish();
-    prDrawEmbed(p.recorder, empty, PrDVec2{0, 0});
-    CHECK(dump(p.finish()).isEmpty());
+    // A list that paints nothing is not embedded.
+    const PrDrawList* empty = p.freeze();
+    prDrawEmbed(p.list, empty, PrDVec2{0, 0});
+    CHECK(dump(p.freeze()).isEmpty());
 }
 
-TEST_CASE("a picture holds the textures that it draws until it is freed") {
+TEST_CASE("a list holds the textures that it draws until it is freed") {
     PrTexture* texture = hostTexture(7, PrUVec2{1, 1});
-    {
-        Pictures p;
-        PrDrawImageDraw image{.source = prDrawSourceTexture(texture, PrRect{0, 0, 1, 1}, 0), .destination = {0, 0, 4, 4}};
-        prDrawImage(p.recorder, &image, {.color = PrColor{1, 1, 1, 1}});
-        CHECK(prTextureReferences(texture) == 2);
-        const PrDrawPicture* picture = prDrawRecorderFinish(p.recorder);
-        CHECK(prDrawItemImage(firstItem(picture))->source.texture == texture);
-        prDrawPictureRelease(picture);
-        CHECK(prTextureReferences(texture) == 1);
-        // A picture begun again before it is finished is discarded, with what it holds.
-        prDrawRecorderBegin(p.recorder);
-        prDrawImage(p.recorder, &image, {.color = PrColor{1, 1, 1, 1}});
-        prDrawRecorderBegin(p.recorder);
-        CHECK(prTextureReferences(texture) == 1);
-    }
+    PrDrawImageDraw image{.source = prDrawSourceTexture(texture, PrRect{0, 0, 1, 1}, 0), .destination = {0, 0, 4, 4}};
+    PrDrawList* list = prDrawListCreate();
+    prDrawImage(list, &image, {.color = PrColor{1, 1, 1, 1}});
+    CHECK(prTextureReferences(texture) == 2);
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    CHECK(prDrawItemImage(firstItem(frozen))->source.texture == texture);
+    prDrawListRelease(frozen);
+    CHECK(prTextureReferences(texture) == 1);
+    // A list released before it is frozen is discarded, with what it holds.
+    PrDrawList* discarded = prDrawListCreate();
+    prDrawImage(discarded, &image, {.color = PrColor{1, 1, 1, 1}});
+    CHECK(prTextureReferences(texture) == 2);
+    prDrawListRelease(discarded);
+    CHECK(prTextureReferences(texture) == 1);
     prTextureRelease(texture);
 }
 
-TEST_CASE("a picture awaits the textures that had not arrived, and so do the pictures that play or sample it") {
+TEST_CASE("a list awaits the textures that had not arrived, and so do the lists that play or sample it") {
     const uint8_t texel[4] = {255, 255, 255, 255};
     const PrTextureSource* image =
         prTextureSourceCreateCopy(PrPixelView{texel, 4, {1, 1}}, PrPixelFormat_Rgba8, PrTextureAlpha_None);
@@ -848,60 +849,59 @@ TEST_CASE("a picture awaits the textures that had not arrived, and so do the pic
     PrTextureCacheDesc desc = prTextureCacheDescDefault(nullptr);
     PrTextureCache* cache = prTextureCacheCreate(&desc);
     {
-        Pictures p;
+        Lists p;
         const PrTexture* texture = nullptr;
         PrTextureCacheAsk ask = prTextureCacheAskEncoded(0);
-        CHECK(prDrawRealize(p.recorder, cache, image, ask, &texture) == PrTextureCacheState_Pending);
+        CHECK(prDrawRealize(p.list, cache, image, ask, &texture) == PrTextureCacheState_Pending);
         // An ask awaited twice is awaited once.
-        prDrawAwait(p.recorder, image, ask);
+        prDrawAwait(p.list, image, ask);
         PrDrawImageDraw drawn{.source = prDrawSourceTexture(texture, PrRect{0, 0, 1, 1}, 0), .destination = {0, 0, 4, 4}};
-        prDrawImage(p.recorder, &drawn, {.color = PrColor{1, 1, 1, 1}});
+        prDrawImage(p.list, &drawn, {.color = PrColor{1, 1, 1, 1}});
         prTextureRelease(texture);
-        const PrDrawPicture* inner = prDrawRecorderFinish(p.recorder);
-        REQUIRE(prDrawPictureAwaitedCount(inner) == 1);
-        CHECK(prDrawPictureAwaited(inner, 0).source == image);
-        prDrawRecorderBegin(p.recorder);
-        prDrawEmbed(p.recorder, inner, PrDVec2{0, 0});
-        PrDrawBrush brush = prDrawBrushImage(prDrawSourcePicture(inner, PrRect{0, 0, 4, 4}), PrRect{0, 0, 4, 4},
+        const PrDrawList* inner = prDrawListFreeze(p.list);
+        REQUIRE(prDrawListAwaitedCount(inner) == 1);
+        CHECK(prDrawListAwaited(inner, 0).source == image);
+        p.list = prDrawListCreate();
+        prDrawEmbed(p.list, inner, PrDVec2{0, 0});
+        PrDrawBrush brush = prDrawBrushImage(prDrawSourceList(inner, PrRect{0, 0, 4, 4}), PrRect{0, 0, 4, 4},
             PrDrawSampling_Linear);
-        rect(p.recorder, PrRect{0, 0, 4, 4}, {.brush = &brush});
-        const PrDrawPicture* outer = p.finish();
-        REQUIRE(prDrawPictureAwaitedCount(outer) == 1);
-        CHECK(prDrawPictureAwaited(outer, 0).source == image);
-        // A layer whose filter draws the picture awaits what it awaits.
+        rect(p.list, PrRect{0, 0, 4, 4}, {.brush = &brush});
+        const PrDrawList* outer = p.freeze();
+        REQUIRE(prDrawListAwaitedCount(outer) == 1);
+        CHECK(prDrawListAwaited(outer, 0).source == image);
+        // A layer whose filter draws the list awaits what it awaits.
         PrDrawFilterNode node{.kind = PrDrawFilterKind_Image};
-        node.image = PrDrawFilterImage{.source = prDrawSourcePicture(inner, PrRect{0, 0, 4, 4}), .rect = {0, 0, 4, 4}};
+        node.image = PrDrawFilterImage{.source = prDrawSourceList(inner, PrRect{0, 0, 4, 4}), .rect = {0, 0, 4, 4}};
         const PrDrawFilter* filter = filterOf(node);
         PrDrawLayer layer = prDrawLayerDefault();
         layer.filter = filter;
-        prDrawPushLayer(p.recorder, &layer);
-        rect(p.recorder, PrRect{0, 0, 4, 4}, {.color = kRed});
-        prDrawPop(p.recorder);
+        prDrawPushLayer(p.list, &layer);
+        rect(p.list, PrRect{0, 0, 4, 4}, {.color = kRed});
+        prDrawPop(p.list);
         prDrawFilterRelease(filter);
-        CHECK(prDrawPictureAwaitedCount(p.finish()) == 1);
-        prDrawPictureRelease(inner);
-        // A picture that awaits nothing has no asks.
-        rect(p.recorder, PrRect{0, 0, 4, 4}, {.color = kRed});
-        CHECK(prDrawPictureAwaitedCount(p.finish()) == 0);
+        CHECK(prDrawListAwaitedCount(p.freeze()) == 1);
+        prDrawListRelease(inner);
+        // A list that awaits nothing has no asks.
+        rect(p.list, PrRect{0, 0, 4, 4}, {.color = kRed});
+        CHECK(prDrawListAwaitedCount(p.freeze()) == 0);
     }
     prTextureCacheDestroy(cache);
     CHECK(prTextureSourceReferences(image) == 1);
     prTextureSourceRelease(image);
 }
 
-TEST_CASE("each picture has an id of its own and storage of its own, sized from the last") {
-    Pictures p;
+TEST_CASE("each list has an id of its own, and once frozen, storage of what it holds") {
+    Lists p;
     for (int i = 0; i < 1000; ++i)
-        rect(p.recorder, PrRect{0, 0, float(i + 1), 1}, {.color = kRed});
-    const PrDrawPicture* first = p.finish();
+        rect(p.list, PrRect{0, 0, float(i + 1), 1}, {.color = kRed});
+    const PrDrawList* first = p.freeze();
     for (int i = 0; i < 1000; ++i)
-        rect(p.recorder, PrRect{0, 0, float(i + 1), 1}, {.color = kRed});
-    const PrDrawPicture* second = p.finish();
-    CHECK(prDrawPictureId(first) != prDrawPictureId(second));
+        rect(p.list, PrRect{0, 0, float(i + 1), 1}, {.color = kRed});
+    const PrDrawList* second = p.freeze();
+    CHECK(prDrawListId(first) != prDrawListId(second));
     CHECK(dump(first) == dump(second));
-    // The second picture started with the storage that the first ended with, and did not grow.
-    CHECK(prDrawPictureBytes(second) <= prDrawPictureBytes(first));
-    CHECK(prDrawPictureBytes(second) < 1000 * 48);
+    CHECK(prDrawListBytes(second) == prDrawListBytes(first));
+    CHECK(prDrawListBytes(second) < 1000 * 48);
 }
 
 TEST_CASE("glyphs are copied, moved by their origin, and bounded by their cells") {
@@ -919,26 +919,26 @@ TEST_CASE("glyphs are copied, moved by their origin, and bounded by their cells"
         .text = {text, 2},
         .clusters = clusters,
     };
-    Pictures p;
-    prDrawGlyphs(p.recorder, &run, PrVec2{100, 50}, {.color = kRed});
+    Lists p;
+    prDrawGlyphs(p.list, &run, PrVec2{100, 50}, {.color = kRed});
     glyphs[0].position.x = 7;
     prFontRelease(font);
-    const PrDrawPicture* picture = p.finish();
-    const PrFontGlyphRun* copy = &prDrawItemGlyphs(firstItem(picture))->run;
+    const PrDrawList* list = p.freeze();
+    const PrFontGlyphRun* copy = &prDrawItemGlyphs(firstItem(list))->run;
     CHECK(copy->glyphs != glyphs);
     CHECK(copy->glyphs[0].position.x == 100);
     CHECK(copy->glyphs[1].position.x == 110);
     CHECK(copy->text.data != text);
     CHECK(copy->clusters[1] == 1);
-    PrRect bounds = prDrawPictureFacts(picture).bounds;
+    PrRect bounds = prDrawListFacts(list).bounds;
     CHECK(bounds.left <= 100);
     CHECK(bounds.top < 50 - 10);
     CHECK(bounds.bottom > 50);
     CHECK(bounds.right > 110);
     // The item holds the run's bounds, which its facts are, and no glyph of an outline font paints itself.
-    CHECK(same(prDrawItemGlyphs(firstItem(picture))->bounds, bounds));
-    CHECK(prDrawItemGlyphs(firstItem(picture))->flags == 0);
-    CHECK(dump(picture) == "glyphs 2 size 20 at 100 50 color 1 0 0 1\n");
+    CHECK(same(prDrawItemGlyphs(firstItem(list))->bounds, bounds));
+    CHECK(prDrawItemGlyphs(firstItem(list))->flags == 0);
+    CHECK(dump(list) == "glyphs 2 size 20 at 100 50 color 1 0 0 1\n");
 }
 
 TEST_CASE("a run holds whether a glyph of it paints itself, and a stroke grows its facts and not its bounds") {
@@ -955,14 +955,14 @@ TEST_CASE("a run holds whether a glyph of it paints itself, and a stroke grows i
     PrFontGlyphRun run{.font = emoji, .size = 20, .glyphs = glyphs, .glyphCount = 1};
     PrDrawStroke stroke = prDrawStrokeDefault();
     stroke.shape.width = 4;
-    Pictures p;
-    prDrawGlyphs(p.recorder, &run, PrVec2{0, 0}, {.color = kRed});
+    Lists p;
+    prDrawGlyphs(p.list, &run, PrVec2{0, 0}, {.color = kRed});
     run.glyphCount = 2;
-    prDrawGlyphs(p.recorder, &run, PrVec2{0, 0}, {.color = kRed});
-    prDrawGlyphs(p.recorder, &run, PrVec2{0, 0}, {.color = kRed, .stroke = &stroke});
+    prDrawGlyphs(p.list, &run, PrVec2{0, 0}, {.color = kRed});
+    prDrawGlyphs(p.list, &run, PrVec2{0, 0}, {.color = kRed, .stroke = &stroke});
     prFontRelease(emoji);
-    const PrDrawPicture* picture = p.finish();
-    PrDrawItem item = firstItem(picture);
+    const PrDrawList* list = p.freeze();
+    PrDrawItem item = firstItem(list);
     CHECK(prDrawItemGlyphs(item)->flags == 0);
     item = prDrawItemNext(item);
     CHECK(prDrawItemGlyphs(item)->flags == PrDrawGlyphsFlag_Painted);
@@ -974,20 +974,20 @@ TEST_CASE("a run holds whether a glyph of it paints itself, and a stroke grows i
 }
 
 TEST_CASE("a border records the sides that paint, and sides in an equal brush share it") {
-    Pictures p;
+    Lists p;
     PrDrawColorStop stops[] = {{.offset = 0, .color = kRed}, {.offset = 1, .color = PrColor{0, 0, 1, 1}}};
     PrDrawBrush brush = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{10, 0}, stops, 2);
     PrDrawBorder border{.shape = {.rect = {0, 0, 10, 10}}};
-    prDrawBorder(p.recorder, &border, {});
+    prDrawBorder(p.list, &border, {});
     for (PrDrawBorderSide& side : border.sides)
         side = PrDrawBorderSide{.width = 1, .style = PrDrawBorderStyle_Solid, .brush = &brush};
-    prDrawBorder(p.recorder, &border, {.edges = PrDrawEdges_Snapped});
-    const PrDrawPicture* picture = p.finish();
-    PrDrawItem item = firstItem(picture);
-    CHECK(prDrawItemNext(item).record == prDrawPictureItems(picture).last);
+    prDrawBorder(p.list, &border, {.edges = PrDrawEdges_Snapped});
+    const PrDrawList* list = p.freeze();
+    PrDrawItem item = firstItem(list);
+    CHECK(prDrawItemNext(item).record == prDrawListItems(list).last);
     const PrDrawBorder* recorded = prDrawItemBorder(item);
     CHECK(recorded->sides[0].brush != &brush);
     CHECK(recorded->sides[0].brush == recorded->sides[3].brush);
     CHECK(prDrawItemEdges(item) == PrDrawEdges_Snapped);
-    CHECK(same(prDrawPictureFacts(picture).bounds, PrRect{0, 0, 10, 10}));
+    CHECK(same(prDrawListFacts(list).bounds, PrRect{0, 0, 10, 10}));
 }

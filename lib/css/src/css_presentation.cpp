@@ -8319,7 +8319,7 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
                     (content.kind == PrLayoutContentKind_Image &&
                         (content.image != picture || content.upright != drawing.oriented ||
                             !prTextureTimelineEqual(&content.timeline, &element->state->timeline))) ||
-                    content.kind == PrLayoutContentKind_Picture || (content.kind == PrLayoutContentKind_Painter) != painted ||
+                    content.kind == PrLayoutContentKind_DrawList || (content.kind == PrLayoutContentKind_Painter) != painted ||
                     (content.kind == PrLayoutContentKind_Painter && !domIsOuterSvg(element) &&
                         (content.painter.context != vector.context ||
                             content.revision != element->state->vectorRevision)))

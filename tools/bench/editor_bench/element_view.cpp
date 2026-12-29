@@ -440,17 +440,17 @@ void buildProjectPanel(ElementEditor& editor, PrLayoutNode parent) {
 
 // Draws the viewport's grid over its content box. Its context is the grid's state, so that a change of it changes the
 // content.
-void paintGrid(void* context, PrVec2 size, PrDrawRecorder* recorder) {
+void paintGrid(void* context, PrVec2 size, PrDrawList* list) {
     bool grid = *static_cast<const bool*>(context);
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, size.x, size.y}),
+    prDrawShape(list, prDrawGeometryRect(PrRect{0, 0, size.x, size.y}),
         {.color = PrColor{5 / 255.0f, 6 / 255.0f, 7 / 255.0f, 1}});
     if (!grid)
         return;
     PrColor line{0.16f, 0.18f, 0.22f, 1};
     for (float x = 24; x < size.x; x += 24)
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{x, 0, x + 1, size.y}), {.color = line});
+        prDrawShape(list, prDrawGeometryRect(PrRect{x, 0, x + 1, size.y}), {.color = line});
     for (float y = 24; y < size.y; y += 24)
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{0, y, size.x, y + 1}), {.color = line});
+        prDrawShape(list, prDrawGeometryRect(PrRect{0, y, size.x, y + 1}), {.color = line});
 }
 
 constexpr bool kGridOn = true;

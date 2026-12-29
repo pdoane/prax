@@ -1,7 +1,7 @@
 // Tests of the display shader on the platform's GPU.
 
 #include "pr/draw_display.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_select.h"
 #include "pr/float.h"
 #include "pr/gpu.h"
@@ -243,13 +243,11 @@ TEST_CASE("a frame renders a play over its clear color, mapped where the swap ch
     PrGpuTexture mapped{};
     PrUVec2 extent{8, 4};
     // The picture covers the left half in white, over a clear of opaque black.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrDrawGeometry half = prDrawGeometryRect(PrRect{0, 0, 4, 4});
-    prDrawShape(recorder, half, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
-    PrDrawPlay play{.picture = picture};
+    prDrawShape(list, half, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    PrDrawPlay play{.list = frozen};
     auto render = [&](PrGpuFormat format, PrGpuSwapChainInfo info, const PrDrawPlay* drawn, float* left, float* right) {
         PrGpuTextureDesc desc = prGpuTextureDesc2d(format, extent,
             PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
@@ -287,7 +285,7 @@ TEST_CASE("a frame renders a play over its clear color, mapped where the swap ch
     // Without a play, the frame is its clear color.
     render(PrGpuFormat_Rgba8, PrGpuSwapChainInfo{.format = PrGpuFormat_Rgba8}, nullptr, &left, &right);
     CHECK(left < 0.01f);
-    prDrawPictureRelease(picture);
+    prDrawListRelease(frozen);
     prGpuTextureRelease(device, mapped);
     prDrawDisplayDestroy(display);
     prDrawFrameDestroy(drawFrame);

@@ -176,7 +176,7 @@ void releaseKind(LayoutTree* tree, LayoutTreeNode& n) {
     }
     if (n.kind == PrLayoutNodeKind_Replaced) {
         LayoutReplaced& replaced = tree->replaced.data[n.replaced];
-        prDrawPictureRelease(replaced.content);
+        prDrawListRelease(replaced.content);
         prTextureSourceRelease(replaced.image);
         prLayoutPainterRelease(replaced.painter);
         freePathParts(replaced.path);
@@ -276,7 +276,7 @@ void freeSubtree(LayoutTree* tree, LayoutNodeIndex node) {
             continue;
         layoutCacheRetire(tree->cache, tree->roots.data[i].fragment);
         layoutFragmentRelease(tree->roots.data[i].fragment);
-        prDrawPictureRelease(tree->roots.data[i].drawing);
+        prDrawListRelease(tree->roots.data[i].drawing);
         prLayoutSceneRelease(tree->roots.data[i].scene);
         tree->roots.erase(i);
         break;
@@ -683,7 +683,7 @@ bool takeRoots(LayoutTree* tree, const PrLayoutRoot* PR_NULLABLE roots, uint32_t
             continue;
         layoutCacheRetire(tree->cache, old.fragment);
         layoutFragmentRelease(old.fragment);
-        prDrawPictureRelease(old.drawing);
+        prDrawListRelease(old.drawing);
         prLayoutSceneRelease(old.scene);
         changed = true;
     }
@@ -1670,7 +1670,7 @@ void layoutTreeSetKey(LayoutTree* tree, LayoutNodeIndex index, uint64_t key) {
 
 void layoutTreeRepaintContent(LayoutTree* tree, LayoutNodeIndex replaced, uint32_t paints) {
     LayoutReplaced& r = layoutReplaced(tree, replaced);
-    prDrawPictureRelease(r.content);
+    prDrawListRelease(r.content);
     r.content = nullptr;
     nodeAt(tree, replaced).paintChanged = paints;
     for (uint32_t at = replaced; at != kPrLayoutNodeNone;) {
@@ -1964,7 +1964,7 @@ void prLayoutTreeDestroy(PrLayoutTree* PR_NULLABLE tree) {
     layoutFragmentRelease(t->fragment);
     for (uint32_t i = 0; i < t->roots.count; ++i) {
         layoutFragmentRelease(t->roots.data[i].fragment);
-        prDrawPictureRelease(t->roots.data[i].drawing);
+        prDrawListRelease(t->roots.data[i].drawing);
         prLayoutSceneRelease(t->roots.data[i].scene);
     }
     t->roots.reset();
@@ -2441,10 +2441,10 @@ void prLayoutNodeSetContent(PrLayoutTree* tree, PrLayoutNode replaced, const PrL
     LayoutTree* t = tree;
     uint32_t index = layoutNodeIndex(t, replaced);
     LayoutReplaced& r = layoutReplaced(t, index);
-    const PrDrawPicture* picture = content->kind == PrLayoutContentKind_Picture ? content->picture : nullptr;
-    PR_ASSERT(content->kind != PrLayoutContentKind_Picture || picture != nullptr);
-    if (picture != nullptr)
-        prDrawPictureRetain(picture);
+    const PrDrawList* list = content->kind == PrLayoutContentKind_DrawList ? content->list : nullptr;
+    PR_ASSERT(content->kind != PrLayoutContentKind_DrawList || list != nullptr);
+    if (list != nullptr)
+        prDrawListRetain(list);
     const PrTextureSource* image = content->kind == PrLayoutContentKind_Image ? content->image : nullptr;
     PR_ASSERT(content->kind != PrLayoutContentKind_Image || image != nullptr);
     if (image != nullptr)
@@ -2484,9 +2484,9 @@ void prLayoutNodeSetContent(PrLayoutTree* tree, PrLayoutNode replaced, const PrL
     r.still = image != nullptr && content->still;
     r.timeline = image != nullptr ? content->timeline : PrTextureTimeline{};
     r.upright = image != nullptr && content->upright;
-    prDrawPictureRelease(r.content);
+    prDrawListRelease(r.content);
     r.contentKind = content->kind;
-    r.content = picture;
+    r.content = list;
     r.embed = content->kind == PrLayoutContentKind_Embed ? content->embed : 0;
     r.revision = content->revision;
     r.text = content->text;
@@ -2507,8 +2507,8 @@ PrLayoutContent prLayoutNodeContent(const PrLayoutTree* tree, PrLayoutNode repla
     content.revision = n.revision;
     content.text = n.text;
     content.textContext = n.textContext;
-    if (n.contentKind == PrLayoutContentKind_Picture) {
-        content.picture = n.content;
+    if (n.contentKind == PrLayoutContentKind_DrawList) {
+        content.list = n.content;
     } else if (n.contentKind == PrLayoutContentKind_Painter) {
         content.painter = n.painter;
     } else if (n.contentKind == PrLayoutContentKind_Embed) {
@@ -2533,7 +2533,7 @@ void prLayoutNodeInvalidateContent(PrLayoutTree* tree, PrLayoutNode replaced) {
     LayoutReplaced& r = layoutReplaced(t, index);
     if (r.contentKind != PrLayoutContentKind_Painter)
         return;
-    prDrawPictureRelease(r.content);
+    prDrawListRelease(r.content);
     r.content = nullptr;
     nodeAt(t, index).paintChanged = t->paint.paints;
     markPainted(t, index, false);
@@ -2600,7 +2600,7 @@ bool prLayoutTreeRepaintPainters(PrLayoutTree* tree) {
         if (n.kind == PrLayoutNodeKind_Replaced) {
             LayoutReplaced& r = t->replaced.data[n.replaced];
             if (r.contentKind == PrLayoutContentKind_Painter && contains(r.painter.context)) {
-                prDrawPictureRelease(r.content);
+                prDrawListRelease(r.content);
                 r.content = nullptr;
                 n.paintChanged = t->paint.paints;
                 markPainted(t, i, false);

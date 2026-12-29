@@ -106,9 +106,9 @@ PrDrawPaint paintOf(PrColor color) {
     return paint;
 }
 
-void fill(PrDrawRecorder* recorder, float left, float top, float right, float bottom, PrColor color) {
+void fill(PrDrawList* list, float left, float top, float right, float bottom, PrColor color) {
     if (right > left && bottom > top)
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{left, top, right, bottom}), paintOf(color));
+        prDrawShape(list, prDrawGeometryRect(PrRect{left, top, right, bottom}), paintOf(color));
 }
 
 // Rounds lengths in px to whole target pixels.
@@ -135,7 +135,7 @@ struct BoxAxis {
 };
 
 // Records the arms of a box-drawing character, packed as `arms` does.
-void drawBox(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint8_t value, PrRect rect, PrColor color) {
+void drawBox(const TerminalDrawer* drawer, PrDrawList* list, uint8_t value, PrRect rect, PrColor color) {
     PixelGrid p{drawer->pixelRatio};
     float light = p.atLeastOne(drawer->metrics.underlineThickness);
     float heavy = 2 * light;
@@ -193,18 +193,18 @@ void drawBox(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint8_t val
             float t = thickness(arm);
             float y = down.single(p, t);
             if (toRight)
-                fill(recorder, jointLeft, y, rect.right, y + t, color);
+                fill(list, jointLeft, y, rect.right, y + t, color);
             else
-                fill(recorder, rect.left, y, jointRight, y + t, color);
+                fill(list, rect.left, y, jointRight, y + t, color);
         } else if (arm == Arm_Double) {
             float lines[2] = {doubleY, doubleY + 2 * light};
             bool sideArms[2] = {up != Arm_None, below != Arm_None};
             for (uint32_t k = 0; k < 2; ++k) {
                 float offset = doubleStart(sideArms[k], opposite != Arm_None, sideArms[1 - k]);
                 if (toRight)
-                    fill(recorder, centerX + offset, lines[k], rect.right, lines[k] + light, color);
+                    fill(list, centerX + offset, lines[k], rect.right, lines[k] + light, color);
                 else
-                    fill(recorder, rect.left, lines[k], centerX - offset, lines[k] + light, color);
+                    fill(list, rect.left, lines[k], centerX - offset, lines[k] + light, color);
             }
         }
     }
@@ -218,48 +218,48 @@ void drawBox(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint8_t val
             float t = thickness(arm);
             float x = across.single(p, t);
             if (toBottom)
-                fill(recorder, x, jointTop, x + t, rect.bottom, color);
+                fill(list, x, jointTop, x + t, rect.bottom, color);
             else
-                fill(recorder, x, rect.top, x + t, jointBottom, color);
+                fill(list, x, rect.top, x + t, jointBottom, color);
         } else if (arm == Arm_Double) {
             float lines[2] = {doubleX, doubleX + 2 * light};
             bool sideArms[2] = {left != Arm_None, right != Arm_None};
             for (uint32_t k = 0; k < 2; ++k) {
                 float offset = doubleStart(sideArms[k], opposite != Arm_None, sideArms[1 - k]);
                 if (toBottom)
-                    fill(recorder, lines[k], centerY + offset, lines[k] + light, rect.bottom, color);
+                    fill(list, lines[k], centerY + offset, lines[k] + light, rect.bottom, color);
                 else
-                    fill(recorder, lines[k], rect.top, lines[k] + light, centerY - offset, color);
+                    fill(list, lines[k], rect.top, lines[k] + light, centerY - offset, color);
             }
         }
     }
 }
 
 // Records a block element of U+2580 to U+259F, which fills part of the cell or shades all of it.
-bool drawBlock(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint32_t codePoint, PrRect rect, PrColor color) {
+bool drawBlock(const TerminalDrawer* drawer, PrDrawList* list, uint32_t codePoint, PrRect rect, PrColor color) {
     PixelGrid p{drawer->pixelRatio};
     float width = rect.right - rect.left;
     float height = rect.bottom - rect.top;
     auto x = [&](float fraction) { return rect.left + p.snap(width * fraction); };
     auto y = [&](float fraction) { return rect.top + p.snap(height * fraction); };
     if (codePoint == 0x2580) {
-        fill(recorder, rect.left, rect.top, rect.right, y(0.5f), color);
+        fill(list, rect.left, rect.top, rect.right, y(0.5f), color);
     } else if (codePoint >= 0x2581 && codePoint <= 0x2588) {
         // Lower blocks, from one eighth of the cell to all of it.
-        fill(recorder, rect.left, y(1 - float(codePoint - 0x2580) / 8), rect.right, rect.bottom, color);
+        fill(list, rect.left, y(1 - float(codePoint - 0x2580) / 8), rect.right, rect.bottom, color);
     } else if (codePoint >= 0x2589 && codePoint <= 0x258f) {
         // Left blocks, from seven eighths of the cell down to one eighth.
-        fill(recorder, rect.left, rect.top, x(float(0x2590 - codePoint) / 8), rect.bottom, color);
+        fill(list, rect.left, rect.top, x(float(0x2590 - codePoint) / 8), rect.bottom, color);
     } else if (codePoint == 0x2590) {
-        fill(recorder, x(0.5f), rect.top, rect.right, rect.bottom, color);
+        fill(list, x(0.5f), rect.top, rect.right, rect.bottom, color);
     } else if (codePoint >= 0x2591 && codePoint <= 0x2593) {
         PrColor shade = color;
         shade.a *= float(codePoint - 0x2590) / 4;
-        fill(recorder, rect.left, rect.top, rect.right, rect.bottom, shade);
+        fill(list, rect.left, rect.top, rect.right, rect.bottom, shade);
     } else if (codePoint == 0x2594) {
-        fill(recorder, rect.left, rect.top, rect.right, y(0.125f), color);
+        fill(list, rect.left, rect.top, rect.right, y(0.125f), color);
     } else if (codePoint == 0x2595) {
-        fill(recorder, x(0.875f), rect.top, rect.right, rect.bottom, color);
+        fill(list, x(0.875f), rect.top, rect.right, rect.bottom, color);
     } else if (codePoint >= 0x2596 && codePoint <= 0x259f) {
         // Quadrants. Bits 0 to 3 are the upper left, upper right, lower left and lower right.
         constexpr uint8_t kQuadrants[10] = {0x4, 0x8, 0x1, 0xd, 0x9, 0x7, 0xb, 0x2, 0x6, 0xe};
@@ -267,13 +267,13 @@ bool drawBlock(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint32_t 
         float midX = x(0.5f);
         float midY = y(0.5f);
         if ((quadrants & 1) != 0)
-            fill(recorder, rect.left, rect.top, midX, midY, color);
+            fill(list, rect.left, rect.top, midX, midY, color);
         if ((quadrants & 2) != 0)
-            fill(recorder, midX, rect.top, rect.right, midY, color);
+            fill(list, midX, rect.top, rect.right, midY, color);
         if ((quadrants & 4) != 0)
-            fill(recorder, rect.left, midY, midX, rect.bottom, color);
+            fill(list, rect.left, midY, midX, rect.bottom, color);
         if ((quadrants & 8) != 0)
-            fill(recorder, midX, midY, rect.right, rect.bottom, color);
+            fill(list, midX, midY, rect.right, rect.bottom, color);
     } else {
         return false;
     }
@@ -282,7 +282,7 @@ bool drawBlock(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint32_t 
 
 // Records an arc of U+256D to U+2570. The arc is a light line that turns a quarter circle between its two arms. It is
 // centered on the same lines as drawBox, so that it meets the light lines of neighboring cells.
-void drawArc(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint32_t codePoint, PrRect rect, PrColor color) {
+void drawArc(const TerminalDrawer* drawer, PrDrawList* list, uint32_t codePoint, PrRect rect, PrColor color) {
     PixelGrid p{drawer->pixelRatio};
     float light = p.atLeastOne(drawer->metrics.underlineThickness);
     BoxAxis across{rect.left, rect.right - rect.left};
@@ -308,28 +308,28 @@ void drawArc(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint32_t co
         start = toBottom ? kPi : 0.5f * kPi;
     else
         start = toBottom ? 1.5f * kPi : 0;
-    // The arc's circle reaches past the cell. The cell clips it, so that the picture's bounds stay within the cell.
-    prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(rect)});
+    // The arc's circle reaches past the cell. The cell clips it, so that the list's bounds stay within the cell.
+    prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryRect(rect)});
     PrPath* arc = prPathCreate();
     prPathAddSector(arc, PrVec2{centerX + dx, centerY + dy}, radius - light / 2, radius + light / 2, start, 0.5f * kPi);
-    prDrawShape(recorder, prDrawGeometryPath(arc, PrPathFillRule_NonZero), paintOf(color));
+    prDrawShape(list, prDrawGeometryPath(arc, PrPathFillRule_NonZero), paintOf(color));
     prPathDestroy(arc);
-    prDrawPop(recorder);
+    prDrawPop(list);
     // The arms run straight from the ends of the arc to the cell's edges.
     if (toRight)
-        fill(recorder, centerX + radius, lineY, rect.right, lineY + light, color);
+        fill(list, centerX + radius, lineY, rect.right, lineY + light, color);
     else
-        fill(recorder, rect.left, lineY, centerX - radius, lineY + light, color);
+        fill(list, rect.left, lineY, centerX - radius, lineY + light, color);
     if (toBottom)
-        fill(recorder, lineX, centerY + radius, lineX + light, rect.bottom, color);
+        fill(list, lineX, centerY + radius, lineX + light, rect.bottom, color);
     else
-        fill(recorder, lineX, rect.top, lineX + light, centerY - radius, color);
+        fill(list, lineX, rect.top, lineX + light, centerY - radius, color);
 }
 
 // Records a Powerline separator of U+E0B0 to U+E0BF. These private-use characters separate the segments of status lines
 // and prompts. Each spans the whole cell, so that it meets the backgrounds on either side. Returns false for any other
 // code point.
-bool drawPowerline(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint32_t codePoint, PrRect rect, PrColor color) {
+bool drawPowerline(const TerminalDrawer* drawer, PrDrawList* list, uint32_t codePoint, PrRect rect, PrColor color) {
     PixelGrid p{drawer->pixelRatio};
     float middle = (rect.top + rect.bottom) / 2;
     PrDrawStroke stroke = prDrawStrokeDefault();
@@ -372,7 +372,7 @@ bool drawPowerline(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint3
         return false;
     const Figure& figure = figures[codePoint - 0xe0b0];
     // A stroke's joins and caps would spill into neighboring cells, so the cell clips every figure.
-    prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(rect)});
+    prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryRect(rect)});
     if (figure.pointCount != 0) {
         PrVec2 points[3] = {figure.points[0], figure.points[1], figure.points[2]};
         uint32_t start = 0;
@@ -386,7 +386,7 @@ bool drawPowerline(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint3
             .contourCount = 1,
             .contourCapacity = 1,
         };
-        prDrawShape(recorder, prDrawGeometryPolyline(&polyline, PrPathFillRule_NonZero),
+        prDrawShape(list, prDrawGeometryPolyline(&polyline, PrPathFillRule_NonZero),
             figure.filled ? fillPaint : strokePaint);
     } else {
         // Half ellipses, filled or outlined. They bulge right from the left edge, or left from the right edge.
@@ -395,16 +395,16 @@ bool drawPowerline(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint3
         float inset = filled ? 0 : stroke.shape.width / 2;
         PrVec2 center{right ? rect.left : rect.right, middle};
         PrVec2 radii{rect.right - rect.left - inset, (rect.bottom - rect.top) / 2 - inset};
-        prDrawShape(recorder, prDrawGeometryEllipse(center, radii), filled ? fillPaint : strokePaint);
+        prDrawShape(list, prDrawGeometryEllipse(center, radii), filled ? fillPaint : strokePaint);
     }
-    prDrawPop(recorder);
+    prDrawPop(list);
     return true;
 }
 
 // Records a braille pattern of U+2800 to U+28FF: up to eight dots in two columns of four rows. Bits 0 to 2 are the top
 // three dots of the left column, bits 3 to 5 those of the right column, and bits 6 and 7 the bottom dots of the left
 // and the right column.
-void drawBraille(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint32_t codePoint, PrRect rect, PrColor color) {
+void drawBraille(const TerminalDrawer* drawer, PrDrawList* list, uint32_t codePoint, PrRect rect, PrColor color) {
     PixelGrid p{drawer->pixelRatio};
     float width = rect.right - rect.left;
     float height = rect.bottom - rect.top;
@@ -421,7 +421,7 @@ void drawBraille(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint32_
             rect.left + p.snap(width * (float(kColumns[bit]) * 2 + 1) / 4),
             rect.top + p.snap(height * (float(kRows[bit]) * 2 + 1) / 8),
         };
-        prDrawShape(recorder, prDrawGeometryEllipse(center, PrVec2{radius, radius}), paintOf(color));
+        prDrawShape(list, prDrawGeometryEllipse(center, PrVec2{radius, radius}), paintOf(color));
     }
 }
 
@@ -495,7 +495,7 @@ PrDrawDecorationStyle decorationStyleOf(PrVtermUnderline underline) {
 
 // Records a decoration line across `columns` cells from `column`. `top` is the line's top edge and `thickness` its
 // thickness, in px.
-void decorate(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint32_t column, uint32_t columns, float top,
+void decorate(const TerminalDrawer* drawer, PrDrawList* list, uint32_t column, uint32_t columns, float top,
         float thickness, PrDrawDecorationStyle style, PrColor color) {
     float cell = drawer->metrics.cell.x;
     PrDrawDecoration decoration{
@@ -507,7 +507,7 @@ void decorate(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint32_t c
         .amplitude = thickness,
         .phase = 0,
     };
-    prDrawDecoration(recorder, &decoration, paintOf(color));
+    prDrawDecoration(list, &decoration, paintOf(color));
 }
 
 } // namespace
@@ -552,8 +552,7 @@ PrColor terminalBackground(const TerminalColors& colors) {
     return prColorFromColor8(colors.roles[colors.reverse ? PrVtermColorRole_Foreground : PrVtermColorRole_Background]);
 }
 
-bool terminalDrawRow(TerminalDrawer* drawer, PrDrawRecorder* backgrounds, PrDrawRecorder* recorder,
-        const TerminalColors& colors,
+bool terminalDrawRow(TerminalDrawer* drawer, PrDrawList* backgrounds, PrDrawList* list, const TerminalColors& colors,
         const PrVtermLine& line, uint32_t selectionStart, uint32_t selectionEnd, bool blinkHidden) {
     const PrTextGridMetrics& m = drawer->metrics;
     float cell = m.cell.x;
@@ -603,7 +602,7 @@ bool terminalDrawRow(TerminalDrawer* drawer, PrDrawRecorder* backgrounds, PrDraw
         TerminalCellColors cellColors = terminalCellColors(drawer, colors, c, selected);
         uint32_t columns = (c.flags & PrVtermCellFlag_Wide) != 0 ? 2 : 1;
         PrRect rect{float(column) * cell, 0, float(column + columns) * cell, m.cell.y};
-        if (c.clusterCount == 0 && terminalDrawShape(drawer, recorder, c.codePoint, rect, cellColors.foreground))
+        if (c.clusterCount == 0 && terminalDrawShape(drawer, list, c.codePoint, rect, cellColors.foreground))
             continue;
         drawer->cells.push(PrTextGridCell{
             .start = drawer->text.count,
@@ -629,7 +628,7 @@ bool terminalDrawRow(TerminalDrawer* drawer, PrDrawRecorder* backgrounds, PrDraw
         prTextGridSet(drawer->grid, &desc);
         for (uint32_t r = 0; r < prTextGridRunCount(drawer->grid); ++r) {
             PrFontGlyphRun run = prTextGridRun(drawer->grid, r);
-            prDrawGlyphs(recorder, &run, PrVec2{0, 0}, paintOf(drawer->groups.data[prTextGridRunGroup(drawer->grid, r)]));
+            prDrawGlyphs(list, &run, PrVec2{0, 0}, paintOf(drawer->groups.data[prTextGridRunGroup(drawer->grid, r)]));
         }
     }
 
@@ -656,7 +655,7 @@ bool terminalDrawRow(TerminalDrawer* drawer, PrDrawRecorder* backgrounds, PrDraw
             while (end < line.cellCount && (line.cells[end].flags & decoration.flag) != 0 &&
                     !isBlinkHidden(line.cells[end], blinkHidden))
                 ++end;
-            decorate(drawer, recorder, column, end - column, decoration.top, decoration.thickness,
+            decorate(drawer, list, column, end - column, decoration.top, decoration.thickness,
                 PrDrawDecorationStyle_Solid, color);
             column = end;
         }
@@ -688,14 +687,13 @@ bool terminalDrawRow(TerminalDrawer* drawer, PrDrawRecorder* backgrounds, PrDraw
         PrColor next{};
         while (end < line.cellCount && underlineAt(end, &next) == underline && sameColor(next, color))
             ++end;
-        decorate(drawer, recorder, column, end - column, m.underlineTop, m.underlineThickness,
-            decorationStyleOf(underline), color);
+        decorate(drawer, list, column, end - column, m.underlineTop, m.underlineThickness, decorationStyleOf(underline), color);
         column = end;
     }
     return blinking;
 }
 
-void terminalDrawCell(TerminalDrawer* drawer, PrDrawRecorder* recorder, const PrVtermLine& line, uint32_t column,
+void terminalDrawCell(TerminalDrawer* drawer, PrDrawList* list, const PrVtermLine& line, uint32_t column,
         PrVec2 origin, const TerminalCellColors& colors) {
     if (column >= line.cellCount)
         return;
@@ -705,7 +703,7 @@ void terminalDrawCell(TerminalDrawer* drawer, PrDrawRecorder* recorder, const Pr
     const PrTextGridMetrics& m = drawer->metrics;
     uint32_t columns = (c.flags & PrVtermCellFlag_Wide) != 0 ? 2 : 1;
     PrRect rect{origin.x, origin.y, origin.x + float(columns) * m.cell.x, origin.y + m.cell.y};
-    if (c.clusterCount == 0 && terminalDrawShape(drawer, recorder, c.codePoint, rect, colors.foreground))
+    if (c.clusterCount == 0 && terminalDrawShape(drawer, list, c.codePoint, rect, colors.foreground))
         return;
     drawer->text.clear();
     appendCluster(drawer, line, c);
@@ -724,29 +722,29 @@ void terminalDrawCell(TerminalDrawer* drawer, PrDrawRecorder* recorder, const Pr
     prTextGridSet(drawer->grid, &desc);
     for (uint32_t r = 0; r < prTextGridRunCount(drawer->grid); ++r) {
         PrFontGlyphRun run = prTextGridRun(drawer->grid, r);
-        prDrawGlyphs(recorder, &run, origin, paintOf(colors.foreground));
+        prDrawGlyphs(list, &run, origin, paintOf(colors.foreground));
     }
 }
 
-bool terminalDrawShape(const TerminalDrawer* drawer, PrDrawRecorder* recorder, uint32_t codePoint, PrRect rect, PrColor color) {
+bool terminalDrawShape(const TerminalDrawer* drawer, PrDrawList* list, uint32_t codePoint, PrRect rect, PrColor color) {
     if (codePoint >= 0x256d && codePoint <= 0x2570) {
-        drawArc(drawer, recorder, codePoint, rect, color);
+        drawArc(drawer, list, codePoint, rect, color);
         return true;
     }
     if (codePoint >= 0x2500 && codePoint <= 0x257f) {
         uint8_t value = kBoxArms[codePoint - 0x2500];
         if (value == 0)
             return false;
-        drawBox(drawer, recorder, value, rect, color);
+        drawBox(drawer, list, value, rect, color);
         return true;
     }
     if (codePoint >= 0x2580 && codePoint <= 0x259f)
-        return drawBlock(drawer, recorder, codePoint, rect, color);
+        return drawBlock(drawer, list, codePoint, rect, color);
     if (codePoint >= 0x2800 && codePoint <= 0x28ff) {
-        drawBraille(drawer, recorder, codePoint, rect, color);
+        drawBraille(drawer, list, codePoint, rect, color);
         return true;
     }
-    return drawPowerline(drawer, recorder, codePoint, rect, color);
+    return drawPowerline(drawer, list, codePoint, rect, color);
 }
 
 } // namespace pr_impl

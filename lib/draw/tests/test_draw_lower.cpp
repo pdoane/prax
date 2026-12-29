@@ -1042,13 +1042,13 @@ TEST_CASE("a list's texture is its area at its scale in target pixels, fitted wi
     CHECK(layer.y == 0);
 }
 
-TEST_CASE("a mask of a picture keeps only the part of its area that can show, and any other mask stays as it is") {
-    // The function reads only the source's kind, so any address stands for the picture.
+TEST_CASE("a mask of a list keeps only the part of its area that can show, and any other mask stays as it is") {
+    // The function reads only the source's kind, so any address stands for the list.
     const uint64_t standIn = 0;
-    const PrDrawPicture* picture = reinterpret_cast<const PrDrawPicture*>(&standIn);
+    const PrDrawList* list = reinterpret_cast<const PrDrawList*>(&standIn);
     auto maskOf = [&](PrRect area, PrDrawMaskMode mode, PrColorSpace space) {
         PrDrawBrush brush = brushOf(PrDrawBrushKind_Image, nullptr, 0);
-        brush.image.source = PrDrawSource{.kind = PrDrawSourceKind_Picture, .rect = area, .picture = picture};
+        brush.image.source = PrDrawSource{.kind = PrDrawSourceKind_List, .rect = area, .list = list};
         brush.image.tiles.tile = area;
         brush.image.tiles.x = PrDrawExtend_None;
         brush.image.tiles.y = PrDrawExtend_None;
@@ -1064,7 +1064,7 @@ TEST_CASE("a mask of a picture keeps only the part of its area that can show, an
     PrDrawMask kept = drawMaskWithin(&huge, identity, PrIRect{-20, 10, 100, 60});
     CHECK(sameRect(kept.brush.image.tiles.tile, PrRect{0, 9, 101, 61}));
     CHECK(sameRect(kept.brush.image.source.rect, PrRect{0, 9, 101, 61}));
-    CHECK(kept.brush.image.source.picture == picture);
+    CHECK(kept.brush.image.source.list == list);
     CHECK(kept.mode == PrDrawMaskMode_Luminance);
     CHECK(kept.space == PrColorSpace_SrgbLinear);
     CHECK(kept.invert);
@@ -1112,7 +1112,7 @@ TEST_CASE("a mask of a picture keeps only the part of its area that can show, an
     CHECK(mirrored.brush.image.tiles.y == PrDrawExtend_Reflect);
     PrDrawMask across = drawMaskWithin(&repeated, identity, PrIRect{390, 220, 410, 230});
     CHECK(across.brush.image.tiles.x == PrDrawExtend_Repeat);
-    // A mask that is not of a picture stays as it is.
+    // A mask that is not of a list stays as it is.
     PrDrawColorStop stops[] = {{.offset = 0, .color = PrColor{1, 1, 1, 1}}, {.offset = 1, .color = PrColor{1, 1, 1, 0}}};
     PrDrawBrush gradient = brushOf(PrDrawBrushKind_Linear, stops, 2);
     gradient.linear.end = PrVec2{10000, 0};

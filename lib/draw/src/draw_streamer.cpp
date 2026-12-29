@@ -1,7 +1,7 @@
 #include "draw/src/draw_streamer.h"
 
 #include "pr/draw_items.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/mem.h"
 #include "pr/min_max.h"
 
@@ -64,7 +64,7 @@ struct Walk {
     PrPixelFormat format;           // the target's pixel format
     bool rounds;                    // the target holds 8 bits a channel, to which colors round
     const DrawPlayIndex* PR_NULLABLE play;
-    const PrDrawPicture* PR_NULLABLE picture; // the picture whose items the walk is in
+    const PrDrawList* PR_NULLABLE list;       // the list whose items the walk is in
     const PrDrawBeneath* PR_NULLABLE beneath; // what lies beneath the target
     uint32_t beneathDrawn;                    // the surface that the host draws what lies beneath into, plus one, or
                                               // zero
@@ -77,7 +77,7 @@ struct Walk {
 
 void walkItems(Walk& w, PrDrawItems items);
 void pushClip(Walk& w, const PrDrawClip& clip);
-void walkPicture(Walk& w, const PrDrawPicture* picture, PrDVec2 offset);
+void walkList(Walk& w, const PrDrawList* list, PrDVec2 offset);
 bool brushInk(Walk& w, const PrDrawBrush& brush, PrColor color, PrAffine2 fromSurface, DrawStreamInk* out);
 
 bool readsUnder(const PrDrawLayer& layer);
@@ -88,15 +88,15 @@ DrawKeyedReader keyedOf(Walk& w) {
 }
 
 // Returns the flags of what the scope `item` holds.
-PrDrawPictureFlags insideOf(PrDrawItem item) {
-    PrDrawPictureFlags inside = 0;
+PrDrawListFlags insideOf(PrDrawItem item) {
+    PrDrawListFlags inside = 0;
     for (PrDrawItem child : prDrawItemChildren(item))
         inside |= prDrawItemFacts(child).flags;
     return inside;
 }
 
 // Returns true if nothing of what `facts` describe can show through the clips in force.
-bool misses(const Walk& w, const PrDrawPictureFacts& facts) {
+bool misses(const Walk& w, const PrDrawListFacts& facts) {
     if (prIRectIsEmpty(w.clip.box) || w.space.degenerate)
         return true;
     if (facts.unbounded)
@@ -112,7 +112,7 @@ bool misses(const Walk& w, const PrDrawPictureFacts& facts) {
 
 // Returns true if what `facts` describe, widened as misses() widens it, lies within the whole pixels of the clips in
 // force: no clip cuts or culls it.
-bool inside(const Walk& w, const PrDrawPictureFacts& facts) {
+bool inside(const Walk& w, const PrDrawListFacts& facts) {
     if (facts.unbounded)
         return false;
     if (prRectIsEmpty(facts.bounds))
@@ -124,7 +124,7 @@ bool inside(const Walk& w, const PrDrawPictureFacts& facts) {
     return prIRectContains(prIRectIntersect(w.clip.box, prIRectRoundIn(w.clip.rect)), prIRectRoundOut(device));
 }
 
-// The flags of a fragment's key: the target's colors round to 8 bits; what its picture covers lies within the clips
+// The flags of a fragment's key: the target's colors round to 8 bits; what its list covers lies within the clips
 // (inside); it draws onto a knockout layer's surface.
 constexpr uint32_t kFragmentRounds = 1 << 0;
 constexpr uint32_t kFragmentWithin = 1 << 1;
@@ -757,29 +757,29 @@ struct Retained {
 };
 
 // Returns how the plan draws the contents of the layer `item` in the walk's space, of which it needs the pixels `need`.
-// They are retained unless what they draw depends on more than the picture and the play's values: slots inside; a
-// paint, a mask or a clip in the target's pixels, which stay where they are as the surface moves; or, unless the layer
-// isolates them, a backdrop or a blend inside, which reads what lies beneath it. Nor are they where the layer reads
-// what lies beneath it, knocks out, or lies in a space of its own. Contents with keyed scopes inside are retained under
-// the values that the play gives those scopes, and no others. A Kept surface that the walk draws already is read where
-// it holds what the contents need.
+// They are retained unless what they draw depends on more than the list and the play's values: slots inside; a paint, a
+// mask or a clip in the target's pixels, which stay where they are as the surface moves; or, unless the layer isolates
+// them, a backdrop or a blend inside, which reads what lies beneath it. Nor are they where the layer reads what lies
+// beneath it, knocks out, or lies in a space of its own. Contents with keyed scopes inside are retained under the
+// values that the play gives those scopes, and no others. A Kept surface that the walk draws already is read where it
+// holds what the contents need.
 Retained retainedOf(Walk& w, PrDrawItem item, const PrDrawLayer& layer, PrIRect need) {
     Retained out{.how = DrawRetain_Transient};
-    const PrDrawPictureFlags inside = insideOf(item);
-    PrDrawPictureFlags depends = PrDrawPictureFlag_Slots | PrDrawPictureFlag_Pinned;
+    const PrDrawListFlags inside = insideOf(item);
+    PrDrawListFlags depends = PrDrawListFlag_Slots | PrDrawListFlag_Pinned;
     if (!layer.isolated && !prDrawLayerIsBackdropRoot(&layer))
-        depends |= PrDrawPictureFlag_ReadsBackdrop | PrDrawPictureFlag_ReadsDestination | PrDrawPictureFlag_Adds;
+        depends |= PrDrawListFlag_ReadsBackdrop | PrDrawListFlag_ReadsDestination | PrDrawListFlag_Adds;
     const PrDAffine2& a = w.space.daffine;
     const PrDAffine2& snap = w.space.snap;
     const double ox = prF64Floor(a.e);
     const double oy = prF64Floor(a.f);
-    if (w.picture == nullptr || w.ownSpaces != 0 || readsUnder(layer) || layer.knockout || (inside & depends) != 0 ||
+    if (w.list == nullptr || w.ownSpaces != 0 || readsUnder(layer) || layer.knockout || (inside & depends) != 0 ||
             !(prF64Abs(ox) < 1 << 22 && prF64Abs(oy) < 1 << 22))
         return out;
-    const bool valued = (inside & PrDrawPictureFlag_Keyed) != 0;
+    const bool valued = (inside & PrDrawListFlag_Keyed) != 0;
     PR_NO_PADDING_BEGIN
     struct {
-        uint64_t picture;
+        uint64_t list;
         uint64_t offset;
         uint64_t values;
         double linear[4];
@@ -787,9 +787,9 @@ Retained retainedOf(Walk& w, PrDrawItem item, const PrDrawLayer& layer, PrIRect 
         double snap[6];
         uint64_t format;
     } key{
-        .picture = prDrawPictureId(w.picture), .offset =
-            uint64_t(reinterpret_cast<const uint8_t*>(item.record) - reinterpret_cast<const uint8_t*>(w.picture)),
-            .values = valued ? drawPlayedValues(keyedOf(w), w.picture, item) : 0, .linear = {a.a, a.b, a.c, a.d},
+        .list = prDrawListId(w.list), .offset =
+            uint64_t(reinterpret_cast<const uint8_t*>(item.record) - reinterpret_cast<const uint8_t*>(w.list)),
+            .values = valued ? drawPlayedValues(keyedOf(w), w.list, item) : 0, .linear = {a.a, a.b, a.c, a.d},
             .fraction = {a.e - ox, a.f - oy}, .snap = {snap.a, snap.b, snap.c, snap.d, snap.e - ox, snap.f - oy},
             .format = uint64_t(w.format) << 1 | (w.rounds ? 1u : 0u),
     };
@@ -823,7 +823,7 @@ Retained retainedOf(Walk& w, PrDrawItem item, const PrDrawLayer& layer, PrIRect 
 // reads, which would read past what shows otherwise.
 PrIRect aroundShown(const Walk& w, PrDrawItem item, const PrDrawLayer& layer, PrIRect visible) {
     PrRect whole{};
-    if ((insideOf(item) & PrDrawPictureFlag_ReadsBackdrop) != 0 || !prDrawLayerResultArea(&layer, &whole))
+    if ((insideOf(item) & PrDrawListFlag_ReadsBackdrop) != 0 || !prDrawLayerResultArea(&layer, &whole))
         return PrIRect{};
     const PrAffine2& affine = w.space.affine;
     const PrRect device = prAffine2MapRect(affine, whole);
@@ -977,7 +977,7 @@ PrUVec2 cubicUpscale(PrAffine2 fromSurface, PrVec2 texels, PrVec2 tile) {
 
 // What an image paint samples, in the pass: its source, of which `tile` of brush space shows one copy, repeated along
 // each axis as `x` and `y` say, each copy filtered on its own if `clamped`, how it samples and limits it, and for a
-// picture, the pass's pixels that a unit of the tile covers, at which the picture renders.
+// list, the pass's pixels that a unit of the tile covers, at which the list renders.
 struct ImagePaint {
     PrDrawSource source;
     PrRect tile;
@@ -1048,10 +1048,10 @@ void viewInk(Walk& w, const ImagePaint& paint, uint32_t surface, PrAffine2 fromS
     ++w.stats.plan.draws;
 }
 
-// Writes the Image paint of a picture source to `out` (viewInk): it renders the source's rect of the picture into a
-// surface of its own (sourceSurface) at the paint's scale, whose texture is exactly its texels, so that the paint's
-// sampler extends them. Returns false if it paints nothing.
-bool pictureInk(Walk& w, const ImagePaint& paint, PrAffine2 fromSurface, PrColor16 color, DrawStreamInk* out) {
+// Writes the Image paint of a list source to `out` (viewInk): it renders the source's rect of the list into a surface
+// of its own (sourceSurface) at the paint's scale, whose texture is exactly its texels, so that the paint's sampler
+// extends them. Returns false if it paints nothing.
+bool listInk(Walk& w, const ImagePaint& paint, PrAffine2 fromSurface, PrColor16 color, DrawStreamInk* out) {
     const PrRect& area = paint.source.rect;
     const PrVec2 tileExtent{prRectWidth(paint.tile), prRectHeight(paint.tile)};
     const PrUVec2 extent = drawLayerExtent(tileExtent, PrVec2{paint.scale, paint.scale},
@@ -1063,9 +1063,9 @@ bool pictureInk(Walk& w, const ImagePaint& paint, PrAffine2 fromSurface, PrColor
     const double sx = double(extent.x) / double(prRectWidth(area));
     const double sy = double(extent.y) / double(prRectHeight(area));
     const PrDAffine2 toTexels{sx, 0, 0, sy, -double(area.left) * sx, -double(area.top) * sy};
-    const uint64_t key = drawSourceKey(paint.source.picture, area, extent, format, mipmapped);
+    const uint64_t key = drawSourceKey(paint.source.list, area, extent, format, mipmapped);
     const uint32_t surface = sourceSurface(w, extent, mipmapped, key, toTexels,
-        [&] { walkPicture(w, paint.source.picture, PrDVec2{0, 0}); });
+        [&] { walkList(w, paint.source.list, PrDVec2{0, 0}); });
     viewInk(w, paint, surface, fromSurface, color, out);
     return true;
 }
@@ -1078,8 +1078,8 @@ bool imageInk(Walk& w, const ImagePaint& paint, PrAffine2 fromSurface, PrColor16
     const PrVec2 tileExtent{prRectWidth(tile), prRectHeight(tile)};
     if (!(tileExtent.x > 0 && tileExtent.y > 0))
         return false;
-    if (paint.source.kind == PrDrawSourceKind_Picture)
-        return pictureInk(w, paint, fromSurface, color, out);
+    if (paint.source.kind == PrDrawSourceKind_List)
+        return listInk(w, paint, fromSurface, color, out);
     if (paint.source.kind != PrDrawSourceKind_Texture)
         return false;
     const DrawPlanTexture& read = drawTextureRead(w.storage, paint.source.texture);
@@ -1216,9 +1216,9 @@ bool brushInk(Walk& w, const PrDrawBrush& brush, PrColor color, PrAffine2 fromSu
     };
     if (spacing.x > 0 || spacing.y > 0)
         return spacedInk(w, brush, spacing, color, fromSurface, toSurface, out);
-    // A picture renders what the clips let through.
+    // A list renders what the clips let through.
     const PrDrawImageFill within =
-        fill.source.kind == PrDrawSourceKind_Picture ? drawImageFillWithin(&fill, toSurface, w.clip.box) : fill;
+        fill.source.kind == PrDrawSourceKind_List ? drawImageFillWithin(&fill, toSurface, w.clip.box) : fill;
     const ImagePaint paint{
         .source = within.source,
         .tile = within.tiles.tile,
@@ -1414,7 +1414,7 @@ void drawNineSlice(Walk& w, PrDrawItem item) {
             copiesOf(map.destinationY[row], map.destinationY[row + 1], map.tilesY[column], row == 1, true, nullptr);
     }
     const bool apart = copies <= kNineSliceMaxCopies;
-    // A picture's source may hold nine-slices of its own, which its walk draws while these copies are in use.
+    // A list's source may hold nine-slices of its own, which its walk draws while these copies are in use.
     RawArray<SliceSpan> xs;
     RawArray<SliceSpan> ys;
     const PrColor color = prColorFromColor16(prDrawItemColor(item));
@@ -1508,7 +1508,7 @@ void drawImage(Walk& w, PrDrawItem item) {
     if (!prAffine2Invert(w.space.affine, &fromSurface))
         return;
     const PrColor16 color = fadedOf(w, prColorFromColor16(prDrawItemColor(item)));
-    // A picture renders at the scale of its destination.
+    // A list renders at the scale of its destination.
     const PrRect& area = image.source.rect;
     const float most = prF32Max(prRectWidth(d) / prRectWidth(area), prRectHeight(d) / prRectHeight(area));
     const ImagePaint paint{
@@ -1703,7 +1703,7 @@ struct ColorRun {
     PrDrawPlanAtlasEntry entries[kColorRunMax];
     uint32_t count;
     struct Added {
-        const PrDrawPicture* picture;
+        const PrDrawList* list;
         PrAffine2 place;            // the glyph's ems to its page's pixels
         PrIRect box;                // on its page
         uint32_t page;
@@ -1752,12 +1752,12 @@ uint32_t colorPageSlot(Walk& w, const ColorRun& run, uint32_t page, uint32_t* pa
             drawStreamClear(w.stream, added.box);
             w.clip = DrawStreamClip{.rect = prRectFromIRect(added.box), .box = added.box};
             w.space = drawSpaceFromDAffine2(prDAffine2FromAffine2(added.place));
-            walkPicture(w, added.picture, PrDVec2{0, 0});
+            walkList(w, added.list, PrDVec2{0, 0});
             ++w.stats.colorGlyphsDrawn;
         }
         leaveSurface(w, entered);
-        // An entry whose picture shows a texture that holds nothing yet, as an SVG glyph's image that has not arrived,
-        // is drawn again by a later plan.
+        // An entry whose list shows a texture that holds nothing yet, as an SVG glyph's image that has not arrived, is
+        // drawn again by a later plan.
         bool waiting = false;
         for (uint32_t i = uses; i < w.storage.uses.count && !waiting; ++i) {
             PrTextureView view{};
@@ -1777,8 +1777,8 @@ uint32_t colorPageSlot(Walk& w, const ColorRun& run, uint32_t page, uint32_t* pa
     return slotOf(w, viewAdd(w, surface), false, paintKey);
 }
 
-// Draws the glyphs of `run` from the color atlas, their pictures times `alpha` as the item drawn composites, each a
-// View instance of its page's texels, after drawing those that it added into their pages, and empties it.
+// Draws the glyphs of `run` from the color atlas, their lists times `alpha` as the item drawn composites, each a View
+// instance of its page's texels, after drawing those that it added into their pages, and empties it.
 void drawColorRun(Walk& w, ColorRun& run, float alpha) {
     if (run.count == 0)
         return;
@@ -1816,10 +1816,10 @@ void drawColorRun(Walk& w, ColorRun& run, float alpha) {
     run.addedCount = 0;
 }
 
-// Returns true if the color atlas holds glyph `index` of the run, which paints itself with `picture`, in `strike`, and
+// Returns true if the color atlas holds glyph `index` of the run, which paints itself with `list`, in `strike`, and
 // adds it to `run`, drawing the run first if it is full.
 bool colorGlyph(Walk& w, const PrFontGlyphRun& glyphs, uint32_t index, const DrawGlyphStrike& strike,
-        const PrDrawPicture* picture, ColorRun& run, float alpha) {
+        const PrDrawList* list, ColorRun& run, float alpha) {
     DrawPhase phase{};
     if (!strike.phased || (w.planner.reference & PrDrawPlanReferenceFlag_Paths) != 0 ||
             !drawPhaseOf(drawGlyphOrigin(&glyphs, index, w.space.affine), strike.wholeX, strike.wholeY, &phase))
@@ -1827,7 +1827,7 @@ bool colorGlyph(Walk& w, const PrFontGlyphRun& glyphs, uint32_t index, const Dra
     if (run.count == kColorRunMax)
         drawColorRun(w, run, alpha);
     DrawColorEntry entry{};
-    if (!drawColorAtlasFind(colorAtlasOf(w), picture, strike.linear, phase, &entry))
+    if (!drawColorAtlasFind(colorAtlasOf(w), list, strike.linear, phase, &entry))
         return false;
     run.entries[run.count++] = PrDrawPlanAtlasEntry{
         .texel = entry.texel,
@@ -1841,17 +1841,17 @@ bool colorGlyph(Walk& w, const PrFontGlyphRun& glyphs, uint32_t index, const Dra
             int32_t(entry.texel.y + entry.extent.y),
         };
         run.added[run.addedCount++] = ColorRun::Added{
-            picture, drawColorEntryPlace(entry, strike.linear, phase), box, entry.page, entry.slot,
+            list, drawColorEntryPlace(entry, strike.linear, phase), box, entry.page, entry.slot,
         };
     }
     return true;
 }
 
-// Plays the picture of glyph `index` of the run, which paints itself, in `strike`, where the glyph lands
+// Plays the list of glyph `index` of the run, which paints itself, in `strike`, where the glyph lands
 // (drawGlyphLanded), times `alpha`, as the item drawn composites: in place, or where the alpha or the item's operator
 // or blend mode change how it composites, into a surface of its own that then composites as one.
-void drawGlyphPicture(Walk& w, const PrFontGlyphRun& run, uint32_t index, const DrawGlyphStrike& strike,
-        const PrDrawPicture* picture, float alpha) {
+void drawGlyphList(Walk& w, const PrFontGlyphRun& run, uint32_t index, const DrawGlyphStrike& strike,
+        const PrDrawList* list, float alpha) {
     // The run's space moved by what the phase moves the glyph by, in the pass's pixels.
     const DrawSpace outer = w.space;
     const PrAffine2& toSurface = outer.affine;
@@ -1864,10 +1864,10 @@ void drawGlyphPicture(Walk& w, const PrFontGlyphRun& run, uint32_t index, const 
             prDAffine2FromAffine2(prAffine2Concat(prDrawGlyphTransform(&run, index), prAffine2Translate(by)));
     }
     w.space = drawSpacePush(&outer, &moved);
-    const PrDrawPictureFacts facts = prDrawPictureFacts(picture);
+    const PrDrawListFacts facts = prDrawListFacts(list);
     const Blend how = w.blend;
     if (!misses(w, facts) && alpha >= 1 && how.plain()) {
-        walkPicture(w, picture, PrDVec2{0, 0});
+        walkList(w, list, PrDVec2{0, 0});
     } else if (!misses(w, facts)) {
         PrIRect box = w.clip.box;
         const PrRect device = prRectOutset(prAffine2MapRect(w.space.affine, facts.bounds), facts.reach + 1);
@@ -1876,7 +1876,7 @@ void drawGlyphPicture(Walk& w, const PrFontGlyphRun& run, uint32_t index, const 
         if (!prIRectIsEmpty(box)) {
             const uint32_t surface = surfaceAdd(w, box, PrDrawSurfaceFormat_Target, PrDrawSurfaceCause_Isolation);
             const Entered entered = enterSurface(w, surface, w.space);
-            walkPicture(w, picture, PrDVec2{0, 0});
+            walkList(w, list, PrDVec2{0, 0});
             const PrIRect held = leaveSurface(w, entered);
             compositeView(w, viewAdd(w, surface), shrunk(w, surface, box, held), alpha, kArrayMissing, how);
         }
@@ -1886,7 +1886,7 @@ void drawGlyphPicture(Walk& w, const PrFontGlyphRun& run, uint32_t index, const 
 }
 
 // Draws a glyph run. Each glyph composites on its own. A filled glyph that paints itself draws in its own colors, with
-// the item's color as the text color, opaque, times the item's alpha, from its picture; every other glyph draws its
+// the item's color as the text color, opaque, times the item's alpha, from its list; every other glyph draws its
 // outline in the item's paint, from the atlas where it holds the glyph at its phase.
 void drawGlyphs(Walk& w, PrDrawItem item) {
     const PrDrawItemGlyphsDraw& glyphs = *prDrawItemGlyphs(item);
@@ -1902,11 +1902,11 @@ void drawGlyphs(Walk& w, PrDrawItem item) {
     foreground.a = 1;
     const bool painting = stroke == nullptr && alpha > 0 && (glyphs.flags & PrDrawGlyphsFlag_Painted) != 0;
     const DrawGlyphPalette palette = painting ? drawGlyphPaletteOf(&run.palette) : DrawGlyphPalette{};
-    auto pictureOf = [&](uint32_t i) -> const PrDrawPicture* {
+    auto listOf = [&](uint32_t i) -> const PrDrawList* {
         if (!painting)
             return nullptr;
         const float pixelsPerEm = prAffine2MaxScale(prAffine2Concat(prDrawGlyphTransform(&run, i), toSurface));
-        return drawGlyphCachePicture(w.planner.glyphs, run.font, run.glyphs[i].id, pixelsPerEm, palette, foreground);
+        return drawGlyphCacheList(w.planner.glyphs, run.font, run.glyphs[i].id, pixelsPerEm, palette, foreground);
     };
     const bool aliased = prFontIsAliased(run.font);
     const DrawStreamClip outer = w.clip;
@@ -1939,11 +1939,11 @@ void drawGlyphs(Walk& w, PrDrawItem item) {
     };
     for (uint32_t i = 0; i < run.glyphCount;) {
         const DrawGlyphStrike strike = own ? drawGlyphStrike(&run, i, toSurface) : shared;
-        if (const PrDrawPicture* picture = pictureOf(i)) {
+        if (const PrDrawList* list = listOf(i)) {
             outside([&] {
-                if (!colorGlyph(w, run, i, strike, picture, colors, alpha)) {
+                if (!colorGlyph(w, run, i, strike, list, colors, alpha)) {
                     drawColorRun(w, colors, alpha);
-                    drawGlyphPicture(w, run, i, strike, picture, alpha);
+                    drawGlyphList(w, run, i, strike, list, alpha);
                 }
             });
             ++i;
@@ -1964,7 +1964,7 @@ void drawGlyphs(Walk& w, PrDrawItem item) {
             // The glyphs up to the next that paints itself draw from the atlas in batches.
             uint32_t count = own ? 1 : min(run.glyphCount - i, kGlyphBatch);
             for (uint32_t k = 1; painting && k < count; ++k) {
-                if (pictureOf(i + k) != nullptr) {
+                if (listOf(i + k) != nullptr) {
                     count = k;
                     break;
                 }
@@ -2060,7 +2060,7 @@ void borderPieces(Walk& w, const DrawBorderShape& border, bool aliased) {
     auto emit = [](void* PR_NULLABLE context, const DrawBorderPiece* piece, const PrPathPolyline* shape) {
         const Pieces& d = *static_cast<const Pieces*>(context);
         Walk& w = d.w;
-        // The ink first: a picture that a brush shows walks with the walk's polyline.
+        // The ink first: a list that a brush shows walks with the walk's polyline.
         const DrawStreamClip clip = w.clip;
         const PrRect reach = grownByPixels(prPathPolylineBounds(shape), w.space.affine, 1);
         DrawStreamInk ink{};
@@ -2110,7 +2110,7 @@ void drawShadow(Walk& w, PrDrawItem item) {
     const PrDrawShadow& shadow = *prDrawItemShadow(item);
     float reach = 0;
     PrRect area = drawShadowBounds(&shadow, &reach);
-    if (misses(w, PrDrawPictureFacts{.bounds = area, .reach = reach})) {
+    if (misses(w, PrDrawListFacts{.bounds = area, .reach = reach})) {
         ++w.stats.plan.culled;
         return;
     }
@@ -2249,16 +2249,16 @@ bool imagesCurrent(Walk& w, const DrawStreamFragment& f) {
     return true;
 }
 
-void walkPicture(Walk& w, const PrDrawPicture* picture, PrDVec2 offset) {
+void walkList(Walk& w, const PrDrawList* list, PrDVec2 offset) {
     const DrawSpace outer = w.space;
     if (offset.x != 0 || offset.y != 0)
         w.space = drawSpaceMoved(&outer, offset);
-    const PrDrawPicture* outerPicture = w.picture;
-    w.picture = picture;
-    // What a picture adds depends on the walk alone where no play's values or fills reach it, and on no clip's shape
+    const PrDrawList* outerList = w.list;
+    w.list = list;
+    // What a list adds depends on the walk alone where no play's values or fills reach it, and on no clip's shape
     // outside it: the last frame's fragment of a walk alike is added again.
-    const PrDrawPictureFacts facts = prDrawPictureFacts(picture);
-    const PrDrawPictureFlags played = PrDrawPictureFlag_Keyed | PrDrawPictureFlag_KeyedLayers | PrDrawPictureFlag_Slots;
+    const PrDrawListFacts facts = prDrawListFacts(list);
+    const PrDrawListFlags played = PrDrawListFlag_Keyed | PrDrawListFlag_KeyedLayers | PrDrawListFlag_Slots;
     const bool kept = (facts.flags & played) == 0 && w.clip.coverCount == 0 && !w.space.degenerate &&
         (w.planner.reference & PrDrawPlanReferenceFlag_Replan) == 0;
     DrawStreamFragmentKey key{};
@@ -2266,11 +2266,11 @@ void walkPicture(Walk& w, const PrDrawPicture* picture, PrDVec2 offset) {
     const uint32_t draws = w.stats.plan.draws;
     const uint32_t snapshotReads = w.snapshotReads;
     if (kept) {
-        // Where what the picture covers, as misses() widens it, lies within the clips' whole pixels, no clip cuts or
-        // culls what it adds, whatever the clips: they are left out of its key.
+        // Where what the list covers, as misses() widens it, lies within the clips' whole pixels, no clip cuts or culls
+        // what it adds, whatever the clips: they are left out of its key.
         const bool within = inside(w, facts);
         key = DrawStreamFragmentKey{
-            .picture = prDrawPictureId(picture),
+            .list = prDrawListId(list),
             .space = w.space.daffine,
             .snap = w.space.snap,
             .clipRect = within ? PrRect{} : w.clip.rect,
@@ -2286,18 +2286,18 @@ void walkPicture(Walk& w, const PrDrawPicture* picture, PrDVec2 offset) {
             w.stats.plan.draws += f->draws;
             ++w.stats.fragmentsTaken;
             w.space = outer;
-            w.picture = outerPicture;
+            w.list = outerList;
             return;
         }
         mark = drawStreamMark(w.stream);
     }
-    walkItems(w, prDrawPictureItems(picture));
+    walkItems(w, prDrawListItems(list));
     // A snapshot's box grows to what reads it, which a fragment added again would not.
     if (kept && w.snapshotReads == snapshotReads &&
             drawStreamFragmentAdd(w.stream, key, mark, w.stats.plan.draws - draws, drawAtlasStamp(w.planner.atlas)))
         ++w.stats.fragmentsPlanned;
     w.space = outer;
-    w.picture = outerPicture;
+    w.list = outerList;
 }
 
 // Returns true if `items` paint at most one leaf, among scopes and marks, adding to `paints` the leaves that paint: a
@@ -2846,7 +2846,7 @@ void walkLayer(Walk& w, PrDrawItem item) {
     // A keyed layer plays with the play's values, within bounds that hold what its children draw as the play places the
     // keyed layers inside it.
     const PrDrawTransform* transform = nullptr;
-    PrDrawLayer layer = drawLayerReach(keyedOf(w), w.picture, item, &transform);
+    PrDrawLayer layer = drawLayerReach(keyedOf(w), w.list, item, &transform);
     layer.opacity = prF32Clamp(layer.opacity, 0, 1);
     // A layer of no opacity draws nothing.
     if (!(layer.opacity > 0))
@@ -2888,7 +2888,7 @@ void walkLayer(Walk& w, PrDrawItem item) {
     }
     // The layer covers what shows of its result.
     PrIRect box = w.clip.box;
-    const PrDrawPictureFlags inside = insideOf(item);
+    const PrDrawListFlags inside = insideOf(item);
     PrRect area{};
     if (prDrawLayerResultArea(&layer, &area)) {
         const PrRect device = prAffine2MapRect(w.space.affine, area);
@@ -2905,8 +2905,8 @@ void walkLayer(Walk& w, PrDrawItem item) {
         const bool grouped = layer.isolated || layer.clip != nullptr;
         bool direct = false;
         const bool reads = (inside &
-            (PrDrawPictureFlag_ReadsDestination | PrDrawPictureFlag_Adds | PrDrawPictureFlag_WritesPixels)) != 0;
-        const bool backdrops = (inside & PrDrawPictureFlag_ReadsBackdrop) != 0;
+            (PrDrawListFlag_ReadsDestination | PrDrawListFlag_Adds | PrDrawListFlag_WritesPixels)) != 0;
+        const bool backdrops = (inside & PrDrawListFlag_ReadsBackdrop) != 0;
         if (layer.mask != nullptr || !blendOf(layer).plain() || (layer.isolated && reads) ||
                 (backdrops && prDrawLayerIsBackdropRoot(&layer)) || layer.knockout || w.knockout)
             direct = false;
@@ -2938,19 +2938,19 @@ void walkItem(Walk& w, PrDrawItem item) {
         case PrDrawItemKind_Embed: {
             const PrDrawItemEmbedDraw* embed = prDrawItemEmbed(item);
             if (!misses(w, prDrawItemFacts(item)))
-                walkPicture(w, embed->picture, embed->offset);
+                walkList(w, embed->list, embed->offset);
             return;
         }
         case PrDrawItemKind_Slot: {
             const PrDrawItemSlotDraw& slot = *prDrawItemSlot(item);
             const DrawPlayIndex* fill = w.play != nullptr ? drawPlaySlot(w.play, slot.key) : nullptr;
-            if (fill == nullptr || fill->play->picture == nullptr || misses(w, prDrawItemFacts(item)))
+            if (fill == nullptr || fill->play->list == nullptr || misses(w, prDrawItemFacts(item)))
                 return;
             const DrawStreamClip outer = w.clip;
             pushClip(w, PrDrawClip{.geometry = prDrawGeometryRect(slot.bounds)});
             const DrawPlayIndex* play = w.play;
             w.play = fill;
-            walkPicture(w, fill->play->picture, PrDVec2{0, 0});
+            walkList(w, fill->play->list, PrDVec2{0, 0});
             w.play = play;
             w.clip = outer;
             return;
@@ -3042,11 +3042,11 @@ void drawPlan(DrawPlanner* planner, DrawPlanStorage* storage, DrawKeptTable* kep
         stream.flags &= ~DrawStreamFlag_Occlude;
     p.stats = PrDrawStats{};
     const DrawPlayIndex* index = play != nullptr ? drawPlaysBegin(&planner->plays, play) : nullptr;
-    PrDrawPictureFlags flags = 0;
+    PrDrawListFlags flags = 0;
     if (index != nullptr)
         flags = index->flags;
     else if (part != nullptr)
-        flags = prDrawPictureFacts(part->picture).flags;
+        flags = prDrawListFacts(part->list).flags;
     const PrIRect whole{0, 0, int32_t(desc.extent.x), int32_t(desc.extent.y)};
     p.surfaces.clear();
     p.views.clear();
@@ -3088,7 +3088,7 @@ void drawPlan(DrawPlanner* planner, DrawPlanStorage* storage, DrawKeptTable* kep
         .format = desc.format,
         .rounds = desc.format != PrPixelFormat_RgbaF16,
         .play = index,
-        .picture = part != nullptr ? part->picture : nullptr,
+        .list = part != nullptr ? part->list : nullptr,
         .beneath = desc.beneath,
         .stats = p.stats,
     };
@@ -3102,17 +3102,17 @@ void drawPlan(DrawPlanner* planner, DrawPlanStorage* storage, DrawKeptTable* kep
     if (kept->colors != nullptr)
         drawColorAtlasBegin(kept->colors, *kept, (planner->reference & PrDrawPlanReferenceFlag_Redraw) != 0);
     planner->keptDrawn.clear();
-    // The play's picture, or the part's items. One that reads what lies beneath, or reads the destination where the
+    // The play's list, or the part's items. One that reads what lies beneath, or reads the destination where the
     // executor reads none, draws into a surface of its own, which the target's pass composites.
     auto walked = [&] {
         if (part != nullptr)
             walkItems(w, part->items);
-        else if (play != nullptr && play->picture != nullptr)
-            walkPicture(w, play->picture, PrDVec2{0, 0});
+        else if (play != nullptr && play->list != nullptr)
+            walkList(w, play->list, PrDVec2{0, 0});
     };
     const bool snapshots = (planner->capabilities.flags & PrDrawExecutorFlag_ReadsDestination) == 0 &&
-        (flags & PrDrawPictureFlag_ReadsDestination) != 0;
-    if ((flags & PrDrawPictureFlag_ReadsBackdrop) != 0 || snapshots) {
+        (flags & PrDrawListFlag_ReadsDestination) != 0;
+    if ((flags & PrDrawListFlag_ReadsBackdrop) != 0 || snapshots) {
         const uint32_t root = surfaceAdd(w, whole, PrDrawSurfaceFormat_Target, PrDrawSurfaceCause_Root);
         const Entered entered = enterSurface(w, root, w.space);
         w.targets.last().root = true;

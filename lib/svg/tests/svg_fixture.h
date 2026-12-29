@@ -1,4 +1,4 @@
-// The fixture of the SVG tests: a standalone document recorded into a picture, and its painting items as a test reads
+// The fixture of the SVG tests: a standalone document recorded into a list, and its painting items as a test reads
 // them.
 
 #pragma once
@@ -7,7 +7,7 @@
 #include "pr/css.h"
 #include "pr/dom_xml.h"
 #include "pr/draw_items.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/float.h"
 #include "pr/geom.h"
 #include "pr/mem.h"
@@ -74,37 +74,35 @@ struct Drawn {
     const PrFontGlyphRun* PR_NULLABLE glyphs; // Glyphs, valid while the drawing lives
 };
 
-// Records what `draw` records into a picture of its own, and returns the picture with a reference for the caller.
+// Records what `draw` records into a list of its own, and returns the list with a reference for the caller.
 template <typename Draw>
-const PrDrawPicture* recordPicture(Draw draw) {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    draw(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
-    return picture;
+const PrDrawList* recordList(Draw draw) {
+    PrDrawList* list = prDrawListCreate();
+    draw(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    return frozen;
 }
 
-// Calls `visit` with each item of `items`, and of the scopes and the pictures that Embed items play among them, a scope
+// Calls `visit` with each item of `items`, and of the scopes and the lists that Embed items play among them, a scope
 // before what it holds.
 template <typename Visit>
 void visitItems(PrDrawItems items, Visit&& visit) {
     for (PrDrawItem item : items) {
         visit(item);
         if (prDrawItemKind(item) == PrDrawItemKind_Embed)
-            visitItems(prDrawPictureItems(prDrawItemEmbed(item)->picture), visit);
+            visitItems(prDrawListItems(prDrawItemEmbed(item)->list), visit);
         else if (prDrawItemIsScope(item))
             visitItems(prDrawItemChildren(item), visit);
     }
 }
 
-// A document drawn into a picture, and the painting items of the picture in order.
+// A document drawn into a list, and the painting items of the list in order.
 struct Drawing {
     PrDomDocument* document = nullptr;
-    const PrDrawPicture* picture = nullptr;
+    const PrDrawList* list = nullptr;
     Array<Drawn> commands;
     PrVec2 extent{};
-    mutable Array<uint8_t> rendered;    // the picture rendered over white, once a pixel is asked for
+    mutable Array<uint8_t> rendered;    // the list rendered over white, once a pixel is asked for
 
     // Draws the document `source` in a viewport of `viewport`, with `options`, or the defaults if null.
     explicit Drawing(PrStringView source, PrVec2 viewport = PrVec2{100, 100},
@@ -115,8 +113,8 @@ struct Drawing {
         REQUIRE(document != nullptr);
         PrSvgElement* root = prSvgElementQuery(prDomElementAsEventTarget(prDomDocumentElement(document)));
         REQUIRE(root != nullptr);
-        picture = recordPicture([&](PrDrawRecorder* recorder) { prSvgElementDraw(root, viewport, options, recorder); });
-        commands = commandsOf(picture);
+        list = recordList([&](PrDrawList* recording) { prSvgElementDraw(root, viewport, options, recording); });
+        commands = commandsOf(list);
         extent = viewport;
     }
 
@@ -124,7 +122,7 @@ struct Drawing {
     Drawing& operator=(const Drawing&) = delete;
 
     ~Drawing() {
-        prDrawPictureRelease(picture);
+        prDrawListRelease(list);
         prDomDocumentRelease(document);
     }
 
@@ -137,17 +135,17 @@ struct Drawing {
         return found;
     }
 
-    // Returns the scope items of `kind` that the picture holds, and those of the pictures it plays, in order.
+    // Returns the scope items of `kind` that the list holds, and those of the lists it plays, in order.
     Array<PrDrawItem> scopes(PrDrawItemKind kind) const {
         Array<PrDrawItem> found;
-        visitItems(prDrawPictureItems(picture), [&](PrDrawItem item) {
+        visitItems(prDrawListItems(list), [&](PrDrawItem item) {
             if (prDrawItemKind(item) == kind)
                 found.push(item);
         });
         return found;
     }
 
-    // Returns the number of clips of geometry `kind` that the picture holds.
+    // Returns the number of clips of geometry `kind` that the list holds.
     uint32_t clipsOf(PrDrawGeometryKind kind) const {
         uint32_t count = 0;
         for (PrDrawItem clip : scopes(PrDrawItemKind_Clip))
@@ -167,17 +165,17 @@ struct Drawing {
             uint32_t height = uint32_t(extent.y);
             rendered.resize(width * height * 4);
             prMemFill(rendered.data(), 255, rendered.count());
-            harnessRenderPicture(picture, PrPixels{rendered.data(), size_t(width) * 4, {width, height}});
+            harnessRenderList(list, PrPixels{rendered.data(), size_t(width) * 4, {width, height}});
         }
         const uint8_t* p = rendered.data() + (size_t(y) * width + x) * 4;
         return format("{} {} {}", p[0], p[1], p[2]);
     }
 
-    // Returns the painting items of `picture` in order, as a drawing reads them, those of the pictures that it plays in
-    // their place.
-    static Array<Drawn> commandsOf(const PrDrawPicture* picture) {
+    // Returns the painting items of `list` in order, as a drawing reads them, those of the lists that it plays in their
+    // place.
+    static Array<Drawn> commandsOf(const PrDrawList* list) {
         Array<Drawn> commands;
-        collect(prDrawPictureItems(picture), prAffine2Identity(), 1, 0, commands);
+        collect(prDrawListItems(list), prAffine2Identity(), 1, 0, commands);
         return commands;
     }
 
@@ -212,7 +210,7 @@ private:
                     const PrDrawItemEmbedDraw& embed = *prDrawItemEmbed(item);
                     PrAffine2 moved = prAffine2Concat(
                         prAffine2Translate(PrVec2{float(embed.offset.x), float(embed.offset.y)}), transform);
-                    collect(prDrawPictureItems(embed.picture), moved, opacity, clips, out);
+                    collect(prDrawListItems(embed.list), moved, opacity, clips, out);
                     continue;
                 }
                 default: break;

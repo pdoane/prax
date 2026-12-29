@@ -3,7 +3,7 @@
 #pragma once
 
 #include "pr/app.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 
 #include "tools/harness/wait.h"
 #include "tools/viewer/documents.h"
@@ -17,19 +17,17 @@ using namespace harness;
 // Runs the source and draws it in a `width` by `height` viewport, as the viewer's frames do, until it has loaded.
 // Returns the bounds of its last draw.
 inline PrRect drawLoaded(Loaded& source, float width = 600, float height = 800) {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = nullptr;
+    const PrDrawList* frozen = nullptr;
     waitUntil([&] {
         update(source, 0);
-        prDrawPictureRelease(picture);
-        prDrawRecorderBegin(recorder);
-        draw(source, recorder, width, height, prAppDisplayDefault(), prAppUserPreferencesDefault());
-        picture = prDrawRecorderFinish(recorder);
+        prDrawListRelease(frozen);
+        PrDrawList* list = prDrawListCreate();
+        draw(source, list, width, height, prAppDisplayDefault(), prAppUserPreferencesDefault());
+        frozen = prDrawListFreeze(list);
         return loaded(source);
     });
-    PrRect bounds = prDrawPictureFacts(picture).bounds;
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    PrRect bounds = prDrawListFacts(frozen).bounds;
+    prDrawListRelease(frozen);
     return bounds;
 }
 

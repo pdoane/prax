@@ -1,11 +1,11 @@
-// Reading pictures: the items of a picture, read in place.
+// Reading lists: the items of a list, read in place.
 
 #include "pr/draw_items.h"
 
 #include "pr/mem.h"
 
 #include "draw/src/draw_bounds.h"
-#include "draw/src/draw_picture.h"
+#include "draw/src/draw_list.h"
 
 namespace pr_impl {
 
@@ -35,18 +35,19 @@ PrDrawGeometry readGeometry(const PrDrawRecord* record, const void* at) {
 
 using namespace pr_impl;
 
-PrDrawItems prDrawPictureItems(const PrDrawPicture* picture) {
-    const uint8_t* start = reinterpret_cast<const uint8_t*>(picture);
+PrDrawItems prDrawListItems(const PrDrawList* list) {
+    PR_ASSERT(list->recording == nullptr);
+    const uint8_t* start = list->data;
     return PrDrawItems{
-        reinterpret_cast<const PrDrawRecord*>(start + kDrawPictureItems),
-        reinterpret_cast<const PrDrawRecord*>(start + picture->end),
+        reinterpret_cast<const PrDrawRecord*>(start),
+        reinterpret_cast<const PrDrawRecord*>(start + list->end),
     };
 }
 
-PrDrawPictureFacts prDrawItemFacts(PrDrawItem item) {
+PrDrawListFacts prDrawItemFacts(PrDrawItem item) {
     if (prDrawItemIsScope(item))
         return static_cast<const PrDrawRecordScope*>(prDrawItemPayload(item))->facts;
-    PrDrawPictureFacts facts{};
+    PrDrawListFacts facts{};
     uint32_t flags = 0;
     switch (prDrawItemKind(item)) {
         case PrDrawItemKind_Shape: {
@@ -70,13 +71,13 @@ PrDrawPictureFacts prDrawItemFacts(PrDrawItem item) {
             facts.bounds = prDrawItemImage(item)->destination;
             break;
         case PrDrawItemKind_Pixels:
-            // Pixels land in target pixels, wherever the picture plays.
+            // Pixels land in target pixels, wherever the list plays.
             facts.unbounded = true;
-            facts.flags = PrDrawPictureFlag_WritesPixels;
+            facts.flags = PrDrawListFlag_WritesPixels;
             return facts;
         case PrDrawItemKind_Embed: {
             const PrDrawItemEmbedDraw* embed = prDrawItemEmbed(item);
-            facts = prDrawPictureFacts(embed->picture);
+            facts = prDrawListFacts(embed->list);
             const PrVec2 offset{float(embed->offset.x), float(embed->offset.y)};
             if (!prRectIsEmpty(facts.bounds))
                 facts.bounds = prRectOffset(facts.bounds, offset);
@@ -87,12 +88,12 @@ PrDrawPictureFacts prDrawItemFacts(PrDrawItem item) {
         case PrDrawItemKind_Slot:
             facts.bounds = prDrawItemSlot(item)->bounds;
             facts.regions = facts.bounds;
-            facts.flags = PrDrawPictureFlag_Slots;
+            facts.flags = PrDrawListFlag_Slots;
             return facts;
         case PrDrawItemKind_Region: {
             PrDrawGeometry geometry = prDrawItemGeometry(item);
             facts.regions = drawGeometryBounds(&geometry);
-            facts.flags = PrDrawPictureFlag_Regions;
+            facts.flags = PrDrawListFlag_Regions;
             return facts;
         }
         default:
@@ -101,22 +102,22 @@ PrDrawPictureFacts prDrawItemFacts(PrDrawItem item) {
     if (prDrawItemKind(item) == PrDrawItemKind_Border) {
         for (const PrDrawBorderSide& side : prDrawItemBorder(item)->sides) {
             if (side.brush != nullptr && side.brush->space == PrDrawBrushSpace_Target)
-                flags |= PrDrawPictureFlag_Pinned;
+                flags |= PrDrawListFlag_Pinned;
         }
     } else {
         const PrDrawBrush* brush = prDrawItemBrush(item);
         if (brush != nullptr && brush->space == PrDrawBrushSpace_Target)
-            flags |= PrDrawPictureFlag_Pinned;
+            flags |= PrDrawListFlag_Pinned;
     }
     PrDrawComposite composite = prDrawItemComposite(item);
     PrDrawBlendMode blendMode = prDrawItemBlendMode(item);
     if (composite != PrDrawComposite_SourceOver || blendMode != PrDrawBlendMode_Normal) {
         if (prDrawCompositeReadsDestination(composite, blendMode, false))
-            flags |= PrDrawPictureFlag_ReadsDestination;
+            flags |= PrDrawListFlag_ReadsDestination;
         if (prDrawCompositeAdds(composite))
-            flags |= PrDrawPictureFlag_Adds;
+            flags |= PrDrawListFlag_Adds;
     }
-    facts.flags = PrDrawPictureFlags(flags);
+    facts.flags = PrDrawListFlags(flags);
     return facts;
 }
 

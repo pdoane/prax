@@ -1,11 +1,11 @@
-// Drawing: the vocabulary that pictures record and scenes hold, and that renderers and writers consume.
+// Drawing: the vocabulary that lists record and scenes hold, and that renderers and writers consume.
 //
 // A color is extended sRGB: sRGB's primaries, white and transfer function, mirrored below zero and extended past one. A
 // color outside sRGB's gamut, or brighter than its white, has channels outside [0, 1]. A color carries no alpha
 // convention, so each field that holds one says whether its alpha is straight or premultiplied.
 //
-// Values in this header are plain data that a caller fills and passes by pointer. A picture or a scene copies what a
-// call passes, so the caller's storage need not outlive the call.
+// Values in this header are plain data that a caller fills and passes by pointer. A list or a scene copies what a call
+// passes, so the caller's storage need not outlive the call.
 
 #pragma once
 
@@ -25,8 +25,8 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// An immutable recording of drawing (pr/draw_picture.h).
-typedef struct PrDrawPicture PrDrawPicture;
+// An immutable recording of drawing (pr/draw_list.h).
+typedef struct PrDrawList PrDrawList;
 
 // An immutable graph of image operations, applied to a layer's contents or backdrop (pr/draw_filter.h).
 typedef struct PrDrawFilter PrDrawFilter;
@@ -141,24 +141,24 @@ typedef struct PrDrawTransform {
 // What a source draws from.
 enum {
     PrDrawSourceKind_None,
-    PrDrawSourceKind_Picture,
+    PrDrawSourceKind_List,
     PrDrawSourceKind_Texture,
 };
 typedef uint8_t PrDrawSourceKind;
 
 // What an image brush, an Image leaf, a mask or a filter's image draws from. The kind decides which member is used.
 //
-// - Picture: `rect`, an area of the picture in its own space, which a renderer renders once at the target scale and
+// - List: `rect`, an area of the list in its own space, which a renderer renders once at the target scale and
 //   samples as an image.
-// - Texture: `rect` of the picture that a texture holds (PrTexture, pr/texture.h), in the texels of the picture's
+// - Texture: `rect` of the list that a texture holds (PrTexture, pr/texture.h), in the texels of the list's
 //   source (PrTextureView::source, or the view's own texels where that is zero), as `orientation` displays them. The
 //   texture's owner keeps it current, and a renderer draws what it holds when it plans (prTextureViewRect maps the
-//   rect), so a picture draws a texture whose contents change, as a video's or a canvas's do, without being recorded
+//   rect), so a list draws a texture whose contents change, as a video's or a canvas's do, without being recorded
 //   again. A texture that holds nothing draws nothing. The texture is on the renderer's device, its values sRGB
 //   encoded as a sampler reads them; a texture of a planar format is a picture of Y'CbCr (PrTextureView::ycbcr),
 //   opaque, whose R'G'B' is read as sRGB encoded.
 //
-// A picture that records a source holds a reference to its picture or its texture.
+// A list that records a source holds a reference to its list or its texture.
 PR_NO_PADDING_BEGIN
 typedef struct PrDrawSource {
     PrDrawSourceKind kind;
@@ -166,7 +166,7 @@ typedef struct PrDrawSource {
     uint8_t _pad[6];
     PrRect rect;
     union {
-        const PrDrawPicture* picture;           // Picture
+        const PrDrawList* list;                 // List
         const PrTexture* texture;               // Texture
         uint64_t _size;                         // keeps the union of 8 bytes where a pointer has 4
     };
@@ -175,7 +175,7 @@ PR_NO_PADDING_END
 
 // Returns a source of each kind. For a Texture source, pass zero for a rect in stored texels, and the source's
 // orientation for a brush that prDrawBrushImageUpright then turns upright.
-PrDrawSource prDrawSourcePicture(const PrDrawPicture* picture, PrRect rect);
+PrDrawSource prDrawSourceList(const PrDrawList* list, PrRect rect);
 PrDrawSource prDrawSourceTexture(const PrTexture* texture, PrRect rect, PrTextureOrientationFlags orientation);
 
 // Returns true if the source names an object of its kind and its rect has nonzero area.
@@ -213,10 +213,10 @@ enum {
 typedef uint8_t PrDrawExtend;
 
 // How an image is sampled between its texels, and the flags beside it. Every source is sampled the same way, whatever
-// its kind. Mipmap sampling reads the source's own mip levels; a renderer gives an image and a picture rendered for
-// Mipmap sampling every level down to one texel, and reads a host texture's levels as the host made them. Cubic
-// sampling is a hint of quality, as Canvas's high smoothing quality is: where it minifies, a renderer may sample as
-// Mipmap does, and where it magnifies, by a cubic upscale of the texels, which it then samples as Linear does.
+// its kind. Mipmap sampling reads the source's own mip levels; a renderer gives an image and a list rendered for Mipmap
+// sampling every level down to one texel, and reads a host texture's levels as the host made them. Cubic sampling is a
+// hint of quality, as Canvas's high smoothing quality is: where it minifies, a renderer may sample as Mipmap does, and
+// where it magnifies, by a cubic upscale of the texels, which it then samples as Linear does.
 enum {
     PrDrawSampling_Nearest,
     PrDrawSampling_Linear,
@@ -365,10 +365,10 @@ PrDrawBrush prDrawBrushDefault(PrDrawBrushKind kind);
 PrDrawBrush prDrawBrushImage(PrDrawSource source, PrRect destination, PrDrawSampling sampling);
 
 // Makes an image brush show its source upright. `orientation` says how the stored texels are displayed
-// (PrTextureOrientationFlags), and `region` is the rect of stored texels that hold the picture: for a Texture source,
-// the extent of the picture's source from the origin. Before the call, the source's rect is in displayed texels; after
-// it, in stored texels, with no orientation, and the transform and tiles changed so that the displayed texels span the
-// tile. Any other brush, or a zero `orientation`, is left unchanged.
+// (PrTextureOrientationFlags), and `region` is the rect of stored texels that hold the list: for a Texture source, the
+// extent of the list's source from the origin. Before the call, the source's rect is in displayed texels; after it, in
+// stored texels, with no orientation, and the transform and tiles changed so that the displayed texels span the tile.
+// Any other brush, or a zero `orientation`, is left unchanged.
 void prDrawBrushImageUpright(PrDrawBrush* brush, PrTextureOrientationFlags orientation, PrRect region);
 
 // Returns a gradient brush over `stops`, in user space with the identity transform, at an opacity of one.
@@ -425,7 +425,7 @@ enum {
 };
 typedef uint8_t PrDrawGeometryKind;
 
-// A geometry. Its kind decides which member it uses. A picture copies a polyline's points and clones a path.
+// A geometry. Its kind decides which member it uses. A list copies a polyline's points and clones a path.
 typedef struct PrDrawGeometry {
     PrDrawGeometryKind kind;
     PrPathFillRule rule;                // Polyline and Path
@@ -587,7 +587,7 @@ typedef uint8_t PrDrawMaskMode;
 // A mask over a layer, in the layer's space. Its value is its brush's: Alpha mode reads the alpha, Luminance mode the
 // luminance in `space` (sRGB or sRGB-linear) times the alpha, and `invert` takes one minus the value.
 typedef struct PrDrawMask {
-    PrDrawBrush brush;         // an image brush over a picture, for drawn content
+    PrDrawBrush brush;         // an image brush over a list, for drawn content
     PrDrawMaskMode mode;
     PrColorSpace space;
     bool invert;

@@ -47,7 +47,7 @@ struct DrawFrame {
 // Creates the renderer's state for an executor, with `options` filled.
 DrawRenderer* drawRendererCreate(PrDrawExecutor* executor, const PrDrawRendererOptions& options);
 
-// Prepares a part of a picture as prDrawFramePrepare prepares a play, and returns what it returns.
+// Prepares a part of a list as prDrawFramePrepare prepares a play, and returns what it returns.
 PrStatus drawFramePreparePart(PrDrawFrame* frame, const DrawPart* part, const PrDrawTarget* target);
 
 // A texture that a render read, with a reference, and its count of changes when the render read it.
@@ -56,9 +56,9 @@ struct DrawReadTexture {
     uint64_t changes;
 };
 
-// Renders a part of a picture over the caller's pixels, as prDrawRendererRenderPixels renders a play, and returns what
-// it returns: a translator rasterizes what its format cannot draw this way. Appends the textures that the render read
-// to `read`, if it is not null, each with a reference for the caller.
+// Renders a part of a list over the caller's pixels, as prDrawRendererRenderPixels renders a play, and returns what it
+// returns: a translator rasterizes what its format cannot draw this way. Appends the textures that the render read to
+// `read`, if it is not null, each with a reference for the caller.
 PrStatus drawRendererRenderPartPixels(PrDrawRenderer* renderer, const DrawPart* part, PrPixels pixels,
     PrPixelFormat format, RawArray<DrawReadTexture>* PR_NULLABLE read);
 

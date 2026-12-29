@@ -1,20 +1,20 @@
-// Plays: what a renderer or a writer draws. A play is a picture, the values that it gives the keyed scopes of the
-// picture, and the plays that fill the picture's slots.
+// Plays: what a renderer or a writer draws. A play is a list, the values that it gives the keyed scopes of the list,
+// and the plays that fill the list's slots.
 //
-// A value names a key, and every scope of that key in the picture and in the pictures that it embeds takes it: the
-// offset of a scroll scope (prDrawPushScroll), and the opacity, projection and transform of a keyed layer
-// (PrDrawLayer::key). A compositor gives them on its own thread, so that a scroll or an animation of a layer records
-// nothing. A slot's fill is a play of its own, whose values its own picture's scopes take.
+// A value names a key, and every scope of that key in the list and in the lists that it embeds takes it: the offset of
+// a scroll scope (prDrawPushScroll), and the opacity, projection and transform of a keyed layer (PrDrawLayer::key). A
+// compositor gives them on its own thread, so that a scroll or an animation of a layer records nothing. A slot's fill
+// is a play of its own, whose values its own list's scopes take.
 //
-// What a renderer keeps from a play keys on the identity of its pictures (prDrawPictureId): a picture that holds still
-// is not planned again, wherever and with whatever values it plays.
+// What a renderer keeps from a play keys on the identity of its lists (prDrawListId): a list that holds still is not
+// planned again, wherever and with whatever values it plays.
 
 #pragma once
 
 #include "pr/base.h"
 #include "pr/draw.h"
 #include "pr/draw_items.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -44,11 +44,11 @@ typedef struct PrDrawValue {
 // The play that fills a slot (below).
 typedef struct PrDrawSlotFill PrDrawSlotFill;
 
-// What a renderer or a writer draws: a picture, with values for keys of its scopes, each key at most once, and the
-// plays that fill its slots, each slot at most once. A play is read during the call that it is passed to; what it names
-// stays alive until the frame that drew it is done.
+// What a renderer or a writer draws: a list, with values for keys of its scopes, each key at most once, and the plays
+// that fill its slots, each slot at most once. A play is read during the call that it is passed to; what it names stays
+// alive until the frame that drew it is done.
 typedef struct PrDrawPlay {
-    const PrDrawPicture* PR_NULLABLE picture;
+    const PrDrawList* PR_NULLABLE list;
     const PrDrawValue* PR_NULLABLE values;
     uint32_t valueCount;
     uint32_t slotCount;
@@ -61,26 +61,26 @@ struct PrDrawSlotFill {
     PrDrawPlay play;
 };
 
-// Records `play` into `recorder`'s current picture as one drawing with no keys and no slots: each scroll scope as the
+// Records `play` into `list`'s current list as one drawing with no keys and no slots: each scroll scope as the
 // translation of its offset, each keyed layer as a layer with its values, and each slot as its fill, cut to its bounds.
-// For a reader that needs a picture, such as a writer, or a document that embeds another.
-void prDrawPlayRecord(PrDrawRecorder* recorder, const PrDrawPlay* play);
+// For a reader that needs a list, such as a writer, or a document that embeds another.
+void prDrawPlayRecord(PrDrawList* list, const PrDrawPlay* play);
 
-// Returns `play` recorded into a picture of its own (prDrawPlayRecord), with a reference for the caller: the play's
-// picture itself if it holds no keyed scope and no slot, or null for a play of no picture.
-const PrDrawPicture* PR_NULLABLE prDrawPlayPicture(const PrDrawPlay* play);
+// Returns `play` recorded into a list of its own (prDrawPlayRecord), with a reference for the caller: the play's list
+// itself if it holds no keyed scope and no slot, or null for a play of no list.
+const PrDrawList* PR_NULLABLE prDrawPlayList(const PrDrawPlay* play);
 
-// Returns what `play` covers and reads, in the space that it draws in, as its values place it: its picture's facts, but
+// Returns what `play` covers and reads, in the space that it draws in, as its values place it: its list's facts, but
 // for the keyed layers that its values give a transform or a projection, which cover where those values place them, and
 // the scopes around them. A slot covers its bounds; what its fill reads, the fill's own facts say. The facts of a play
-// of no picture are empty. The picture finds what this needs once for its life (each scope's keyed layers, and the
-// facts of what no value moves), so the cost follows the keyed layers and the scopes on the way to them, not the size
-// of the picture.
-PrDrawPictureFacts prDrawPlayFacts(const PrDrawPlay* play);
+// of no list are empty. The list finds what this needs once for its life (each scope's keyed layers, and the facts of
+// what no value moves), so the cost follows the keyed layers and the scopes on the way to them, not the size of the
+// list.
+PrDrawListFacts prDrawPlayFacts(const PrDrawPlay* play);
 
-// Returns the facts of `item` of `picture` as `play` places it (prDrawPlayFacts), in the space that the item is
-// recorded in. `picture` is the play's picture or one that it embeds.
-PrDrawPictureFacts prDrawPlayItemFacts(const PrDrawPlay* play, const PrDrawPicture* picture, PrDrawItem item);
+// Returns the facts of `item` of `list` as `play` places it (prDrawPlayFacts), in the space that the item is recorded
+// in. `list` is the play's list or one that it embeds.
+PrDrawListFacts prDrawPlayItemFacts(const PrDrawPlay* play, const PrDrawList* list, PrDrawItem item);
 
 #if defined(__cplusplus)
 }

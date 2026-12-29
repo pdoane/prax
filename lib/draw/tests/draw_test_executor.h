@@ -264,14 +264,14 @@ struct TestRenderer {
         return *plan;
     }
 
-    const PrDrawPlan& prepare(const PrDrawPicture* picture, PrUVec2 extent = PrUVec2{64, 64}) {
-        PrDrawPlay play{.picture = picture};
+    const PrDrawPlan& prepare(const PrDrawList* list, PrUVec2 extent = PrUVec2{64, 64}) {
+        PrDrawPlay play{.list = list};
         return prepare(play, extent);
     }
 
-    // Returns the dump of the picture's plan.
-    String dump(const PrDrawPicture* picture, PrUVec2 extent = PrUVec2{64, 64}) {
-        return planDump(prepare(picture, extent));
+    // Returns the dump of the list's plan.
+    String dump(const PrDrawList* list, PrUVec2 extent = PrUVec2{64, 64}) {
+        return planDump(prepare(list, extent));
     }
 };
 

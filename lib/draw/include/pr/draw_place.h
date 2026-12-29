@@ -1,4 +1,4 @@
-// Places: where a reader of a picture draws as it walks the transforms from the root, composed as a renderer composes
+// Places: where a reader of a list draws as it walks the transforms from the root, composed as a renderer composes
 // them, snapping included, so that a reader finds what a renderer would draw where.
 
 #pragma once
@@ -28,7 +28,7 @@ PrDrawPlace prDrawPlaceFromDAffine2(PrDAffine2 transform);
 // say, in the snap space of `place`.
 PrDrawPlace prDrawPlacePush(const PrDrawPlace* place, const PrDrawTransform* transform);
 
-// Returns `place` moved by `offset`, which applies before it, as inside an embedded picture.
+// Returns `place` moved by `offset`, which applies before it, as inside an embedded list.
 PrDrawPlace prDrawPlaceMoved(const PrDrawPlace* place, PrDVec2 offset);
 
 #if defined(__cplusplus)

@@ -65,11 +65,11 @@ struct Probed {
         };
         presentation = prCssPresentationCreate(&desc);
         prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(PrVec2{float(kExtent), float(kExtent)}));
-        const PrDrawPicture* painted = prLayoutTreePaint(prCssPresentationTree(presentation));
+        const PrDrawList* painted = prLayoutTreePaint(prCssPresentationTree(presentation));
         pixels = Array<uint8_t>(size_t(kExtent) * kExtent * 4);
         PrPixels into{pixels.data(), size_t(kExtent) * 4, {kExtent, kExtent}};
-        REQUIRE(harnessRenderPicture(painted, into) == PrStatus_Ok);
-        prDrawPictureRelease(painted);
+        REQUIRE(harnessRenderList(painted, into) == PrStatus_Ok);
+        prDrawListRelease(painted);
     }
 
     ~Probed() {

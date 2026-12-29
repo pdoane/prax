@@ -109,8 +109,8 @@ bool prDrawGlyphPath(const PrFontGlyphRun* run, uint32_t index, const PrAffine2*
 // Glyph decoders
 
 bool prDrawGlyphDecoderDecode(PrDrawGlyphDecoder* decoder, const PrFont* font, uint16_t glyph, float pixelsPerEm,
-        const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawRecorder* recorder) {
-    return decoder->decodeFn(decoder, font, glyph, pixelsPerEm, palette, foreground, recorder);
+        const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawList* list) {
+    return decoder->decodeFn(decoder, font, glyph, pixelsPerEm, palette, foreground, list);
 }
 
 void prDrawGlyphDecoderDestroy(PrDrawGlyphDecoder* PR_NULLABLE decoder) {
@@ -135,9 +135,9 @@ void prDrawGlyphDecoderSetDestroy(PrDrawGlyphDecoderSet* PR_NULLABLE set) {
 }
 
 bool prDrawGlyphDecoderSetDecode(const PrDrawGlyphDecoderSet* set, const PrFont* font, uint16_t glyph,
-        float pixelsPerEm, const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawRecorder* recorder) {
+        float pixelsPerEm, const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawList* list) {
     for (PrDrawGlyphDecoder* decoder : set->decoders) {
-        if (prDrawGlyphDecoderDecode(decoder, font, glyph, pixelsPerEm, palette, foreground, recorder))
+        if (prDrawGlyphDecoderDecode(decoder, font, glyph, pixelsPerEm, palette, foreground, list))
             return true;
     }
     return false;

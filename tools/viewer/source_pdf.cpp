@@ -36,7 +36,7 @@ using namespace harness;
 
 namespace fs = std::filesystem;
 
-// The document and what it is read and drawn with, its pages' boxes in the stack and the stack's extent, the picture of
+// The document and what it is read and drawn with, its pages' boxes in the stack and the stack's extent, the list of
 // each page that the last draw showed, or null for a page that it did not, which a draw finds without visiting the
 // pages that do not show, and the viewport's scroll offset and the extent that it was last drawn at. The scroll offset
 // and the extent have a lock of their own, so that the viewer's thread scrolls the viewport without waiting for a draw
@@ -61,7 +61,7 @@ struct PdfSource {
 
     std::vector<PrRect> boxes;
     PrVec2 size{0, 0};
-    std::vector<const PrDrawPicture*> pages;
+    std::vector<const PrDrawList*> pages;
     std::vector<uint32_t> recorded;     // the pages whose lists `pages` holds
     std::vector<bool> reported;         // by page: true once its diagnostics have been reported
     mutable std::mutex scrolling;       // guards `scroll` and `port`
@@ -72,8 +72,8 @@ struct PdfSource {
     PdfSource(const PdfSource&) = delete;
     PdfSource& operator=(const PdfSource&) = delete;
     ~PdfSource() {
-        for (const PrDrawPicture* page : pages)
-            prDrawPictureRelease(page);
+        for (const PrDrawList* page : pages)
+            prDrawListRelease(page);
         prPdfSemanticsDestroy(semantics);
         prPdfTextDestroy(text);
         prPdfDocumentDestroy(document);
@@ -106,30 +106,28 @@ void report(PdfSource& pdf, const std::string& where) {
     prPdfDiagnosticsClear(pdf.diagnostics);
 }
 
-// Records page `index` into a picture of its own, in CSS pixels from its top left: white paper, and the page over it.
-const PrDrawPicture* record(PdfSource& pdf, uint32_t index) {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+// Records page `index` into a list of its own, in CSS pixels from its top left: white paper, and the page over it.
+const PrDrawList* record(PdfSource& pdf, uint32_t index) {
+    PrDrawList* list = prDrawListCreate();
     PrRect box = pdf.boxes[index];
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, prRectWidth(box), prRectHeight(box)}),
+    prDrawShape(list, prDrawGeometryRect(PrRect{0, 0, prRectWidth(box), prRectHeight(box)}),
         {.color = prColor16FromColor(PrColor{1, 1, 1, 1})});
     const double scale = double(kCssPxPerPoint);
-    prDrawPushTransform(recorder, PrDrawTransform{.affine = PrDAffine2{scale, 0, 0, scale, 0, 0}});
+    prDrawPushTransform(list, PrDrawTransform{.affine = PrDAffine2{scale, 0, 0, scale, 0, 0}});
     PrPdfDrawOptions options = prPdfDrawOptionsDefault();
     options.codec = pdf.images;
     options.textures = pdf.textures;
     options.diagnostics = pdf.diagnostics;
     options.intent = pdf.intent;
-    prPdfPageDraw(pdf.document, index, &options, recorder);
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
+    prPdfPageDraw(pdf.document, index, &options, list);
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     if (!pdf.reported[index])
         report(pdf, ": page " + std::to_string(index + 1));
     else
         prPdfDiagnosticsClear(pdf.diagnostics);
     pdf.reported[index] = true;
-    return picture;
+    return frozen;
 }
 
 // Appends `written` to the std::string `context`.
@@ -235,7 +233,7 @@ std::shared_ptr<PdfSource> loadPdf(const fs::path& path, const std::string& pass
     return pdf;
 }
 
-void drawPdf(PdfSource& pdf, PrDrawRecorder* recorder, float width, float height) {
+void drawPdf(PdfSource& pdf, PrDrawList* list, float width, float height) {
     // A taller or wider viewport may scroll the stack back.
     PrVec2 at;
     {
@@ -259,7 +257,7 @@ void drawPdf(PdfSource& pdf, PrDrawRecorder* recorder, float width, float height
         if (shows(i))
             recorded.push_back(i);
         else {
-            prDrawPictureRelease(pdf.pages[i]);
+            prDrawListRelease(pdf.pages[i]);
             pdf.pages[i] = nullptr;
         }
     }
@@ -267,8 +265,8 @@ void drawPdf(PdfSource& pdf, PrDrawRecorder* recorder, float width, float height
         if (!shows(i))
             continue;
         // A page that awaits an image is recorded again, and draws it once it arrives.
-        if (pdf.pages[i] != nullptr && prDrawPictureAwaitedCount(pdf.pages[i]) > 0) {
-            prDrawPictureRelease(pdf.pages[i]);
+        if (pdf.pages[i] != nullptr && prDrawListAwaitedCount(pdf.pages[i]) > 0) {
+            prDrawListRelease(pdf.pages[i]);
             pdf.pages[i] = nullptr;
         }
         if (pdf.pages[i] == nullptr) {
@@ -277,7 +275,7 @@ void drawPdf(PdfSource& pdf, PrDrawRecorder* recorder, float width, float height
                 recorded.push_back(i);
         }
         PrRect box = pdf.boxes[i];
-        prDrawEmbed(recorder, pdf.pages[i], PrDVec2{double(box.left + at.x), double(box.top + at.y)});
+        prDrawEmbed(list, pdf.pages[i], PrDVec2{double(box.left + at.x), double(box.top + at.y)});
     }
     pdf.recorded = std::move(recorded);
 }
@@ -382,7 +380,7 @@ uint32_t pdfPageCount(const PdfSource& pdf) {
     return uint32_t(pdf.boxes.size());
 }
 
-const PrDrawPicture* pdfRecordPage(PdfSource& pdf, uint32_t index, PrVec2* extent) {
+const PrDrawList* pdfRecordPage(PdfSource& pdf, uint32_t index, PrVec2* extent) {
     PrRect box = pdf.boxes[index];
     *extent = PrVec2{prRectWidth(box), prRectHeight(box)};
     return record(pdf, index);

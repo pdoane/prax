@@ -1,11 +1,11 @@
-// The SVG tree: recording it into a picture, and the paints that shapes and text share.
+// The SVG tree: recording it into a list, and the paints that shapes and text share.
 //
 // SVG2 - https://svgwg.org/svg2-draft/painting.html
 
 #pragma once
 
 #include "pr/draw.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 
 #include "svg/src/svg_tree.h"
 
@@ -32,16 +32,16 @@ struct SvgDrawHost {
     // How the root places its content in place of its own values, or null for its own.
     const SvgRootView* PR_NULLABLE view;
 
-    // Records the layout root `root` of a foreignObject's content into `recorder`, from the top left of its containing
+    // Records the layout root `root` of a foreignObject's content into `list`, from the top left of its containing
     // block, or null to draw no such content.
-    void (*PR_NULLABLE drawRoot)(void* PR_NULLABLE context, PrLayoutNode root, PrDrawRecorder* recorder);
+    void (*PR_NULLABLE drawRoot)(void* PR_NULLABLE context, PrLayoutNode root, PrDrawList* list);
     void* PR_NULLABLE context;
 };
 
-// Records the tree into `recorder` in a viewport of `viewport`, whose top left is the origin of the recorder's current
-// space. Percentages resolve against the viewport. A null host gives the drawing nothing. The recorder's open scopes
-// are the same after the call as before.
-void svgTreeDraw(const SvgTree* tree, PrVec2 viewport, const SvgDrawHost* PR_NULLABLE host, PrDrawRecorder* recorder);
+// Records the tree into `list` in a viewport of `viewport`, whose top left is the origin of the list's current space.
+// Percentages resolve against the viewport. A null host gives the drawing nothing. The list's open scopes are the same
+// after the call as before.
+void svgTreeDraw(const SvgTree* tree, PrVec2 viewport, const SvgDrawHost* PR_NULLABLE host, PrDrawList* list);
 
 // A paint of the context element, which context-fill or context-stroke paints with, and the user space and bounding box
 // that its server is drawn in (SVG2/painting.html#context-paint).
@@ -66,72 +66,63 @@ constexpr uint32_t kSvgMaxPatternDepth = 8;
 // The most clipPaths, masks and filters that are drawn inside one another's content.
 constexpr uint32_t kSvgMaxEffectDepth = 8;
 
-// A pattern's tile, recorded into a picture of its own, which an image brush repeats.
+// A pattern's tile, recorded into a list of its own, which an image brush repeats.
 struct SvgTile {
     SvgResourceIndex pattern;
     PrAffine2 content;             // the content's user space to the tile's
     PrAffine2 space;               // the tile's space to the space that the tree is drawn in
     PrVec2 extent;                 // the tile's size
     PrVec2 viewport;               // the viewport that the content's percentages are of
-    const PrDrawPicture* picture;  // the drawing holds a reference
+    const PrDrawList* list;        // the drawing holds a reference
 };
 
-// What a drawing records besides its own picture: the tiles of the patterns that it paints with, which it holds until
-// it ends, and the recorders of the pictures that it records inside its own, such as tiles and masks. A tile that the
-// same pattern draws again in the same spaces is shared, so that the renderer renders it once.
-struct SvgPictures {
+// The tiles of the patterns that a drawing paints with, which it holds until it ends. A tile that the same pattern
+// draws again in the same spaces is shared, so that the renderer renders it once.
+struct SvgTiles {
     RawArray<SvgTile> tiles;
-    RawArray<PrDrawRecorder*> idle;
 };
 
-// Takes an idle recorder of `pictures`, or creates one, and begins a picture.
-PrDrawRecorder* svgRecorderBegin(SvgPictures* pictures);
+// Releases the tiles.
+void svgTilesReset(SvgTiles* tiles);
 
-// Finishes the picture of a recorder that svgRecorderBegin returned, makes the recorder idle, and returns the picture
-// with a reference for the caller.
-const PrDrawPicture* svgRecorderFinish(SvgPictures* pictures, PrDrawRecorder* recorder);
-
-// Releases the tiles and frees the recorders.
-void svgPicturesReset(SvgPictures* pictures);
-
-// Returns the area that a picture may cover, in its own space: its bounds, past them by what reaches in target pixels,
-// or everything if it is unbounded.
-PrRect svgPictureArea(const PrDrawPicture* picture);
+// Returns the area that a list may cover, in its own space: its bounds, past them by what reaches in target pixels, or
+// everything if it is unbounded.
+PrRect svgListArea(const PrDrawList* list);
 
 // Records a rectangle, filled or stroked as `paint` says.
-inline void svgRect(PrDrawRecorder* recorder, PrRect rect, PrDrawPaint paint) {
+inline void svgRect(PrDrawList* list, PrRect rect, PrDrawPaint paint) {
     PrDrawGeometry geometry = prDrawGeometryRect(rect);
-    prDrawShape(recorder, geometry, paint);
+    prDrawShape(list, geometry, paint);
 }
 
 // Records a path, filled by `rule` or stroked as `paint` says.
-inline void svgPath(PrDrawRecorder* recorder, const PrPath* path, PrPathFillRule rule, PrDrawPaint paint) {
+inline void svgPath(PrDrawList* list, const PrPath* path, PrPathFillRule rule, PrDrawPaint paint) {
     PrDrawGeometry geometry = prDrawGeometryPath(path, rule);
-    prDrawShape(recorder, geometry, paint);
+    prDrawShape(list, geometry, paint);
 }
 
 // Opens an antialiased clip to `rect`.
-inline void svgPushClipRect(PrDrawRecorder* recorder, PrRect rect) {
+inline void svgPushClipRect(PrDrawList* list, PrRect rect) {
     PrDrawClip clip{.geometry = prDrawGeometryRect(rect), .edges = PrDrawEdges_Antialiased};
-    prDrawPushClip(recorder, clip);
+    prDrawPushClip(list, clip);
 }
 
 // Opens an antialiased clip to `path`, filled by `rule`.
-inline void svgPushClipPath(PrDrawRecorder* recorder, const PrPath* path, PrPathFillRule rule) {
+inline void svgPushClipPath(PrDrawList* list, const PrPath* path, PrPathFillRule rule) {
     PrDrawClip clip{.geometry = prDrawGeometryPath(path, rule), .edges = PrDrawEdges_Antialiased};
-    prDrawPushClip(recorder, clip);
+    prDrawPushClip(list, clip);
 }
 
 // Opens a transform scope of `transform`.
-inline void svgPushTransform(PrDrawRecorder* recorder, PrAffine2 transform) {
+inline void svgPushTransform(PrDrawList* list, PrAffine2 transform) {
     PrDrawTransform t{.affine = prDAffine2FromAffine2(transform)};
-    prDrawPushTransform(recorder, t);
+    prDrawPushTransform(list, t);
 }
 
-// The state of a drawing: the recorder, the viewport that percentages are of, and the context element.
+// The state of a drawing: the list, the viewport that percentages are of, and the context element.
 struct SvgDrawer {
     const SvgTree* tree;
-    PrDrawRecorder* recorder;
+    PrDrawList* list;
     PrVec2 viewport;
     PrPath* scratch;
     PrAffine2 space;            // the current user space to the space that the tree is drawn in
@@ -156,7 +147,7 @@ struct SvgDrawer {
     // opaque by their clip-rule, without their paints, markers, opacity or masks (css-masking-1/#ClipPathElement).
     bool silhouette;
 
-    SvgPictures* pictures;
+    SvgTiles* tiles;
 };
 
 // Draws the node `index` with its transform and its effects.
@@ -169,16 +160,16 @@ void svgDrawNode(SvgDrawer& d, SvgNodeIndex index);
 // filter-effects-1). Each draws in the box's user space, whose origin is its border box's top left. `box` is the box's
 // object bounding box. Percentages in user space are of `viewport`.
 
-// Records into `recorder` the coverage of the clipPath `index`: its children's silhouettes, opaque where they clip in.
+// Records into `list` the coverage of the clipPath `index`: its children's silhouettes, opaque where they clip in.
 // Writes the area that the coverage may cover to `area`. Returns false if the clip path clips everything away.
 bool svgDrawClipCoverage(const SvgTree* tree, SvgResourceIndex index, PrRect box, PrVec2 viewport,
-    PrDrawRecorder* recorder, PrRect* area);
+    PrDrawList* list, PrRect* area);
 
-// Records into `recorder` the content of the mask `index`, clipped to its region, and writes the region and how the
-// content masks: by luminance or alpha, as its mask-type says, in the space that its color-interpolation gives. Returns
-// false if the mask hides what it masks, as a region of no area does.
+// Records into `list` the content of the mask `index`, clipped to its region, and writes the region and how the content
+// masks: by luminance or alpha, as its mask-type says, in the space that its color-interpolation gives. Returns false
+// if the mask hides what it masks, as a region of no area does.
 bool svgDrawMaskContent(const SvgTree* tree, SvgResourceIndex index, PrRect box, PrVec2 viewport,
-    PrDrawRecorder* recorder, PrRect* area, PrDrawMaskMode* mode, PrColorSpace* space);
+    PrDrawList* list, PrRect* area, PrDrawMaskMode* mode, PrColorSpace* space);
 
 // Draws an image element's image in its positioning rectangle (SVG2/embedded.html#ImageElement).
 void svgDrawImage(SvgDrawer& d, const SvgImageShape& image);
@@ -200,9 +191,9 @@ PrRect svgEffectBounds(SvgDrawer& d, SvgNodeIndex index, SvgBoundsFlags parts);
 // others'. Such a reference is in error.
 bool svgEffectCycles(const SvgDrawer& d, SvgResourceIndex index);
 
-// Returns a drawer that records the content of the clipPath, mask or filter `index` into `recorder`, in the drawer's
-// user space, with no context element.
-SvgDrawer svgEffectDrawer(const SvgDrawer& d, SvgResourceIndex index, PrDrawRecorder* recorder);
+// Returns a drawer that records the content of the clipPath, mask or filter `index` into `list`, in the drawer's user
+// space, with no context element.
+SvgDrawer svgEffectDrawer(const SvgDrawer& d, SvgResourceIndex index, PrDrawList* list);
 
 // Appends the commands of the equivalent path of a rect, a circle, an ellipse or a line node (SVG2/shapes.html), with
 // its lengths resolved in a viewport of `viewport`. A rect or an ellipse that renders nothing has none.

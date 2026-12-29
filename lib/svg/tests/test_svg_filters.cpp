@@ -17,7 +17,7 @@ String filtered(PrStringView defs, PrStringView attributes) {
     return svgDocument(format("{}<rect x='20' y='20' width='60' height='60' fill='#0000ff' {}/>", defs, attributes));
 }
 
-// Returns the layers of a drawing's picture, in order.
+// Returns the layers of a drawing's list, in order.
 Array<const PrDrawLayer*> groupsOf(const Drawing& drawing) {
     Array<const PrDrawLayer*> groups;
     for (PrDrawItem layer : drawing.scopes(PrDrawItemKind_Layer))

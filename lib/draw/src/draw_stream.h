@@ -209,11 +209,11 @@ struct DrawStreamGroup {
     bool white;
 };
 
-// What decides what a picture adds to a stream: the picture, by id; its space; the clips in force where none is a
-// shape; the opacity; and the walk's flags.
+// What decides what a list adds to a stream: the list, by id; its space; the clips in force where none is a shape; the
+// opacity; and the walk's flags.
 PR_NO_PADDING_BEGIN
 struct DrawStreamFragmentKey {
-    uint64_t picture;
+    uint64_t list;
     PrDAffine2 space;
     PrDAffine2 snap;
     PrRect clipRect;
@@ -223,7 +223,7 @@ struct DrawStreamFragmentKey {
 };
 PR_NO_PADDING_END
 
-// What a walk of a picture added to a frame's stream: its groups, their instances and the records that they name, as
+// What a walk of a list added to a frame's stream: its groups, their instances and the records that they name, as
 // ranges of the stream's; the walk's draws; and the atlas pages that its instances read, whose entries were found as of
 // the atlas's stamp `stamp` (drawAtlasKeep).
 struct DrawStreamFragment {
@@ -398,8 +398,8 @@ struct DrawStreamPassIndex {
 
 // A frame's streams: its passes, each a surface's; its runs, in the order opened, each a pass's; its instances, in
 // groups in the order added, each of which joined a run; and the records of its shapes and paints, which instances name
-// by byte offset. The fragments of the pictures that its walk added are kept for the next frame's walk, which adds
-// those of the pictures it walks alike again (drawStreamReplay).
+// by byte offset. The fragments of the lists that its walk added are kept for the next frame's walk, which adds those
+// of the lists it walks alike again (drawStreamReplay).
 struct DrawStream {
     DrawStreamFlags flags;
 
@@ -556,7 +556,7 @@ const DrawStreamFragment* PR_NULLABLE drawStreamFragmentFind(const DrawStream& s
 // Begins a fragment: returns where the stream stands.
 DrawStreamMark drawStreamMark(DrawStream& s);
 
-// Ends the fragment begun at `mark`, the walk of the picture of `key` that drew `draws` draws, whose atlas entries were
+// Ends the fragment begun at `mark`, the walk of the list of `key` that drew `draws` draws, whose atlas entries were
 // found as of `stamp`, and keeps it for the next frame, unless it drew what a fragment does not hold. Returns true if
 // it keeps it.
 bool drawStreamFragmentAdd(DrawStream& s, const DrawStreamFragmentKey& key, const DrawStreamMark& mark, uint32_t draws,
@@ -567,8 +567,8 @@ inline const PrDrawStreamImage& drawStreamFragmentImage(const DrawStream& s, con
     return s.prior.images.images.data[s.prior.images.uses.data[f.firstImageUse + i].image];
 }
 
-// Adds a fragment of the last frame again, as a walk of its picture would, once its atlas pages are kept for this
-// frame; and keeps it for the next frame.
+// Adds a fragment of the last frame again, as a walk of its list would, once its atlas pages are kept for this frame;
+// and keeps it for the next frame.
 void drawStreamReplay(DrawStream& s, const DrawStreamFragment& f);
 
 } // namespace pr_impl

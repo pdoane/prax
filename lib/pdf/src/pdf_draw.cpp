@@ -1,7 +1,6 @@
-// The interpreter of content streams (ISO 32000-2, 8 and 11), which records what a page's content paints into a
-// picture.
+// The interpreter of content streams (ISO 32000-2, 8 and 11), which records what a page's content paints into a list.
 //
-// The picture's space is the page's default user space: the page's transform is pushed once around everything. Each
+// The list's space is the page's default user space: the page's transform is pushed once around everything. Each
 // painting operator pushes the current transformation matrix around what it records, so that paths, strokes and brushes
 // are in user space as the content gives them. Clips and marks are pushed in default user space, since they outlive the
 // operators that set them, and are kept on one stack in the order pushed. A restore that ends clips below an open mark,
@@ -126,13 +125,13 @@ struct StackEntry {
 };
 
 // What a content stream is interpreted in: its resources, the object that its marks are keyed by, the space that its
-// patterns map to, and the area of the picture's space that it draws within.
+// patterns map to, and the area of the list's space that it draws within.
 struct Scope {
     PrPdfValue resources;
     uint32_t markObject;
-    PrAffine2 base;                     // the content's default space, in the picture's space
-    PrRect area;                        // in the picture's space
-    PrAffine2 toPage;                   // the picture's space in the page's default space, whose unit a hairline is
+    PrAffine2 base;                     // the content's default space, in the list's space
+    PrRect area;                        // in the list's space
+    PrAffine2 toPage;                   // the list's space in the page's default space, whose unit a hairline is
     bool uncolored;                     // an uncolored pattern's cell, whose color is `forced`
     PrColor forced;
     bool shapeOnly;                     // a Type 3 glyph that d1 declares a shape, in the text's colors (Table 111)
@@ -142,18 +141,17 @@ struct Scope {
     uint32_t marksBase;                 // the open marked-content sequences below the content's
 };
 
-// A built soft mask, and the picture that its brush draws from, which the draw holds until it ends.
+// A built soft mask, and the list that its brush draws from, which the draw holds until it ends.
 struct BuiltMask {
     PrDrawMask mask;
-    const PrDrawPicture* picture;
+    const PrDrawList* list;
 };
 
 struct Interpreter {
     const PrPdfDocument* document;
     PrPdfFile* file;
     PrPdfDrawOptions options;
-    PrDrawRecorder* recorder;           // what the content is recorded into: the page's, or a group's, cell's or mask's
-    RawArray<PrDrawRecorder*> idle;     // the recorders of finished groups, cells and masks, to record the next
+    PrDrawList* list;           // what the content is recorded into: the page's, or a group's, cell's or mask's
     Arena arena;
     PdfColorCache colors;
     RawArray<GraphicsState> states;
@@ -175,7 +173,7 @@ struct Interpreter {
     bool inText;
     PrAffine2 textMatrix;
     PrAffine2 lineMatrix;
-    PrPath* PR_NULLABLE textClip;       // in the picture's space: the text object's glyphs' outlines that clip at ET
+    PrPath* PR_NULLABLE textClip;       // in the list's space: the text object's glyphs' outlines that clip at ET
     bool textClipped;                   // a glyph was shown in a mode that clips
     PrRawString actualText;             // the replacement text of the open sequence that gives one, as UTF-8
     uint32_t actualTextDepth;           // the open sequences that give replacement text
@@ -203,36 +201,27 @@ GraphicsState& state(Interpreter& in) {
     return in.states.last();
 }
 
-// Starts recording a picture of its own, of a group's contents, a pattern's cell or a soft mask's group, in place of
-// the recording in progress, which it returns.
-PrDrawRecorder* beginPicture(Interpreter& in) {
-    PrDrawRecorder* outer = in.recorder;
-    PrDrawRecorder* recorder = nullptr;
-    if (in.idle.count != 0) {
-        recorder = in.idle.last();
-        in.idle.pop();
-    } else {
-        recorder = prDrawRecorderCreate();
-    }
-    prDrawRecorderBegin(recorder);
-    in.recorder = recorder;
+// Starts recording a list of its own, of a group's contents, a pattern's cell or a soft mask's group, in place of the
+// list being recorded, which it returns.
+PrDrawList* beginList(Interpreter& in) {
+    PrDrawList* outer = in.list;
+    in.list = prDrawListCreate();
     return outer;
 }
 
-// Finishes the picture that beginPicture began, and returns to the recording `outer`. The caller holds the picture.
-const PrDrawPicture* finishPicture(Interpreter& in, PrDrawRecorder* outer) {
-    const PrDrawPicture* picture = prDrawRecorderFinish(in.recorder);
-    in.idle.push(in.recorder);
-    in.recorder = outer;
-    return picture;
+// Freezes the list that beginList began, and returns to recording `outer`. The caller holds the list.
+const PrDrawList* freezeList(Interpreter& in, PrDrawList* outer) {
+    const PrDrawList* list = prDrawListFreeze(in.list);
+    in.list = outer;
+    return list;
 }
 
-void pushTransform(PrDrawRecorder* recorder, PrAffine2 transform) {
-    prDrawPushTransform(recorder, PrDrawTransform{.affine = prDAffine2FromAffine2(transform)});
+void pushTransform(PrDrawList* list, PrAffine2 transform) {
+    prDrawPushTransform(list, PrDrawTransform{.affine = prDAffine2FromAffine2(transform)});
 }
 
-void drawPathShape(PrDrawRecorder* recorder, const PrPath* path, PrPathFillRule rule, PrDrawPaint paint) {
-    prDrawShape(recorder, prDrawGeometryPath(path, rule), paint);
+void drawPathShape(PrDrawList* list, const PrPath* path, PrPathFillRule rule, PrDrawPaint paint) {
+    prDrawShape(list, prDrawGeometryPath(path, rule), paint);
 }
 
 void diagnose(Interpreter& in, PrPdfDiagnosticKind kind, PrPdfReference object, PrStringView detail) {
@@ -282,14 +271,14 @@ GraphicsState initialState(const Interpreter& in, PrAffine2 ctm) {
 
 void pushEntry(Interpreter& in, const StackEntry& entry) {
     if (entry.clip != nullptr)
-        prDrawPushClip(in.recorder, PrDrawClip{.geometry = prDrawGeometryPath(entry.clip, entry.rule)});
+        prDrawPushClip(in.list, PrDrawClip{.geometry = prDrawGeometryPath(entry.clip, entry.rule)});
     else if (entry.key != 0)
-        prDrawPushMark(in.recorder, entry.key);
+        prDrawPushMark(in.list, entry.key);
 }
 
 void popEntry(Interpreter& in, const StackEntry& entry) {
     if (entry.clip != nullptr || entry.key != 0)
-        prDrawPop(in.recorder);
+        prDrawPop(in.list);
 }
 
 // Removes the entries from `from` up that `remove` selects: pops every entry down to the lowest of them, and pushes the
@@ -481,13 +470,13 @@ bool beginMasked(Interpreter& in) {
     PrDrawLayer layer = prDrawLayerDefault();
     layer.mask = &in.masks.data[mask].mask;
     layer.isolated = true;
-    prDrawPushLayer(in.recorder, &layer);
+    prDrawPushLayer(in.list, &layer);
     return true;
 }
 
 void endMasked(Interpreter& in, bool masked) {
     if (masked)
-        prDrawPop(in.recorder);
+        prDrawPop(in.list);
 }
 
 // Returns the transfer function that applies to an elementary object that the state in force paints at `alpha`
@@ -541,13 +530,13 @@ bool beginTransfer(Interpreter& in, Transfer* PR_NULLABLE transfer) {
     }
     PrDrawLayer layer = prDrawLayerDefault();
     layer.filter = transfer->filter;
-    prDrawPushLayer(in.recorder, &layer);
+    prDrawPushLayer(in.list, &layer);
     return true;
 }
 
 void endTransfer(Interpreter& in, bool transferred) {
     if (transferred)
-        prDrawPop(in.recorder);
+        prDrawPop(in.list);
 }
 
 // Returns the backdrop filter that passes what lies beneath unchanged, for a group that starts with it.
@@ -594,9 +583,8 @@ bool imageBrush(Interpreter& in, const PrTextureSource* source, PrRect rect, PrD
         return false;
     }
     const PrTexture* texture = nullptr;
-    PrTextureCacheState cacheState = prDrawRealize(in.recorder, in.options.textures, source,
-        prTextureCacheAskEncoded(0), &texture);
-    // The picture that the brush is recorded into holds its texture.
+    PrTextureCacheState cacheState = prDrawRealize(in.list, in.options.textures, source, prTextureCacheAskEncoded(0), &texture);
+    // The list that the brush is recorded into holds its texture.
     prTextureRelease(texture);
     if (cacheState != PrTextureCacheState_Ready && cacheState != PrTextureCacheState_Partial)
         return false;
@@ -622,8 +610,8 @@ struct Paint {
     PrDrawPaint paint;
     PrDrawBrush brush;
     RawArray<PrDrawColorStop> stops;
-    const PrDrawPicture* PR_NULLABLE tile; // the picture of a tiling pattern's tile, which the brush draws
-    bool background;                       // a shading pattern's background is painted first, in `backgroundColor`
+    const PrDrawList* PR_NULLABLE tile; // the list of a tiling pattern's tile, which the brush draws
+    bool background;                    // a shading pattern's background is painted first, in `backgroundColor`
     PrColor backgroundColor;
     bool none;                          // paints nothing
     bool translucent;                   // a tiling pattern whose cell paints an object that is not fully opaque
@@ -632,7 +620,7 @@ struct Paint {
 
 void paintReset(Paint& paint) {
     paint.stops.reset();
-    prDrawPictureRelease(paint.tile);
+    prDrawListRelease(paint.tile);
     paint.tile = nullptr;
 }
 
@@ -646,7 +634,7 @@ bool shadingBrush(Interpreter& in, const PdfShading& shading, PrAffine2 toComman
     }
     PrColorIntent intent = state(in).intent;
     if (shading.type == 1) {
-        // The function is sampled over its domain at about the density of the picture's space, and the pixels are drawn
+        // The function is sampled over its domain at about the density of the list's space, and the pixels are drawn
         // there with nothing outside them.
         PrAffine2 toList = prAffine2Concat(shading.matrix, state(in).ctm);
         const float* d = shading.domain;
@@ -836,8 +824,8 @@ bool clipLine(PrDVec2 a, PrDVec2 b, PrRect rect, double* t0, double* t1) {
 // Appends to `runs` the runs of the contours of `path`, in user space, that the dashed stroke of `gs` could show within
 // the area drawn, each with the offset into the pattern of its start along its contour, and returns true; or returns
 // false if the path's contours are too short to need it (kMaxPathDashes). Curves are flattened to within a tenth of a
-// unit of the picture's space. Lengths along a contour are measured in double precision, so that the dashes of a run
-// fall where they fall along the whole contour.
+// unit of the list's space. Lengths along a contour are measured in double precision, so that the dashes of a run fall
+// where they fall along the whole contour.
 bool cutDashes(Interpreter& in, const PrPath* path, const GraphicsState& gs, RawArray<DashRun>& runs) {
     double sum = 0;
     for (uint32_t i = 0; i < gs.dashCount; ++i)
@@ -911,7 +899,7 @@ void drawPath(Interpreter& in, const PrPath* path, PrPathFillRule rule, bool str
     bool transferred = beginTransfer(in, paint.transfer);
     // A width of zero is the thinnest line (8.4.3.2): a hairline of one unit of the page's space, a pixel. A line
     // narrower than that is drawn as one too, as scan conversion paints every pixel that a shape touches (10.7.4). It
-    // is stroked in the picture's space, its dashes mapped there.
+    // is stroked in the list's space, its dashes mapped there.
     PrAffine2 toPage = prAffine2Concat(gs.ctm, in.scope.toPage);
     float scale = prF32Sqrt(prF32Abs(toPage.a * toPage.d - toPage.b * toPage.c));
     bool hairline = stroke && gs.lineWidth * scale < 1;
@@ -934,19 +922,19 @@ void drawPath(Interpreter& in, const PrPath* path, PrPathFillRule rule, bool str
         if (hairline) {
             PrPath* mapped = prPathClone(recorded);
             prPathTransform(mapped, gs.ctm);
-            drawPathShape(in.recorder, mapped, rule, paint.paint);
+            drawPathShape(in.list, mapped, rule, paint.paint);
             prPathDestroy(mapped);
             return;
         }
-        pushTransform(in.recorder, gs.ctm);
+        pushTransform(in.list, gs.ctm);
         if (paint.background) {
             PrDrawPaint background{.color = prColor16FromColor(paint.backgroundColor), .blendMode = gs.blend};
             if (stroke)
                 background.stroke = &shape;
-            drawPathShape(in.recorder, recorded, rule, background);
+            drawPathShape(in.list, recorded, rule, background);
         }
-        drawPathShape(in.recorder, recorded, rule, paint.paint);
-        prDrawPop(in.recorder);
+        drawPathShape(in.list, recorded, rule, paint.paint);
+        prDrawPop(in.list);
     };
     RawArray<DashRun> runs;
     if (stroke && gs.dashCount != 0 && cutDashes(in, path, gs, runs)) {
@@ -974,14 +962,14 @@ void endPath(Interpreter& in, bool fill, PrPathFillRule rule, bool stroke) {
         if (grouped) {
             PrDrawLayer layer = prDrawLayerDefault();
             layer.knockout = true;
-            prDrawPushLayer(in.recorder, &layer);
+            prDrawPushLayer(in.list, &layer);
         }
         if (fill)
             drawPath(in, in.path, rule, false);
         if (stroke)
             drawPath(in, in.path, rule, true);
         if (grouped)
-            prDrawPop(in.recorder);
+            prDrawPop(in.list);
         if (in.clipPending)
             pushClip(in, in.path, in.clipRule);
     } else if (in.clipPending) {
@@ -1023,11 +1011,11 @@ void drawPixels(Interpreter& in, const PrTextureSource* source, uint32_t width, 
             PrDrawMask mask{.brush = maskBrush, .mode = PrDrawMaskMode_Alpha, .space = PrColorSpace_Srgb};
             PrDrawLayer layer = prDrawLayerDefault();
             layer.mask = &mask;
-            prDrawPushLayer(in.recorder, &layer);
-            pushTransform(in.recorder, gs.ctm);
-            prDrawShape(in.recorder, prDrawGeometryRect(PrRect{0, 0, 1, 1}), paint.paint);
-            prDrawPop(in.recorder);
-            prDrawPop(in.recorder);
+            prDrawPushLayer(in.list, &layer);
+            pushTransform(in.list, gs.ctm);
+            prDrawShape(in.list, prDrawGeometryRect(PrRect{0, 0, 1, 1}), paint.paint);
+            prDrawPop(in.list);
+            prDrawPop(in.list);
             endTransfer(in, transferred);
         }
         paintReset(paint);
@@ -1035,10 +1023,10 @@ void drawPixels(Interpreter& in, const PrTextureSource* source, uint32_t width, 
         return;
     }
     bool transferred = beginTransfer(in, transfer);
-    pushTransform(in.recorder, prAffine2Concat(flip, gs.ctm));
+    pushTransform(in.list, prAffine2Concat(flip, gs.ctm));
     PrDrawPaint paint{.brush = &brush, .blendMode = gs.blend};
-    prDrawShape(in.recorder, prDrawGeometryRect(PrRect{0, 0, 1, 1}), paint);
-    prDrawPop(in.recorder);
+    prDrawShape(in.list, prDrawGeometryRect(PrRect{0, 0, 1, 1}), paint);
+    prDrawPop(in.list);
     endTransfer(in, transferred);
     endMasked(in, masked);
 }
@@ -1252,9 +1240,9 @@ bool loops(Interpreter& in, uint32_t object) {
     return false;
 }
 
-// What a scope draws into, besides its resources and its state: the area of the picture's space that it draws within,
-// the picture's space in the page's (Scope::toPage), the color of an uncolored pattern's cell, whether it is a Type 3
-// glyph's shape (Scope::shapeOnly), and whether it is a group painted with alpha, a blend mode or a soft mask.
+// What a scope draws into, besides its resources and its state: the area of the list's space that it draws within, the
+// list's space in the page's (Scope::toPage), the color of an uncolored pattern's cell, whether it is a Type 3 glyph's
+// shape (Scope::shapeOnly), and whether it is a group painted with alpha, a blend mode or a soft mask.
 struct ScopeFrame {
     PrRect area;
     PrAffine2 toPage;
@@ -1383,23 +1371,23 @@ void drawForm(Interpreter& in, const PrPdfValue& form, uint32_t object) {
             // unless the group is a root of backdrops. The contents are recorded first, to learn whether one reads.
             bool outerReads = in.readsBackdrop;
             in.readsBackdrop = false;
-            PrDrawRecorder* outer = beginPicture(in);
+            PrDrawList* outer = beginList(in);
             interpretScoped(in, prBlobBytes(content), resources, object, initial, frame);
-            const PrDrawPicture* contents = finishPicture(in, outer);
+            const PrDrawList* contents = freezeList(in, outer);
             drawGroup.backdropRoot = in.readsBackdrop;
             in.readsBackdrop = outerReads;
             if (gs.mask != kNoMask)
                 drawGroup.mask = &in.masks.data[gs.mask].mask;
-            prDrawPushLayer(in.recorder, &drawGroup);
-            prDrawEmbed(in.recorder, contents, PrDVec2{0, 0});
-            prDrawPop(in.recorder);
-            prDrawPictureRelease(contents);
+            prDrawPushLayer(in.list, &drawGroup);
+            prDrawEmbed(in.list, contents, PrDVec2{0, 0});
+            prDrawPop(in.list);
+            prDrawListRelease(contents);
         } else {
             if (gs.mask != kNoMask)
                 drawGroup.mask = &in.masks.data[gs.mask].mask;
-            prDrawPushLayer(in.recorder, &drawGroup);
+            prDrawPushLayer(in.list, &drawGroup);
             interpretScoped(in, prBlobBytes(content), resources, object, initial, frame);
-            prDrawPop(in.recorder);
+            prDrawPop(in.list);
         }
     }
     in.forms.pop();
@@ -1438,7 +1426,7 @@ uint32_t buildMask(Interpreter& in, const PrPdfValue& mask, uint32_t object) {
         }
     }
 
-    PrDrawRecorder* outer = beginPicture(in);
+    PrDrawList* outer = beginList(in);
     PrRect area = in.scope.area;
     if (transfer != nullptr) {
         // A filter over the whole area derives each value, the group's alpha or the luminosity of the group over its
@@ -1474,7 +1462,7 @@ uint32_t buildMask(Interpreter& in, const PrPdfValue& mask, uint32_t object) {
         PrDrawLayer filtered = prDrawLayerDefault();
         filtered.bounds = area;
         filtered.filter = filter;
-        prDrawPushLayer(in.recorder, &filtered);
+        prDrawPushLayer(in.list, &filtered);
     }
     if (luminosity) {
         // The backdrop is the group's backdrop color, black by default, in the group's color space (11.6.5.1).
@@ -1488,7 +1476,7 @@ uint32_t buildMask(Interpreter& in, const PrPdfValue& mask, uint32_t object) {
         pdfColorSpaceInitial(*space, backdrop);
         pdfDocumentNumbers(file, pdfDocumentGet(file, mask, "BC"), backdrop, space->components);
         PrColor color = pdfColorToSrgb(*space, backdrop, state(in).intent);
-        prDrawShape(in.recorder, prDrawGeometryRect(area), PrDrawPaint{.color = prColor16FromColor(color)});
+        prDrawShape(in.list, prDrawGeometryRect(area), PrDrawPaint{.color = prColor16FromColor(color)});
     }
     // The group draws as a form whose state is the initial one in the space in force when the mask was set. Its colors
     // are the mask's values, which neither an uncolored pattern's cell nor a Type 3 glyph's shape that set the mask
@@ -1505,17 +1493,17 @@ uint32_t buildMask(Interpreter& in, const PrPdfValue& mask, uint32_t object) {
     in.scope.shapeOnly = shapeOnly;
     in.states.pop();
     if (transfer != nullptr)
-        prDrawPop(in.recorder);
-    const PrDrawPicture* picture = finishPicture(in, outer);
-    // The mask reads what the picture draws over the area, and is zero outside it.
+        prDrawPop(in.list);
+    const PrDrawList* list = freezeList(in, outer);
+    // The mask reads what the list draws over the area, and is zero outside it.
     bool byLuminance = luminosity && transfer == nullptr;
     BuiltMask built{
         .mask = PrDrawMask{
-            .brush = prDrawBrushImage(prDrawSourcePicture(picture, area), area, PrDrawSampling_Linear),
+            .brush = prDrawBrushImage(prDrawSourceList(list, area), area, PrDrawSampling_Linear),
             .mode = PrDrawMaskMode(byLuminance ? PrDrawMaskMode_Luminance : PrDrawMaskMode_Alpha),
             .space = PrColorSpace_Srgb,
         },
-        .picture = picture,
+        .list = list,
     };
     built.mask.brush.image.tiles.x = PrDrawExtend_None;
     built.mask.brush.image.tiles.y = PrDrawExtend_None;
@@ -1546,7 +1534,7 @@ bool tilingBrush(Interpreter& in, const PrPdfValue& pattern, uint32_t object, Pr
     // The tile is one step from the cell's corner: the cell, clipped to its box, and as many of its neighbors as
     // overlap the tile, so that a cell larger than its step paints over the next as tiling does.
     PrRect tile{bbox.left, bbox.top, bbox.left + stepX, bbox.top + stepY};
-    PrDrawRecorder* outer = beginPicture(in);
+    PrDrawList* outer = beginList(in);
     GraphicsState initial = scopedState(in, prAffine2Identity(), true, false);
     in.states.push(initial);
     uint32_t stackBase = in.stack.count;
@@ -1568,22 +1556,22 @@ bool tilingBrush(Interpreter& in, const PrPdfValue& pattern, uint32_t object, Pr
     in.forms.pop();
     popEntriesTo(in, stackBase);
     in.states.pop();
-    const PrDrawPicture* cell = finishPicture(in, outer);
+    const PrDrawList* cell = freezeList(in, outer);
     prBlobRelease(content);
 
-    beginPicture(in);
+    beginList(in);
     float width = bbox.right - bbox.left;
     float height = bbox.bottom - bbox.top;
     int32_t across = int32_t(prF32Min(prF32Ceil(width / stepX), float(kMaxCellCopies)));
     int32_t down = int32_t(prF32Min(prF32Ceil(height / stepY), float(kMaxCellCopies)));
     for (int32_t j = -down; j <= 0; ++j) {
         for (int32_t i = -across; i <= 0; ++i)
-            prDrawEmbed(in.recorder, cell, PrDVec2{double(i) * double(stepX), double(j) * double(stepY)});
+            prDrawEmbed(in.list, cell, PrDVec2{double(i) * double(stepX), double(j) * double(stepY)});
     }
-    prDrawPictureRelease(cell);
-    const PrDrawPicture* tiles = finishPicture(in, outer);
+    prDrawListRelease(cell);
+    const PrDrawList* tiles = freezeList(in, outer);
     out.tile = tiles;
-    out.brush = prDrawBrushImage(prDrawSourcePicture(tiles, tile), tile, PrDrawSampling_Linear);
+    out.brush = prDrawBrushImage(prDrawSourceList(tiles, tile), tile, PrDrawSampling_Linear);
     out.brush.image.tiles.x = PrDrawExtend_Repeat;
     out.brush.image.tiles.y = PrDrawExtend_Repeat;
     out.brush.transform = prAffine2Concat(out.brush.transform, toCommand);
@@ -1611,7 +1599,7 @@ void drawShading(Interpreter& in, const PrPdfValue& value, uint32_t object) {
         pushClipRect(in, shading->bbox, gs.ctm);
     bool masked = beginMasked(in);
     bool transferred = beginTransfer(in, objectTransfer(in, gs.fillAlpha, true));
-    prDrawShape(in.recorder, prDrawGeometryRect(in.scope.area), paint.paint);
+    prDrawShape(in.list, prDrawGeometryRect(in.scope.area), paint.paint);
     endTransfer(in, transferred);
     endMasked(in, masked);
     popEntriesTo(in, stackBase);
@@ -1928,7 +1916,7 @@ void endMarked(Interpreter& in) {
 // Text
 
 // Pushes the clip that the text object's glyphs add (9.3.6), if a mode that clips showed any: their outlines, which are
-// in the picture's space, by the nonzero rule. Ends the text object.
+// in the list's space, by the nonzero rule. Ends the text object.
 void endText(Interpreter& in) {
     in.inText = false;
     if (!in.textClipped)
@@ -1960,7 +1948,7 @@ void drawGlyphRun(Interpreter& in, const PdfFont& font, bool fill, bool stroke) 
     if (grouped) {
         PrDrawLayer layer = prDrawLayerDefault();
         layer.knockout = true;
-        prDrawPushLayer(in.recorder, &layer);
+        prDrawPushLayer(in.list, &layer);
     }
     for (uint32_t pass = 0; pass < 2; ++pass) {
         bool stroking = pass == 1;
@@ -1977,9 +1965,9 @@ void drawGlyphRun(Interpreter& in, const PdfFont& font, bool fill, bool stroke) 
             paint.paint.stroke = &shape;
         bool masked = beginMasked(in);
         bool transferred = beginTransfer(in, paint.transfer);
-        pushTransform(in.recorder, gs.ctm);
-        prDrawGlyphs(in.recorder, &run, PrVec2{0, 0}, paint.paint);
-        prDrawPop(in.recorder);
+        pushTransform(in.list, gs.ctm);
+        prDrawGlyphs(in.list, &run, PrVec2{0, 0}, paint.paint);
+        prDrawPop(in.list);
         endTransfer(in, transferred);
         endMasked(in, masked);
         paintReset(paint);
@@ -1987,7 +1975,7 @@ void drawGlyphRun(Interpreter& in, const PdfFont& font, bool fill, bool stroke) 
         run.clusters = nullptr;
     }
     if (grouped)
-        prDrawPop(in.recorder);
+        prDrawPop(in.list);
 }
 
 // Returns true if the glyph procedure's first operator is d1, whose glyph is a shape that the text's colors paint
@@ -2711,15 +2699,15 @@ void drawAnnotation(Interpreter& in, uint32_t index) {
     in.states.pop();
 }
 
-// Begins the draw of the page at `index` into `recorder`, in the page's space: the interpreter's state, the page's
+// Begins the draw of the page at `index` into `list`, in the page's space: the interpreter's state, the page's
 // transform and its clip to its crop box.
 void beginPage(Interpreter& in, const PrPdfDocument* document, uint32_t index, const PrPdfDrawOptions& options,
-        PrDrawRecorder* recorder) {
+        PrDrawList* list) {
     PrPdfPage page = prPdfDocumentPage(document, index);
     in.document = document;
     in.file = prPdfDocumentFile(document);
     in.options = options;
-    in.recorder = recorder;
+    in.list = list;
     in.page = index;
     in.oc = PdfOptionalContent{.document = document, .intent = options.intent, .zoom = options.zoom};
     in.pageTransform = prAffine2FromDAffine2(prPdfPageTransform(&page));
@@ -2736,21 +2724,18 @@ void beginPage(Interpreter& in, const PrPdfDocument* document, uint32_t index, c
     in.scope.base = prAffine2Identity();
     in.scope.toPage = prAffine2Identity();
     in.scope.area = page.boxes[PrPdfBox_Crop];
-    prDrawPushTransform(recorder, PrDrawTransform{.affine = prPdfPageTransform(&page)});
-    prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(page.boxes[PrPdfBox_Crop])});
+    prDrawPushTransform(list, PrDrawTransform{.affine = prPdfPageTransform(&page)});
+    prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryRect(page.boxes[PrPdfBox_Crop])});
 }
 
 // Ends the draw that beginPage began, and frees what it held.
 void endPage(Interpreter& in) {
-    prDrawPop(in.recorder);
-    prDrawPop(in.recorder);
+    prDrawPop(in.list);
+    prDrawPop(in.list);
     for (const PrDrawFilter* filter : in.filters)
         prDrawFilterRelease(filter);
     for (const BuiltMask& mask : in.masks)
-        prDrawPictureRelease(mask.picture);
-    for (PrDrawRecorder* recorder : in.idle)
-        prDrawRecorderDestroy(recorder);
-    in.idle.reset();
+        prDrawListRelease(mask.list);
     prPathDestroy(in.textClip);
     prPathDestroy(in.path);
     prRawStringReset(&in.actualText);
@@ -2768,19 +2753,19 @@ void endPage(Interpreter& in) {
     in.arena.reset();
 }
 
-// Records the page at `index` into `recorder` as prPdfPageDraw does, and adds the characters that it shows to `shown`,
-// if it is not null.
-void drawPage(const PrPdfDocument* document, uint32_t index, const PrPdfDrawOptions& options, PrDrawRecorder* recorder,
+// Records the page at `index` into `list` as prPdfPageDraw does, and adds the characters that it shows to `shown`, if
+// it is not null.
+void drawPage(const PrPdfDocument* document, uint32_t index, const PrPdfDrawOptions& options, PrDrawList* list,
         PdfShownText* PR_NULLABLE shown) {
     Interpreter in{};
     in.shown = shown;
-    beginPage(in, document, index, options, recorder);
+    beginPage(in, document, index, options, list);
     PrPdfPage page = prPdfDocumentPage(document, index);
     PrRect crop = page.boxes[PrPdfBox_Crop];
     // The page group is isolated (11.4.7): its blend modes blend with a transparent backdrop, not with the paper, and a
     // group within that starts with its backdrop reads no further than the page. The content is recorded first, to
     // learn whether one does.
-    PrDrawRecorder* outer = beginPicture(in);
+    PrDrawList* outer = beginList(in);
     const PrBlob* content = contentOf(in, page.contents, page.object.number);
     if (content != nullptr) {
         in.states.push(initialState(in, prAffine2Identity()));
@@ -2789,15 +2774,15 @@ void drawPage(const PrPdfDocument* document, uint32_t index, const PrPdfDrawOpti
         in.states.count = 0;
         prBlobRelease(content);
     }
-    const PrDrawPicture* contents = finishPicture(in, outer);
+    const PrDrawList* contents = freezeList(in, outer);
     PrDrawLayer pageGroup = prDrawLayerDefault();
     pageGroup.bounds = crop;
     pageGroup.isolated = true;
     pageGroup.backdropRoot = in.readsBackdrop;
-    prDrawPushLayer(recorder, &pageGroup);
-    prDrawEmbed(recorder, contents, PrDVec2{0, 0});
-    prDrawPop(recorder);
-    prDrawPictureRelease(contents);
+    prDrawPushLayer(list, &pageGroup);
+    prDrawEmbed(list, contents, PrDVec2{0, 0});
+    prDrawPop(list);
+    prDrawListRelease(contents);
     // The annotations draw over the page as it composites over the paper, in the order of Annots (12.5.2).
     if (options.annotations) {
         uint32_t count = pdfDocumentAnnotations(*document, index).count;
@@ -2815,11 +2800,9 @@ void pdfPageShowText(const PrPdfDocument* document, uint32_t index, PrPdfDiagnos
     PrPdfDrawOptions options = prPdfDrawOptionsDefault();
     options.diagnostics = diagnostics;
     options.annotations = false;
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    drawPage(document, index, options, recorder, out);
-    prDrawPictureRelease(prDrawRecorderFinish(recorder));
-    prDrawRecorderDestroy(recorder);
+    PrDrawList* list = prDrawListCreate();
+    drawPage(document, index, options, list, out);
+    prDrawListRelease(prDrawListFreeze(list));
 }
 
 } // namespace pr_impl
@@ -2838,17 +2821,17 @@ PrPdfDrawOptions prPdfDrawOptionsDefault(void) {
 }
 
 void prPdfPageDraw(const PrPdfDocument* document, uint32_t index, const PrPdfDrawOptions* PR_NULLABLE options,
-        PrDrawRecorder* recorder) {
+        PrDrawList* list) {
     PR_ASSERT(index < prPdfDocumentPageCount(document));
-    drawPage(document, index, options != nullptr ? *options : prPdfDrawOptionsDefault(), recorder, nullptr);
+    drawPage(document, index, options != nullptr ? *options : prPdfDrawOptionsDefault(), list, nullptr);
 }
 
 void prPdfAnnotationDraw(const PrPdfDocument* document, uint32_t index, uint32_t annotation,
-        const PrPdfDrawOptions* PR_NULLABLE options, PrDrawRecorder* recorder) {
+        const PrPdfDrawOptions* PR_NULLABLE options, PrDrawList* list) {
     PR_ASSERT(index < prPdfDocumentPageCount(document));
     PR_ASSERT(annotation < pdfDocumentAnnotations(*document, index).count);
     Interpreter in{};
-    beginPage(in, document, index, options != nullptr ? *options : prPdfDrawOptionsDefault(), recorder);
+    beginPage(in, document, index, options != nullptr ? *options : prPdfDrawOptionsDefault(), list);
     drawAnnotation(in, annotation);
     endPage(in);
 }

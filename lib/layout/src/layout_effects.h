@@ -15,7 +15,7 @@
 
 #include "pr/draw.h"
 #include "pr/draw_filter.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/hash_index.h"
 #include "pr/layout_style.h"
 #include "pr/path.h"
@@ -183,8 +183,8 @@ PrDrawFilterInput layoutFilterAppend(const PrLayoutFilter& filter, PrDrawFilterI
 bool layoutSourceFilterAppend(const PrLayoutSource& source, PrRect box, PrRect bounds, PrDrawFilterBuilder* builder,
     PrDrawFilterInput* at, PrRect* region);
 
-// Returns a mask of the values of `picture` over `area`, which are zero outside it, read by `mode` in `space`.
-PrDrawMask layoutMaskOf(const PrDrawPicture* picture, PrRect area, PrDrawMaskMode mode, PrColorSpace space);
+// Returns a mask of the values of `list` over `area`, which are zero outside it, read by `mode` in `space`.
+PrDrawMask layoutMaskOf(const PrDrawList* list, PrRect area, PrDrawMaskMode mode, PrColorSpace space);
 
 // Writes to `out` the outline of `shape` in the reference box `box` as a rectangle with round or square corners, if the
 // shape is one: an inset, a circle or an ellipse. The rectangle is empty if the outline encloses nothing. The shape's
@@ -221,7 +221,7 @@ struct LayoutResolvedTransform {
 
 // A box's effects, resolved in the space of its border box from its top left, as lib/draw applies them. The clips apply
 // around a layer of the content, which the filter, the backdrop, the mask, the opacity and the blend apply to. The
-// resolved effects hold references to their pictures, paths and filters.
+// resolved effects hold references to their lists, paths and filters.
 struct LayoutResolvedEffects {
     bool hidden;                        // the box draws nothing, as an empty clip path asks
 
@@ -238,11 +238,11 @@ struct LayoutResolvedEffects {
     PrCornerRect clipShape;
     PrPath* PR_NULLABLE clipPath;
     PrPathFillRule clipRule;
-    const PrDrawPicture* PR_NULLABLE coverage;
+    const PrDrawList* PR_NULLABLE coverage;
     PrRect coverageArea;
 
     // The mask, whose values in `maskArea` mask by `maskMode`, and which is zero outside it. Null for none.
-    const PrDrawPicture* PR_NULLABLE mask;
+    const PrDrawList* PR_NULLABLE mask;
     PrRect maskArea;
     PrDrawMaskMode maskMode;
     PrColorSpace maskSpace;
@@ -256,7 +256,7 @@ struct LayoutResolvedEffects {
     // corners at the start of the layer, as the backdrop shows only within them
     // (filter-effects-2/#backdrop-filter-operation), or null for square corners.
     const PrDrawFilter* PR_NULLABLE backdrop;
-    const PrDrawPicture* PR_NULLABLE backdropErase;
+    const PrDrawList* PR_NULLABLE backdropErase;
 
     // Where the content of a layer with a backdrop filter may draw: the border box and the ink overflow. The layer's
     // bounds are then known, so that a projection of the layer is bounded even when its content draws nothing.
@@ -293,7 +293,7 @@ struct LayoutEffectScope {
     bool layered;
     PrDrawLayer layer;                 // its mask, if any, is `mask`
     PrDrawMask mask;
-    const PrDrawPicture* PR_NULLABLE content;
+    const PrDrawList* PR_NULLABLE content;
 };
 
 // Writes to `out` the scopes that the effects open, outermost first, and returns their number, with `opacity` on the

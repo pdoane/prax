@@ -15,7 +15,7 @@ String clipped(PrStringView defs, PrStringView attributes) {
     return svgDocument(format("{}<rect width='100' height='100' fill='#0000ff' {}/>", defs, attributes));
 }
 
-// Returns the number of layers in a drawing's picture.
+// Returns the number of layers in a drawing's list.
 uint32_t layersOf(const Drawing& drawing) {
     return drawing.scopes(PrDrawItemKind_Layer).count();
 }

@@ -20,7 +20,7 @@ void appendRuns(PrDrawItems items, Array<uint64_t>& keys, Array<MarkedRun>& out,
     for (PrDrawItem item : items) {
         PrDrawItemKind kind = prDrawItemKind(item);
         if (kind == PrDrawItemKind_Embed) {
-            appendRuns(prDrawPictureItems(prDrawItemEmbed(item)->picture), keys, out, marks);
+            appendRuns(prDrawListItems(prDrawItemEmbed(item)->list), keys, out, marks);
         } else if (kind == PrDrawItemKind_Mark) {
             keys.push(prDrawItemMark(item));
             ++marks;
@@ -45,7 +45,7 @@ Array<MarkedRun> paintedRuns(Fixture& f, uint32_t* marks) {
     Array<uint64_t> keys;
     Array<MarkedRun> runs;
     *marks = 0;
-    appendRuns(prDrawPictureItems(painted.picture), keys, runs, *marks);
+    appendRuns(prDrawListItems(painted.list), keys, runs, *marks);
     return runs;
 }
 

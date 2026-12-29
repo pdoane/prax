@@ -11,7 +11,7 @@ the design and what every consumer must agree on.
 public `pr/path_*` header) → `lib/draw` → `lib/draw/backends/*`. `lib/font` and `lib/text` sit beside these libraries
 ([text.md](text.md)).
 
-- **`lib/draw`** holds the vocabulary (`pr/draw.h`, `pr/draw_filter.h`), pictures (`pr/draw_picture.h`,
+- **`lib/draw`** holds the vocabulary (`pr/draw.h`, `pr/draw_filter.h`), lists (`pr/draw_list.h`,
   `pr/draw_items.h`), plays (`pr/draw_play.h`), the algorithms over the values (`pr/draw_lower.h`,
   `pr/draw_place.h`, `pr/draw_glyph.h`), the planner and its plans (`pr/draw_plan.h`), the renderer
   (`pr/draw_renderer.h`) and the interface of its executors (`pr/draw_renderer_backend.h`), and the walk that
@@ -28,7 +28,7 @@ public `pr/path_*` header) → `lib/draw` → `lib/draw/backends/*`. `lib/font` 
   (`pr/draw_display.h`). `lib/draw` knows no surface and no swap chain.
 
 Layout and what draws through it (lib/html, lib/css, lib/ui), and the leaf producers (SVG, Lottie, canvas, the terminal,
-the component kit's drawings) record pictures. A canvas renders its pictures into a texture of its own with
+the component kit's drawings) record lists. A canvas renders its lists into a texture of its own with
 the host's renderer (`pr/canvas.h`), and the SVG image codec renders its pictures with a CPU renderer
 (`pr/image_svg.h`).
 
@@ -38,70 +38,74 @@ compute pixels. Translators share one walk, which decides item by item what a fo
 lowers for it, and what a renderer rasterizes. An executor or a format that is hard to write means that the library is
 missing something.
 
-## Pictures
+## Lists
 
-A picture (`pr/draw_picture.h`) is drawing recorded once and never changed, which any number of threads play.
+A list (`pr/draw_list.h`) is drawing recorded once and never changed, which any number of threads play.
+
+- **One object records and holds the result**, as a command buffer does: a producer creates a list, records into it on
+  one thread, and freezes it (`prDrawListFreeze`), after which it never changes and any holder on any thread retains,
+  embeds, plays and reads it. A list released before it is frozen discards what it recorded.
 
 - **Items keep what the producer meant**: a border, not its pieces, and a shadow, not a blur of a shape. Consumers draw
   items natively, recognize cheap cases, or lower them through the library's algorithms. A geometry has its own kind
   only if a consumer has a fast path for it, and every kind lowers to a path (`prDrawGeometryToPath`).
 - **Leaves draw and scopes own their children.** Leaves are Shape, Glyphs, Border, Shadow, Decoration, Image, Pixels,
   Embed, Slot and Region. Scopes (transforms, clips, layers, marks and scroll scopes) apply to what is recorded until
-  their pop; a picture stores a scope with its children after it, so a reader skips a scope in constant time, and a
-  picture holds no pop records.
-- **A recorder keeps no drawing state.** Every call passes what it draws and how it paints (`PrDrawPaint`), and the
-  picture copies what each call passes. A producer that sets state and leaves it, as canvas 2D does, keeps that state
+  their pop; a list stores a scope with its children after it, so a reader skips a scope in constant time, and a
+  list holds no pop records.
+- **A list keeps no drawing state.** Every call passes what it draws and how it paints (`PrDrawPaint`), and the
+  list copies what each call passes. A producer that sets state and leaves it, as canvas 2D does, keeps that state
   itself, with `save` and `restore`.
-- **Resources are referenced**: paths, fonts, filters, pictures and textures. They are immutable once shared,
-  thread-safe, and have a process-unique id that consumers key caches on. A picture holds a reference to each, and
-  clones a path, so the clone shares the path's id and pictures recorded every frame from the producer's paths hit the
+- **Resources are referenced**: paths, fonts, filters, lists and textures. They are immutable once shared,
+  thread-safe, and have a process-unique id that consumers key caches on. A list holds a reference to each, and
+  clones a path, so the clone shares the path's id and lists recorded every frame from the producer's paths hit the
   same cache entries.
-- **A picture's id names its contents** for the life of the process: a picture recorded again is a new picture with a
+- **A list's id names its contents** for the life of the process: a list recorded again is a new list with a
   new id, however equal its items, and nothing keyed on an id is ever invalidated, only evicted.
-- **A picture knows its facts** (`PrDrawPictureFacts`): what it may cover and what it reads (the backdrop, the
+- **A list knows its facts** (`PrDrawListFacts`): what it may cover and what it reads (the backdrop, the
   destination, written pixels, marks, adds), and whether it holds keyed scopes, slots or regions, computed while it is
-  recorded and kept for every scope, so no consumer walks a picture to find them out, and a picture without keys keeps
+  recorded and kept for every scope, so no consumer walks a list to find them out, and a list without keys keeps
   every consumer's fast paths.
 - **Target space is pixels.** The producer puts its unit ratio in the root transform, so the space of the transforms
   gives the target scale everywhere (glyph rasterization, caching, mip selection).
 - **What cannot paint is not recorded**: a fill with no area, a color with no alpha, a scope that holds nothing, a layer
   with no effect.
-- **Embedding** plays another picture as if it were recorded in place (SVG `<use>`, symbols, precomps, cached subtrees).
-  An embedded picture that misses the clip in effect draws nothing, and a consumer skips it without walking it
-  (`prDrawPictureMisses`), so a picture that embeds more than it shows, such as a page of a printed document, costs what
+- **Embedding** plays another list as if it were recorded in place (SVG `<use>`, symbols, precomps, cached subtrees).
+  An embedded list that misses the clip in effect draws nothing, and a consumer skips it without walking it
+  (`prDrawListMisses`), so a list that embeds more than it shows, such as a page of a printed document, costs what
   it shows.
-- **What walks a picture walks a bounded picture**, whatever content made it. Scopes and embedded pictures nest at
-  most `kPrDrawMaxDepth` deep, through every picture embedded and every play that fills a slot. A walk through every
-  embedded picture visits at most `kPrDrawMaxWalkRepeat` times the distinct items that the picture reaches, each
-  picture's own items counted once however many ways reach it, or `kPrDrawMaxWalkItems` if that is more, so repeated
-  embeds cost a bounded multiple of what was recorded and content that is not repeated draws whole. A picture keeps a
-  sample of the pictures that it reaches, from which it estimates their distinct items, exactly while they are few
-  (`prDrawPictureDistinctItems`). The recorder keeps the bounds: a scope opened deeper records nothing, and an embed
-  that would nest deeper or walk further is not recorded (`prDrawPictureDepth`, `prDrawPictureWalkItems`). A play's fill
+- **What walks a list walks a bounded list**, whatever content made it. Scopes and embedded lists nest at
+  most `kPrDrawMaxDepth` deep, through every list embedded and every play that fills a slot. A walk through every
+  embedded list visits at most `kPrDrawMaxWalkRepeat` times the distinct items that the list reaches, each
+  list's own items counted once however many ways reach it, or `kPrDrawMaxWalkItems` if that is more, so repeated
+  embeds cost a bounded multiple of what was recorded and content that is not repeated draws whole. A list keeps a
+  sample of the lists that it reaches, from which it estimates their distinct items, exactly while they are few
+  (`prDrawListDistinctItems`). The list keeps the bounds: a scope opened deeper records nothing, and an embed
+  that would nest deeper or walk further is not recorded (`prDrawListDepth`, `prDrawListWalkItems`). A play's fill
   that would nest deeper is not drawn.
 - **Values change without recording.** A scroll scope (`prDrawPushScroll`) moves its content by the offset that a play
   gives its key, and a keyed layer (`PrDrawLayer::key`) takes its opacity, its projection and a transform around it
   from the play. A compositor gives them on its own thread, so a scroll or an animation records nothing. Every scope of
-  a key, in the picture and in every picture that it embeds, takes the key's value. A scroll scope's facts hold its
+  a key, in the list and in every list that it embeds, takes the key's value. A scroll scope's facts hold its
   content at every offset of its range, and a play that gives a keyed layer a transform or a projection may draw it
   outside the facts of the scopes around it, which a consumer then does not cull by.
-- **A play knows where it draws** (`prDrawPlayFacts`, and `prDrawPlayItemFacts` for one scope): its picture's facts,
-  with each keyed layer that its values move or project where they place it. A picture finds once, the first time a
+- **A play knows where it draws** (`prDrawPlayFacts`, and `prDrawPlayItemFacts` for one scope): its list's facts,
+  with each keyed layer that its values move or project where they place it. A list finds once, the first time a
   reader asks, which of its scopes hold keyed layers and the facts of what no value moves (its keyed index), so the
-  cost follows the keyed layers and the scopes on the way to them, not the size of the picture. The index is a tree of
-  those scopes: each lists its children on the way, not the keys below it, and an embed leads to the embedded picture's
+  cost follows the keyed layers and the scopes on the way to them, not the size of the list. The index is a tree of
+  those scopes: each lists its children on the way, not the keys below it, and an embed leads to the embedded list's
   own index. The planner reads the same index to cull and to size what a play moves, and reads the values below each
-  scope once a plan, however many places embed its picture.
+  scope once a plan, however many places embed its list.
 - **Slots draw another producer's play.** A slot (`prDrawSlot`) draws, cut to its bounds, the play that the play fills
   it with, such as an iframe's document or a scroll container's scrollbars.
 - **Regions are for readers that find what lies at a point** (`prDrawRegion`). A region draws nothing, widens no
   bounds, and renderers and writers skip it.
-- **A play is read in place.** The planner reads its values by key. A reader that needs one picture, such as a writer,
-  flattens the play into a picture of no keys (`prDrawPlayRecord`, `prDrawPlayPicture`), which the translators' walk
+- **A play is read in place.** The planner reads its values by key. A reader that needs one list, such as a writer,
+  flattens the play into a list of no keys (`prDrawPlayRecord`, `prDrawPlayList`), which the translators' walk
   reads.
-- **Identity is the picture's.** What a renderer keeps of a play keys on the identity of its pictures: a picture that
+- **Identity is the list's.** What a renderer keeps of a play keys on the identity of its lists: a list that
   holds still is not planned again, wherever and with whatever values it plays, and a producer that changes part of
-  what it draws records again the pictures on the way to the root and keeps the others.
+  what it draws records again the lists on the way to the root and keeps the others.
 
 ## Paint
 
@@ -110,8 +114,8 @@ A picture (`pr/draw_picture.h`) is drawing recorded once and never changed, whic
   item's color, and opacity without a layer is that color's alpha.
 - **Images are brushes.** An image is a shape filled with an image brush (`prDrawBrushImage`), or an Image leaf, which
   draws a source's rect on a destination, stretched or nine-sliced. A source (`PrDrawSource`) is a texture or an area of
-  a picture rendered once at the target scale. A renderer renders only the part of a picture's tile that can show if one
-  copy of the tile holds all of it (`drawImageFillWithin`), and only the part of a mask's picture that its layer can
+  a list rendered once at the target scale. A renderer renders only the part of a list's tile that can show if one
+  copy of the tile holds all of it (`drawImageFillWithin`), and only the part of a mask's list that its layer can
   show (`drawMaskWithin`).
 - **Every source samples the same way.** Its kind decides only where its texture comes from. Each is then a texture with
   its own mip levels, sampled by one path. Every texel in lib/draw is encoded color. To make a mip level, a renderer or
@@ -125,7 +129,7 @@ A picture (`pr/draw_picture.h`) is drawing recorded once and never changed, whic
   so its edge antialiases as coverage does and its paint extends by Pad; renders one period of tiles spaced apart, a tile
   and its transparent gap, into a source that repeats with no gap; draws a nine-slice (`DrawNineSliceMap`) as draws of
   its parts, each copy's taps within its texels at every mip level, and the edges of copies spaced apart antialiased as
-  coverage is; and limits a picture source by a step.
+  coverage is; and limits a list source by a step.
 - **Gradients** are defined by `prDrawGradientParameter`, `prDrawGradientExtend` and the ramp's pieces
   (`prDrawGradientRamp`, `prDrawRampColor`), and every consumer agrees with them. A piece spans the parameter between
   two stops, and a consumer interpolates only within a piece, so a stop that changes color abruptly is exact at any
@@ -141,7 +145,7 @@ A picture (`pr/draw_picture.h`) is drawing recorded once and never changed, whic
 ## Images
 
 A drawn image is a Texture source (`prDrawSourceTexture`): a texture (`PrTexture`, [texture.md](texture.md)) and the
-rect of the picture that it holds, in the texels of the picture's source. The texture is either the answer of the host's
+rect of the list that it holds, in the texels of the list's source. The texture is either the answer of the host's
 texture cache for a texture source (`PrTextureSource`), which the cache keeps current, or a texture that the host keeps
 current itself, such as the color texture of a 3D view or a canvas's bitmap (`prTextureCreate`).
 
@@ -152,22 +156,22 @@ current itself, such as the color texture of a 3D view or a canvas's bitmap (`pr
 - **A renderer draws what the texture holds when it plans.** The planner reads each texture once per plan: its view and
   its count of changes. The texture may hold a preview, a smaller version of the image, while the full image has not
   arrived or where the producer shows the image no larger. The source's rect is mapped to the texels of the version that
-  the texture holds (`prTextureViewRect`), so the drawing is the same for every version, and a picture that the host
+  the texture holds (`prTextureViewRect`), so the drawing is the same for every version, and a list that the host
   keeps draws a picture that changes, as a video's does, without being recorded again.
-- **An image that has not arrived draws nothing.** Its texture holds nothing until the image arrives. A picture notes
-  what it awaits (`prDrawAwait`), and a holder that keeps the picture asks the cache again for what it awaits until it
-  arrives (`prDrawPictureAwaited`), since a trim of the cache cancels a realization that no frame asks for. The cache
+- **An image that has not arrived draws nothing.** Its texture holds nothing until the image arrives. A list notes
+  what it awaits (`prDrawAwait`), and a holder that keeps the list asks the cache again for what it awaits until it
+  arrives (`prDrawListAwaited`), since a trim of the cache cancels a realization that no frame asks for. The cache
   calls the host's `arrived` function when the image arrives, and the host draws again. The libraries never wait for an
   image. A render that must be complete, such as a capture or a test, drives the cache until its images arrive
   (tools/harness/texture_await.h). The one consumer that waits is a canvas that draws its pixels in memory, which a
   script reads back in the same turn: it decodes the images that it draws on the CPU (`prTextureCacheWait`).
-- **A picture holds the textures of its images.** The cache keeps a realization while anything holds a texture that
-  holds it, so a picture that the host keeps can be drawn again.
-- **What a texture holds is its owner's.** A picture samples what the texture holds when it renders, and depends on
+- **A list holds the textures of its images.** The cache keeps a realization while anything holds a texture that
+  holds it, so a list that the host keeps can be drawn again.
+- **What a texture holds is its owner's.** A list samples what the texture holds when it renders, and depends on
   nothing else of it. The owner that changes a texture asks for a frame: the cache counts an arrival, and a host draws
   again. Each view that the owner sets has a count of its own (`PrTextureView::changes`), and everything that the planner
   keeps from a texture (fragments, kept surfaces, retained layers, the frame's plan) records the count, and is reused
-  only while it holds. A texture whose picture changes without an ask, as a picture that plays or a texture that a host
+  only while it holds. A texture whose list changes without an ask, as a list that plays or a texture that a host
   renders into does, animates (`PrTextureFlag_Animates`), and a plan that samples one is not settled: the planner keeps
   nothing made from its texels from one frame to the next.
 - **Atlases belong to the cache.** A renderer packs no images and copies no texture. The cache decides which images
@@ -193,7 +197,7 @@ A pixel's result is clip coverage × shape coverage × paint. Paint is evaluated
   same however they are split.
 - Producers decide what snaps to the pixel grid, and how, and renderers round it where it is played. An edge marked
   `PrDrawEdges_Snapped` rounds to the nearest target pixel, half up, in the snap space: the composition of the
-  transforms around it, without those pushed apart (`PrDrawSnapFlags`). So a picture snaps wherever it is embedded, and
+  transforms around it, without those pushed apart (`PrDrawSnapFlags`). So a list snaps wherever it is embedded, and
   its recording does not depend on where it lands. The planner and the translators' walk round items alike
   (`drawSpaceSnapRect`), and a plan holds snapped positions, so nothing in a plan snaps.
 - Blending is `Cs' = (1 - αb) Cs + αb B(Cb, Cs)` (straight), compositing is `co = cs' Fa + cb Fb` (premultiplied), and
@@ -240,10 +244,10 @@ every other glyph from its outline at the same place. Per-glyph transforms serve
 per-glyph colors split runs. Color glyphs paint their own content × the paint's alpha (COLR takes the paint's color if
 asked to). A phased glyph that paints itself is rendered once, at its scale and phase, into a page of the frame's color
 atlas (`draw_color_atlas.h`), and a run of such glyphs is one `ColorAtlas` draw, whose entries paint their pages'
-texels; a glyph too large for a page, or not phased, plays its picture where it lands. SVG glyphs and bitmap glyphs
+texels; a glyph too large for a page, or not phased, plays its list where it lands. SVG glyphs and bitmap glyphs
 (sbix, CBDT) are recorded by the first of the renderer's glyph decoders that draws them
 (`PrDrawRendererOptions::glyphDecoders`, a `PrDrawGlyphDecoderSet` that the program composes, in priority order, from
-the backends `glyph_svg`, through lib/svg, and `glyph_bitmap`, with its image codecs); the renderer keeps the pictures
+the backends `glyph_svg`, through lib/svg, and `glyph_bitmap`, with its image codecs); the renderer keeps the lists
 of both, and those of color layers, by the glyph, its palette, and the text color where the glyph takes it. Glyphs of an
 aliased font draw aliased. Hinting applies only under a plain scale, and shaping uses hinted advances at
 `PrTextRun::pixelsPerEm`.
@@ -300,7 +304,7 @@ aliased font draw aliased. Hinting applies only under a plain scale, and shaping
 
 ## Color
 
-- **Extended sRGB, encoded.** Colors in pictures, images and targets are extended sRGB: sRGB's primaries, white and
+- **Extended sRGB, encoded.** Colors in lists, images and targets are extended sRGB: sRGB's primaries, white and
   transfer function, mirrored below zero and extended past one, unclamped. Producers convert other spaces when they
   record a color or create an image. SDR white is 1.0, and absolute spaces convert with HDR Reference White at 203
   cd/m².
@@ -309,7 +313,7 @@ aliased font draw aliased. Hinting applies only under a plain scale, and shaping
 - **The target's format decides its range.** An 8-bit target holds [0, 1] and clips. A half-float target holds extended
   values, and so does every surface of its render but those that composite into an 8-bit one.
 - **Blending happens on encoded values**, as the web specifies it, whatever encoding the target's pixels hold.
-- **The application maps to the display.** A picture and a render know nothing of the display they are shown on. A
+- **The application maps to the display.** A list and a render know nothing of the display they are shown on. A
   render's target holds extended sRGB, encoded, in 8 bits or half floats (`PrDrawTarget`), and the renderer maps no
   colors. An application that shows a half-float render on a display tone maps the colors whose luminance is past the
   headroom, in linear light, with a knee that keeps their hue (`prColorToneMap`), maps colors into the display's gamut
@@ -321,7 +325,7 @@ aliased font draw aliased. Hinting applies only under a plain scale, and shaping
   whoever owns the render pass.
 - **Headroom is linear light.** A headroom, a limit and a brightness are multiples of SDR white in linear light, and
   core's transfer functions (`PrColorTransfer`) convert between that and a space's encoding.
-- **Producers resolve display-dependent colors.** A picture holds no color that depends on the display. CSS's
+- **Producers resolve display-dependent colors.** A list holds no color that depends on the display. CSS's
   `color-hdr()` and `dynamic-range-limit` resolve where the page is projected, for the headroom that the host passes,
   and an image brush's `limit` caps its texels in the draw itself.
 - **Swap chains report their encoding.** A `gpu` swap chain is created for SDR or HDR (`PrGpuSwapChainIntent`), and its
@@ -342,12 +346,12 @@ renderer owns it from then on.
 
 **A plan is data, not calls**: every decision about a frame that does not depend on how pixels are computed, as
 read-only arrays that an executor turns into pixels. An executor never calls back into the planner and never sees a
-picture. It never culls, snaps, splits a pass, sizes a surface, picks a texture's detail or decides how a layer
+list. It never culls, snaps, splits a pass, sizes a surface, picks a texture's detail or decides how a layer
 composites; it decides only how pixels are computed: pipelines, instance records, rasterization, kernels, threads, and
 how it packs and pools the textures of surfaces.
 
 - **Surfaces** hold texels over a box of their own pixel space: the target, what lies beneath it, and transient or kept
-  surfaces for layers, masks, picture sources, snapshots and filter steps. Each records what made it, for the statistics
+  surfaces for layers, masks, list sources, snapshots and filter steps. Each records what made it, for the statistics
   (`PrDrawSurfaceCause`), and the passes that use it (`firstPass..lastPass`), outside which an executor may give its
   texture to another surface. Every surface's format comes from the planner: the target's for the target and what lies
   beneath it, the format of the surface that a surface composites into, and half floats for a filter's steps.
@@ -416,7 +420,7 @@ make:
   lies beneath, resampled into the layer's space where it has its own; masks drawn over only what can show, a mask
   of luminance or inverted computed by steps into a Coverage8 surface, so that every mask is an alpha that multiplies
   the paint; and the composite as one draw in the parent.
-- **Picture sources**: an image brush, a mask or a filter's image over a picture renders only the part that can show, at
+- **List sources**: an image brush, a mask or a filter's image over a list renders only the part that can show, at
   the layer's extent, with mip levels if it is sampled through them.
 - **Destination reads**: with `PrDrawExecutorFlag_ReadsDestination`, a draw reads its own surface; without it, draws
   that read the destination are batched while their boxes are disjoint, each batch reads a snapshot that a copy pass
@@ -428,18 +432,18 @@ is planned identically for every executor, so a CPU-against-GPU test compares id
 
 ### What the planner keeps
 
-The renderer keeps its planner's work from frame to frame, and every cache keys on identity: a picture's id and the
+The renderer keeps its planner's work from frame to frame, and every cache keys on identity: a list's id and the
 offset of its items, a texture's count of changes.
 
-- **Fragments** (`DrawStreamFragment`). A fragment is what walking one picture added to a frame's stream: its runs'
-  instances and the records that they read. A later frame that walks the same picture under the same space, clips
-  where any cuts it, opacity and flags adds the fragment again instead of walking the picture, while the atlas pages
-  that it reads hold its entries and every texture that it samples holds what it held. A picture whose drawing the play
+- **Fragments** (`DrawStreamFragment`). A fragment is what walking one list added to a frame's stream: its runs'
+  instances and the records that they read. A later frame that walks the same list under the same space, clips
+  where any cuts it, opacity and flags adds the fragment again instead of walking the list, while the atlas pages
+  that it reads hold its entries and every texture that it samples holds what it held. A list whose drawing the play
   decides, by keys or slots, or that a clip shape cuts, is walked every frame.
 - **A steady frame** (the same play, the same target, nothing changed) returns the frame's last plan with the same id,
   so an executor may replay what it encoded.
 - **Kept surfaces** belong to the frame object that drew them, keyed on what they show and the textures that they show
-  and their counts: picture sources, rendered for the pixels that the clips let through, the pages of the color atlas,
+  and their counts: list sources, rendered for the pixels that the clips let through, the pages of the color atlas,
   into which each plan draws only the glyphs that it adds, each into its own cleared box, and the retained contents of a
   layer drawn into a surface, from the first play that draws them, so a compositor's animation of its opacity or
   transform plans and draws only its composite. A layer's contents are retained unless they hold slots, or a backdrop or
@@ -467,10 +471,10 @@ offset of its items, a texture's count of changes.
 - **Ramps** (`draw_ramps.h`): each gradient ramp's pieces, colors and table, built once and kept while a stream holds
   its table or plans paint it.
 - **The color atlas** (`draw_color_atlas.h`), one for each frame object: pages of premultiplied color, each a Kept
-  surface, holding glyphs that paint themselves at a scale and a phase, keyed on the glyph's picture. A full atlas
+  surface, holding glyphs that paint themselves at a scale and a phase, keyed on the glyph's list. A full atlas
   empties a page that the plan found no glyph on, which takes a new key, so that fragments planned with the old page
   read it while the frame keeps it; a page that the frame dropped is emptied at the next plan.
-- **Glyph pictures**: the pictures of glyphs that paint themselves: color layers, and what the glyph decoders record of
+- **Glyph lists**: the lists of glyphs that paint themselves: color layers, and what the glyph decoders record of
   SVG glyphs and bitmap glyphs, whose images are textures of every mip level, each dropped once plans stop asking for
   it.
 
@@ -516,7 +520,7 @@ offset of its items, a texture's count of changes.
   whose passes can move share one texture and one render pass. A pass of steps runs the step program specialized by
   its head's kind. Its shaders are Slang, compiled for each API at build time, once for devices with bindless and once
   for slots alone. Instance colors and ramps are half floats, so one record layout serves 8-bit and half-float targets.
-  Images, picture sources and projected layers are textures with real mip levels, which the hardware's samplers alone
+  Images, list sources and projected layers are textures with real mip levels, which the hardware's samplers alone
   filter: a shader moves a tap into its copy, or clamps it within a part of a texture, and reads no texels of an image
   itself. Whatever depends on a texture alone is a flat texture (`pr/texture_flat.h`), made once and keyed by the
   texture's count of changes: a picture of straight alpha premultiplied, a picture of Y'CbCr resolved into RGB, a limit
@@ -593,7 +597,7 @@ time, whose rest is the render into the window.
   recorded there, shows the frame before, nothing before its first, keeps its thread on its events, and prepares again
   at a later refresh. Its output asks for that frame and is settling (`PrAppOutput`).
 - Every executor is created over a `lib/gpu` device. The target's `commands` and the render's pass are the device's
-  (`PrGpuCommands`, `PrGpuPass`), which may wrap the host's native ones. A host's texture that a picture samples is a
+  (`PrGpuCommands`, `PrGpuPass`), which may wrap the host's native ones. A host's texture that a list samples is a
   `PrTexture` of the device. A texture that lies beneath a render is a `PrGpuTexture` of the device. An executor may
   destroy what it creates as soon as the work that uses it is recorded, and the device keeps it until that work is done.
 - What lies beneath a render, for its backdrops, is given at prepare time as a color, a texture or a function that draws
@@ -614,15 +618,15 @@ time, whose rest is the render into the window.
 
 ## Documents
 
-A picture says what a page looks like. A document format also says what the page means, and wants text as text. Writers
-(`pr/draw_writer.h`) turn plays into documents, one play for each page, and three pieces keep pictures themselves free
-of any one format: marks in the pictures, a semantic tree beside them, and the writer that joins the two.
+A list says what a page looks like. A document format also says what the page means, and wants text as text. Writers
+(`pr/draw_writer.h`) turn plays into documents, one play for each page, and three pieces keep lists themselves free
+of any one format: marks in the lists, a semantic tree beside them, and the writer that joins the two.
 
 ### Translators
 
 The translators' walk (`pr/draw_translate.h`) draws a play through another API or format: a document's content, a Canvas
 2D context, or another engine in compare/draw. It keeps what every translator would otherwise repeat: the space of the
-transforms from the root and its snapping, the area that the clips let through, culling, embedded pictures, scopes under
+transforms from the root and its snapping, the area that the clips let through, culling, embedded lists, scopes under
 a transform that collapses the plane, and the marks with the area that their content covers. A format receives drawing
 in paint order through its hooks (`PrDrawTranslateFormat`), each scope that it opens closed in nesting order.
 
@@ -637,11 +641,11 @@ A translator draws each item as natively as its format allows, decided item by i
 - **Rasterized**: anything else is drawn by a renderer on a device that keeps its texels in memory, such as the CPU
   renderer, into pixels that the format places as an image where they lie. This covers filters, backdrops, shadows that
   the format cannot cast, masks it lacks, projected layers, gradient forms, blend modes and operators that the format
-  does not have, color glyphs, and brushes over pictures.
+  does not have, color glyphs, and brushes over lists.
 
-The walk rasterizes a part of a picture as the planner renders a layer's contents: sibling items that close every scope
+The walk rasterizes a part of a list as the planner renders a layer's contents: sibling items that close every scope
 that they open, under the space that the walk holds where they lie, so the translator copies no item and records no
-picture. What is rasterized reads only what the walk renders, so drawing that reads what lies beneath it, as a blend
+list. What is rasterized reads only what the walk renders, so drawing that reads what lies beneath it, as a blend
 mode, an operator or a backdrop that the format lacks does, is rasterized with everything beneath it back to the start
 of the layer or the play that it is drawn into. A rasterized scope is one image, in the first mark that the scope holds,
 so the structure still reaches it, and the image carries the text of the glyph runs that it holds
@@ -654,11 +658,11 @@ keys (`PrDrawTranslateImageKey`) name equal texels, so a format keeps one copy o
 
 What one draw costs a format is bounded whatever the play asks for: an image that the walk renders or reads from a
 texture holds at most 4096 by 4096 pixels' worth, at a lower density past that, and a scope nested deeper than 64
-scopes and embedded pictures is rasterized whole, so the format's nesting is bounded too.
+scopes and embedded lists is rasterized whole, so the format's nesting is bounded too.
 
 A translator that draws frame after frame, as the Canvas 2D executor does, keeps what the walk rasterized
 (`PrDrawTranslateFormat::held`): the walk gives a part that it renders a key, which it gives again while the part's
-picture, its placement and the textures that its render read hold still, and renders nothing for a key that the format
+list, its placement and the textures that its render read hold still, and renders nothing for a key that the format
 says it holds.
 
 ### Writers
@@ -755,10 +759,10 @@ smoothly sampled image, and SVG renders a nearest-sampled one pixelated.
 
 ### Marks
 
-A picture carries the semantics of its content only as marks: mark scopes (`prDrawPushMark`), which nest with the
-picture's other scopes and label the items inside them with a producer's key, such as the DOM node behind a layout box.
+A list carries the semantics of its content only as marks: mark scopes (`prDrawPushMark`), which nest with the
+list's other scopes and label the items inside them with a producer's key, such as the DOM node behind a layout box.
 A mark has no effect on pixels, and a renderer skips it.
-A key may have many marks, such as the lines of a paragraph or the pages of a table, and a picture is in paint order,
+A key may have many marks, such as the lines of a paragraph or the pages of a table, and a list is in paint order,
 which is not reading order.
 
 A producer marks content only: text and replaced elements. Box decoration, such as backgrounds, borders and rules, is
@@ -767,7 +771,7 @@ tree painting for a screen records no marks.
 
 ### The semantic tree
 
-The semantic tree (`lib/semantic`, `pr/semantic.h`) is an object of its own, beside the pictures, that says what the
+The semantic tree (`lib/semantic`, `pr/semantic.h`) is an object of its own, beside the lists, that says what the
 content means: nodes in reading order, each with a role and children. A node's role is one of WAI-ARIA 1.2's, which
 HTML maps its elements to and the platforms' accessibility interfaces map from. A node also has a structure type, one
 of ISO 32000's standard types (14.8.4), which it takes from its role unless its producer names one that says more, as
@@ -826,14 +830,14 @@ This table shows how producers' features map to items.
 | `background-color`, `background-image` layers, `background-blend-mode` | a Rect or CornerRect `Shape` per layer, image or gradient brush with tiles, the paint's blend mode |
 | gradients, `repeating-*`, color hints, `in <colorspace>` | brushes: extend, stop hints, `interpolationSpace` and `hueMethod` |
 | `border`, `border-radius`, `corner-shape` | `Border`, corners |
-| `border-image`, `mask-border` | a nine-sliced `Image`, over a picture for a gradient |
+| `border-image`, `mask-border` | a nine-sliced `Image`, over a list for a gradient |
 | `box-shadow`, `text-shadow` | a Drop or Inner `Shadow`; a layer with a shadow filter for text |
 | `outline` | `Border` outside the box |
-| `overflow`, `clip-path`, `mask-*` | a CornerRect clip of `prCornerRectInset`, a Path clip; a layer's mask over a picture composing the layers |
+| `overflow`, `clip-path`, `mask-*` | a CornerRect clip of `prCornerRectInset`, a Path clip; a layer's mask over a list composing the layers |
 | `filter`, `backdrop-filter` | the layer's filter, backdrop |
 | `opacity`, `mix-blend-mode`, `isolation` | the layer's opacity, blend mode, isolation |
 | `transform`, `perspective` | a transform scope; a projected layer |
-| `text-decoration`, `-webkit-text-stroke`, `background-clip: text` | `Decoration`; stroked `Glyphs`; a layer masked by the glyphs' picture |
+| `text-decoration`, `-webkit-text-stroke`, `background-clip: text` | `Decoration`; stroked `Glyphs`; a layer masked by the glyphs' list |
 | `image-rendering`, `object-fit` | sampling; source and destination rects |
 | **SVG** | |
 | shapes, `d` | Rect, Ellipse, Line, Polyline and Path geometries (arcs converted by the path builder) |
@@ -844,7 +848,7 @@ This table shows how producers' features map to items.
 | `vector-effect: non-scaling-stroke` | a stroke whose width the producer divides by the scale it draws under |
 | `marker` | an `Embed` of the marker at each vertex |
 | gradients, `objectBoundingBox` | brushes, `ObjectBounds` space |
-| `pattern` | image brush over a picture |
+| `pattern` | image brush over a list |
 | `clipPath` of shapes; of text or `use`; `mask` | a clip; a layer with an alpha mask; a layer's mask |
 | `filter` | filter graph |
 | `textPath`, `rotate` | `Glyphs` with per-glyph transforms |
@@ -854,7 +858,7 @@ This table shows how producers' features map to items.
 | `clearRect` | a Rect `Shape` composited by Clear |
 | `globalAlpha`, `globalCompositeOperation` | the paint's alpha; operator or blend mode, around the draw in a layer where the operator changes what lies beneath a transparent source (`prDrawCompositeIsUnbounded`) |
 | `filter`, `shadow*` | the draw inside a layer with a filter |
-| `save`, `restore` | the producer's recorder, closing scopes |
+| `save`, `restore` | the producer's list, closing scopes |
 | `drawImage`, `createPattern` | a rectangle filled with an upright image brush. For a canvas, the brush draws a snapshot of its bitmap (`prCanvasSnapshot`) |
 | `putImageData`, `getImageData` | `Pixels` of an image of the data; the canvas's pixels, replayed in memory by a CPU renderer, never read back from a GPU |
 | `isPointInPath`, `isPointInStroke` | the path toolkit |
@@ -863,7 +867,7 @@ This table shows how producers' features map to items.
 | shapes, fills, strokes, gradients | `Shape`; brushes, opacity stops merged at the union of their offsets |
 | trim paths, repeaters, rounded corners | the importer's geometry |
 | merge paths, offset paths, mask expansion | `prPathPolylineCombine`, `prPathPolylineOffset` |
-| masks and their modes, track mattes | a clip, or layer masks over pictures composing the masks by operator |
+| masks and their modes, track mattes | a clip, or layer masks over lists composing the masks by operator |
 | precomps, time remap | their items in place, clipped; the importer evaluates time |
 | layer blend modes (hard mix included), effects | the layer's blend mode, filter graph |
 | text and its animators | a `Glyphs` run a letter, under the letter's transform |
@@ -878,7 +882,7 @@ This table shows how producers' features map to items.
 | marked content | marks |
 | **XAML** | |
 | brushes (`MappingMode`, `SpreadMethod`, `ColorInterpolationMode`) | brushes: `ObjectBounds` or `User` space, extend, `srgb-linear` interpolation |
-| `ImageBrush`, `VisualBrush`, `DrawingBrush`, `TileBrush` flips | image brushes over textures and pictures, Reflect tiles |
+| `ImageBrush`, `VisualBrush`, `DrawingBrush`, `TileBrush` flips | image brushes over textures and lists, Reflect tiles |
 | `Pen` | `PrDrawStroke`, with per-end and dash caps |
 | `RenderTransform` | a transform scope |
 | `CombinedGeometry`, `GeometryGroup` | `prPathPolylineCombine`, fill rule |
@@ -887,7 +891,7 @@ This table shows how producers' features map to items.
 | **Illustrator and After Effects** | |
 | appearance stack (several fills and strokes) | several items over one path |
 | stroke alignment, width profiles, gradient within a stroke | stroke alignment, profile, brush |
-| arrowheads, dash alignment | producer pictures and dash arrays |
+| arrowheads, dash alignment | producer lists and dash arrays |
 | knockout and isolated groups, opacity masks, clipping groups | a layer's knockout, isolation, mask; clips |
 | glows, feather | filter nodes |
 | **Figma** | |

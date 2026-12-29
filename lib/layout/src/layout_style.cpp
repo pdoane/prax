@@ -1101,12 +1101,12 @@ PrLayoutGradient prLayoutGradientDefault(void) {
     return gradient;
 }
 
-void prLayoutGradientDraw(const PrLayoutGradient* gradient, PrRect box, PrRect rect, PrDrawRecorder* recorder) {
+void prLayoutGradientDraw(const PrLayoutGradient* gradient, PrRect box, PrRect rect, PrDrawList* list) {
     LayoutBackgroundFill fill{};
     layoutBackgroundGradientFill(nullptr, *gradient, box, rect, &fill);
     if (fill.brushed || prFloat16ToFloat(fill.color.a) > 0) {
         PrDrawGeometry geometry = prDrawGeometryRect(rect);
-        prDrawShape(recorder, geometry, layoutBackgroundFillPaint(fill, PrDrawEdges_Antialiased));
+        prDrawShape(list, geometry, layoutBackgroundFillPaint(fill, PrDrawEdges_Antialiased));
     }
     layoutBackgroundFillReset(&fill);
 }

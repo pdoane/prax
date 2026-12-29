@@ -1,4 +1,4 @@
-// lib/draw's SVG writer read back by lib/svg: a picture written as SVG and drawn again renders as the picture does.
+// lib/draw's SVG writer read back by lib/svg: a list written as SVG and drawn again renders as the list does.
 
 #include "pr/array.h"
 #include "pr/draw_filter.h"
@@ -25,37 +25,37 @@ void collect(void* PR_NULLABLE context, uint32_t output, PrByteView bytes) {
     static_cast<String*>(context)->append(prStringFromBytes(bytes));
 }
 
-String writeSvg(const PrDrawPicture* picture) {
+String writeSvg(const PrDrawList* list) {
     PrDrawRenderer* rasterizer = harnessCpuRenderer();
     PrDrawWriterOptions options = prDrawWriterOptionsDefault();
     options.rasterizer = rasterizer;
     PrDrawWriter* writer = prDrawWriterSvgCreate(&options);
     String out;
     PrDrawWriterDocumentDesc desc{.write = collect, .context = &out};
-    PrDrawWriterPage page{.play = PrDrawPlay{.picture = picture}, .extent = PrVec2{float(kSide), float(kSide)}};
+    PrDrawWriterPage page{.play = PrDrawPlay{.list = list}, .extent = PrVec2{float(kSide), float(kSide)}};
     prDrawWriterWrite(writer, &desc, &page, 1);
     prDrawWriterDestroy(writer);
     prDrawRendererDestroy(rasterizer);
     return out;
 }
 
-// Renders the picture on the CPU over white.
-Array<uint8_t> render(const PrDrawPicture* picture) {
+// Renders the list on the CPU over white.
+Array<uint8_t> render(const PrDrawList* list) {
     Array<uint8_t> bytes(kSide * kSide * 4);
     prMemFill(bytes.data(), 255, bytes.count());
-    harnessRenderPicture(picture, PrPixels{bytes.data(), size_t(kSide) * 4, {kSide, kSide}});
+    harnessRenderList(list, PrPixels{bytes.data(), size_t(kSide) * 4, {kSide, kSide}});
     return bytes;
 }
 
 // Returns the largest difference of a channel between what `record` records and its SVG drawn again.
 template <typename Record>
 int roundTrip(Record record) {
-    const PrDrawPicture* picture = recordPicture(record);
-    String svg = writeSvg(picture);
+    const PrDrawList* list = recordList(record);
+    String svg = writeSvg(list);
     Drawing drawing(svg, PrVec2{float(kSide), float(kSide)});
-    Array<uint8_t> direct = render(picture);
-    Array<uint8_t> again = render(drawing.picture);
-    prDrawPictureRelease(picture);
+    Array<uint8_t> direct = render(list);
+    Array<uint8_t> again = render(drawing.list);
+    prDrawListRelease(list);
     int largest = 0;
     for (uint32_t i = 0; i < direct.count(); ++i) {
         int difference = int(direct[i]) - int(again[i]);
@@ -80,17 +80,16 @@ TEST_CASE("shapes, strokes and transforms read back as they were drawn") {
     stroke.shape.width = 3;
     stroke.shape.join = PrPathJoin_Round;
     stroke.shape.startCap = stroke.shape.endCap = stroke.shape.dashCap = PrPathCap_Round;
-    CHECK(roundTrip([&](PrDrawRecorder* recorder) {
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{4, 4, 30, 20}), {.color = PrColor{1, 0, 0, 1}});
-        prDrawPushTransform(recorder, PrDrawTransform{
+    CHECK(roundTrip([&](PrDrawList* list) {
+        prDrawShape(list, prDrawGeometryRect(PrRect{4, 4, 30, 20}), {.color = PrColor{1, 0, 0, 1}});
+        prDrawPushTransform(list, PrDrawTransform{
             .affine = prDAffine2FromAffine2(prAffine2Concat(prAffine2Rotate(0.3f), prAffine2Translate(PrVec2{40, 40}))),
         });
-        prDrawShape(recorder, prDrawGeometryEllipse(PrVec2{0, 0}, PrVec2{12, 8}), {.color = PrColor{0, 0.5f, 1, 0.75f}});
-        prDrawPop(recorder);
-        prDrawPushTransform(recorder, PrDrawTransform{.affine = prDAffine2FromAffine2(PrAffine2{1, 0.2f, -0.1f, 1, 6, 30})});
-        prDrawShape(recorder, prDrawGeometryLine(PrVec2{0, 0}, PrVec2{40, 20}),
-            {.color = PrColor{0, 0, 0, 1}, .stroke = &stroke});
-        prDrawPop(recorder);
+        prDrawShape(list, prDrawGeometryEllipse(PrVec2{0, 0}, PrVec2{12, 8}), {.color = PrColor{0, 0.5f, 1, 0.75f}});
+        prDrawPop(list);
+        prDrawPushTransform(list, PrDrawTransform{.affine = prDAffine2FromAffine2(PrAffine2{1, 0.2f, -0.1f, 1, 6, 30})});
+        prDrawShape(list, prDrawGeometryLine(PrVec2{0, 0}, PrVec2{40, 20}), {.color = PrColor{0, 0, 0, 1}, .stroke = &stroke});
+        prDrawPop(list);
     }) <= 10);
 }
 
@@ -103,16 +102,16 @@ TEST_CASE("clips, groups and gradients read back as they were drawn") {
     PrDrawBrush linear = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{64, 0}, stops, 3);
     PrPath* circle = prPathCreate();
     prPathAddEllipse(circle, PrVec2{32, 32}, PrVec2{28, 28}, 0);
-    CHECK(roundTrip([&](PrDrawRecorder* recorder) {
-        prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryPath(circle, PrPathFillRule_NonZero)});
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, 64, 64}), {.brush = &linear});
+    CHECK(roundTrip([&](PrDrawList* list) {
+        prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryPath(circle, PrPathFillRule_NonZero)});
+        prDrawShape(list, prDrawGeometryRect(PrRect{0, 0, 64, 64}), {.brush = &linear});
         PrDrawLayer layer = prDrawLayerDefault();
         layer.opacity = 0.5f;
-        prDrawPushLayer(recorder, &layer);
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{10, 10, 40, 40}), {.color = PrColor{0, 0, 0, 1}});
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{20, 20, 50, 50}), {.color = PrColor{1, 1, 1, 1}});
-        prDrawPop(recorder);
-        prDrawPop(recorder);
+        prDrawPushLayer(list, &layer);
+        prDrawShape(list, prDrawGeometryRect(PrRect{10, 10, 40, 40}), {.color = PrColor{0, 0, 0, 1}});
+        prDrawShape(list, prDrawGeometryRect(PrRect{20, 20, 50, 50}), {.color = PrColor{1, 1, 1, 1}});
+        prDrawPop(list);
+        prDrawPop(list);
     }) <= 2);
     prPathDestroy(circle);
 }
@@ -126,8 +125,8 @@ TEST_CASE("glyph outlines read back as the glyphs drew") {
         {prFontCodePointGlyph(font, 'g'), PrVec2{28, 0}},
     };
     PrFontGlyphRun run{.font = font, .size = 24, .glyphs = glyphs, .glyphCount = 3};
-    CHECK(roundTrip([&](PrDrawRecorder* recorder) {
-        prDrawGlyphs(recorder, &run, PrVec2{6, 40}, {.color = PrColor{0, 0, 0, 1}});
+    CHECK(roundTrip([&](PrDrawList* list) {
+        prDrawGlyphs(list, &run, PrVec2{6, 40}, {.color = PrColor{0, 0, 0, 1}});
     }) <= 2);
     prFontRelease(font);
 }
@@ -148,11 +147,11 @@ TEST_CASE("a glyph run's gradient and stroke read back in the run's space") {
     PrDrawBrush linear = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{60, 0}, stops, 2);
     PrDrawStroke stroke = prDrawStrokeDefault();
     stroke.shape.width = 1.5f;
-    CHECK(roundTrip([&](PrDrawRecorder* recorder) {
-        prDrawGlyphs(recorder, &run, PrVec2{2, 28}, {.brush = &linear});
+    CHECK(roundTrip([&](PrDrawList* list) {
+        prDrawGlyphs(list, &run, PrVec2{2, 28}, {.brush = &linear});
     }) <= 2);
-    CHECK(roundTrip([&](PrDrawRecorder* recorder) {
-        prDrawGlyphs(recorder, &run, PrVec2{2, 58}, {.color = PrColor{0, 0.5f, 0, 1}, .stroke = &stroke});
+    CHECK(roundTrip([&](PrDrawList* list) {
+        prDrawGlyphs(list, &run, PrVec2{2, 58}, {.color = PrColor{0, 0.5f, 0, 1}, .stroke = &stroke});
     }) <= 8);
     prFontRelease(font);
 }
@@ -171,13 +170,13 @@ TEST_CASE("masks and filters read back as they were drawn") {
                 .mode = mode,
                 .invert = invert,
             };
-            CHECK(roundTrip([&](PrDrawRecorder* recorder) {
+            CHECK(roundTrip([&](PrDrawList* list) {
                 PrDrawLayer layer = prDrawLayerDefault();
                 layer.bounds = PrRect{4, 4, 60, 60};
                 layer.mask = &mask;
-                prDrawPushLayer(recorder, &layer);
-                prDrawShape(recorder, prDrawGeometryRect(PrRect{4, 4, 60, 60}), {.color = PrColor{0.2f, 0.4f, 0.8f, 1}});
-                prDrawPop(recorder);
+                prDrawPushLayer(list, &layer);
+                prDrawShape(list, prDrawGeometryRect(PrRect{4, 4, 60, 60}), {.color = PrColor{0.2f, 0.4f, 0.8f, 1}});
+                prDrawPop(list);
             }) <= 3);
         }
     }
@@ -193,28 +192,28 @@ TEST_CASE("masks and filters read back as they were drawn") {
     prDrawFilterBuilderAdd(builder, &matrix);
     const PrDrawFilter* filter = prDrawFilterCreate(builder);
     prDrawFilterBuilderDestroy(builder);
-    CHECK(roundTrip([&](PrDrawRecorder* recorder) {
+    CHECK(roundTrip([&](PrDrawList* list) {
         PrDrawLayer layer = prDrawLayerDefault();
         layer.filter = filter;
-        prDrawPushTransform(recorder, PrDrawTransform{.affine = PrDAffine2{1.5, 0, 0, 1.5, 4, 4}});
-        prDrawPushLayer(recorder, &layer);
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{6, 6, 26, 26}), {.color = PrColor{1, 0.5f, 0, 1}});
-        prDrawPop(recorder);
-        prDrawPop(recorder);
+        prDrawPushTransform(list, PrDrawTransform{.affine = PrDAffine2{1.5, 0, 0, 1.5, 4, 4}});
+        prDrawPushLayer(list, &layer);
+        prDrawShape(list, prDrawGeometryRect(PrRect{6, 6, 26, 26}), {.color = PrColor{1, 0.5f, 0, 1}});
+        prDrawPop(list);
+        prDrawPop(list);
     }) <= 8);
     prDrawFilterRelease(filter);
 }
 
 TEST_CASE("box shadows read back as they were drawn") {
-    CHECK(roundTrip([&](PrDrawRecorder* recorder) {
+    CHECK(roundTrip([&](PrDrawList* list) {
         PrDrawShadow drop{.shape = {.rect = PrRect{12, 12, 40, 36}}, .offset = PrVec2{3, 3}, .sigma = 3};
-        prDrawShadow(recorder, &drop, {.color = PrColor{0, 0, 0, 0.6f}});
+        prDrawShadow(list, &drop, {.color = PrColor{0, 0, 0, 0.6f}});
         PrDrawShadow inner{
             .kind = PrDrawShadowKind_Inner,
             .shape = {.rect = PrRect{30, 30, 58, 58}},
             .offset = PrVec2{2, 2},
             .sigma = 2,
         };
-        prDrawShadow(recorder, &inner, {.color = PrColor{0, 0, 1, 0.8f}});
+        prDrawShadow(list, &inner, {.color = PrColor{0, 0, 1, 0.8f}});
     }) <= 16);
 }

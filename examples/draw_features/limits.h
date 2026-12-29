@@ -1,5 +1,5 @@
 // Limits: drawings that reach past what a renderer holds at full resolution, which it draws at a lower one: a blur
-// wider than a layer reaches, and an image of a picture larger than the largest texture.
+// wider than a layer reaches, and an image of a list larger than the largest texture.
 
 #pragma once
 

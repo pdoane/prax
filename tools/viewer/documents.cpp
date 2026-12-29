@@ -387,25 +387,22 @@ PrStatus convert(const Source& input, PrDrawWriterBackend format, const Conversi
     // Any other input draws in its viewport until it has loaded with every image it draws, as a pane shows it. A PDF
     // lays out its own pages when it is written, so any viewport will do for it, and US letter paper does.
     PrVec2 viewport = paged ? prLayoutVecToPx(prLayoutPageBoxDefault().extent) : read.viewport;
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    const PrDrawPicture* picture = nullptr;
+    const PrDrawList* frozen = nullptr;
     PrClockTime deadline = prClockNow(systemClock()) + timeout;
     for (;;) {
         update(*source, read.time);
-        prDrawPictureRelease(picture);
-        prDrawRecorderBegin(recorder);
-        draw(*source, recorder, viewport.x, viewport.y, prAppDisplayDefault(), prAppUserPreferencesDefault());
-        picture = prDrawRecorderFinish(recorder);
-        if ((loaded(*source) && prDrawPictureAwaitedCount(picture) == 0) || prClockNow(systemClock()) >= deadline)
+        prDrawListRelease(frozen);
+        PrDrawList* list = prDrawListCreate();
+        draw(*source, list, viewport.x, viewport.y, prAppDisplayDefault(), prAppUserPreferencesDefault());
+        frozen = prDrawListFreeze(list);
+        if ((loaded(*source) && prDrawListAwaitedCount(frozen) == 0) || prClockNow(systemClock()) >= deadline)
             break;
         if (stop != nullptr && stop->load()) {
-            prDrawPictureRelease(picture);
-            prDrawRecorderDestroy(recorder);
+            prDrawListRelease(frozen);
             return PrStatus_Cancelled;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(4));
     }
-    prDrawRecorderDestroy(recorder);
     PrStatus status = writeDocument(format, read.archival, rasterizer, out, [&](PrDrawWriter* writer, Outputs* outputs) {
         std::unique_lock<std::mutex> held = rasterizing(rasterizer);
         std::lock_guard<std::mutex> lock(source->mutex);
@@ -413,17 +410,17 @@ PrStatus convert(const Source& input, PrDrawWriterBackend format, const Conversi
         if (source->pdf != nullptr) {
             std::vector<PrDrawWriterPage> pages(pdfPageCount(*source->pdf));
             for (uint32_t i = 0; i < uint32_t(pages.size()); ++i)
-                pages[i].play.picture = pdfRecordPage(*source->pdf, i, &pages[i].extent);
+                pages[i].play.list = pdfRecordPage(*source->pdf, i, &pages[i].extent);
             prDrawWriterWrite(writer, &desc, pages.data(), uint32_t(pages.size()));
             for (const PrDrawWriterPage& page : pages)
-                prDrawPictureRelease(page.play.picture);
+                prDrawListRelease(page.play.list);
         } else {
-            PrDrawWriterPage page{.play = PrDrawPlay{.picture = picture}, .extent = viewport};
+            PrDrawWriterPage page{.play = PrDrawPlay{.list = frozen}, .extent = viewport};
             prDrawWriterWrite(writer, &desc, &page, 1);
         }
         return PrStatus_Ok;
     });
-    prDrawPictureRelease(picture);
+    prDrawListRelease(frozen);
     return status;
 }
 
@@ -499,16 +496,16 @@ double update(Loaded& loaded, double time) {
     return loaded.frame;
 }
 
-void draw(Loaded& loaded, PrDrawRecorder* recorder, float width, float height, const PrAppDisplay& display,
+void draw(Loaded& loaded, PrDrawList* list, float width, float height, const PrAppDisplay& display,
         const PrAppUserPreferences& preferences) {
     std::lock_guard<std::mutex> lock(loaded.mutex);
     loaded.viewport = PrVec2{width, height};
     if (loaded.html != nullptr)
-        drawHtml(*loaded.html, recorder, width, height, display, preferences);
+        drawHtml(*loaded.html, list, width, height, display, preferences);
     else if (loaded.lottie != nullptr)
-        drawLottie(*loaded.lottie, recorder, PrVec2{width, height}, loaded.frame);
+        drawLottie(*loaded.lottie, list, PrVec2{width, height}, loaded.frame);
     else if (loaded.pdf != nullptr)
-        drawPdf(*loaded.pdf, recorder, width, height);
+        drawPdf(*loaded.pdf, list, width, height);
 }
 
 // A PDF scrolls under a lock of its own, which a draw that records its pages holds only briefly (pdfScroll), so its

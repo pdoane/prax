@@ -1,6 +1,6 @@
 #include "pr/array.h"
 #include "pr/draw_items.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/font_set.h"
 #include "pr/lottie.h"
 #include "pr/path.h"
@@ -58,34 +58,34 @@ struct Drawn {
     const PrDrawLayer* PR_NULLABLE layer;          // Layer
 };
 
-// A frame recorded into a picture, and its items in order, a scope before what it holds. The items point into the
-// picture, which the frame holds.
+// A frame recorded into a list, and its items in order, a scope before what it holds. The items point into the list,
+// which the frame holds.
 class Frame {
 public:
-    Frame(const PrDrawPicture* picture, Array<Drawn> items) : picture_(picture), items_(move(items)) {}
-    Frame(Frame&& other) : picture_(other.picture_), items_(move(other.items_)) { other.picture_ = nullptr; }
+    Frame(const PrDrawList* list, Array<Drawn> items) : list_(list), items_(move(items)) {}
+    Frame(Frame&& other) : list_(other.list_), items_(move(other.items_)) { other.list_ = nullptr; }
     Frame(const Frame&) = delete;
     Frame& operator=(const Frame&) = delete;
-    ~Frame() { prDrawPictureRelease(picture_); }
+    ~Frame() { prDrawListRelease(list_); }
 
     uint32_t count() const { return items_.count(); }
     const Drawn& operator[](uint32_t index) const { return items_[index]; }
     const Drawn* begin() const { return items_.data(); }
     const Drawn* end() const { return items_.data() + items_.count(); }
 
-    // Returns a frame of the same picture with only its shapes of paths.
+    // Returns a frame of the same list with only its shapes of paths.
     Frame paths() const {
         Array<Drawn> kept;
         for (const Drawn& d : items_) {
             if (d.kind == PrDrawItemKind_Shape && d.geometry == PrDrawGeometryKind_Path)
                 kept.push(d);
         }
-        prDrawPictureRetain(picture_);
-        return Frame(picture_, move(kept));
+        prDrawListRetain(list_);
+        return Frame(list_, move(kept));
     }
 
 private:
-    const PrDrawPicture* PR_NULLABLE picture_;
+    const PrDrawList* PR_NULLABLE list_;
     Array<Drawn> items_;
 };
 
@@ -103,7 +103,7 @@ void collect(PrDrawItems items, Array<Drawn>& out) {
         }
         out.push(d);
         if (d.kind == PrDrawItemKind_Embed)
-            collect(prDrawPictureItems(prDrawItemEmbed(item)->picture), out);
+            collect(prDrawListItems(prDrawItemEmbed(item)->list), out);
         else if (prDrawItemIsScope(item))
             collect(prDrawItemChildren(item), out);
     }
@@ -111,14 +111,12 @@ void collect(PrDrawItems items, Array<Drawn>& out) {
 
 // Returns the items recorded for a frame.
 Frame render(PrLottieAnimation* animation, double frame) {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    prLottieAnimationDraw(animation, frame, recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
+    PrDrawList* list = prDrawListCreate();
+    prLottieAnimationDraw(animation, frame, list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     Array<Drawn> items;
-    collect(prDrawPictureItems(picture), items);
-    return Frame(picture, move(items));
+    collect(prDrawListItems(frozen), items);
+    return Frame(frozen, move(items));
 }
 
 // Returns true if the item fills or strokes a rectangle.

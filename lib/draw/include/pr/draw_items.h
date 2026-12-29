@@ -1,11 +1,11 @@
-// Reading pictures: the items of a picture, as the planner, the executors and the translators read them, in place.
+// Reading lists: the items of a list, as the planner, the executors and the translators read them, in place.
 //
-// A picture's items are records of variable size in one block of memory, each aligned to 8 bytes, in paint order. A
-// leaf's record holds its payload inline. A scope's record holds its facts and its value, and its children follow it,
-// so its size spans its whole subtree and a reader skips a scope in constant time. Values that hold pointers point into
-// the picture, which keeps them for its life. Nothing is copied to read a picture:
+// A list's items are records of variable size in one block of memory, each aligned to 8 bytes, in paint order. A leaf's
+// record holds its payload inline. A scope's record holds its facts and its value, and its children follow it, so its
+// size spans its whole subtree and a reader skips a scope in constant time. Values that hold pointers point into the
+// list, which keeps them for its life. Nothing is copied to read a list:
 //
-//     for (PrDrawItem item : prDrawPictureItems(picture)) {
+//     for (PrDrawItem item : prDrawListItems(list)) {
 //         switch (prDrawItemKind(item)) {
 //             case PrDrawItemKind_Shape: {
 //                 PrDrawGeometry geometry = prDrawItemGeometry(item);
@@ -29,7 +29,7 @@
 
 #include "pr/base.h"
 #include "pr/draw.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -86,7 +86,7 @@ typedef struct PrDrawRecordPaint {
 
 // What a scope's record holds after the record and before its value.
 typedef struct PrDrawRecordScope {
-    PrDrawPictureFacts facts;
+    PrDrawListFacts facts;
     uint32_t children;              // bytes from the record to its first child
     uint32_t _pad;
 } PrDrawRecordScope;
@@ -116,7 +116,7 @@ typedef struct PrDrawItemPixelsDraw {
 
 // The payload of an Embed item.
 typedef struct PrDrawItemEmbedDraw {
-    const PrDrawPicture* picture;
+    const PrDrawList* list;
     PrDVec2 offset;
 } PrDrawItemEmbedDraw;
 
@@ -137,7 +137,7 @@ static inline const void* prDrawRecordAt(const PrDrawRecord* record, int64_t off
     return (const uint8_t*)record + offset;
 }
 
-// An item of a picture, and a range of sibling items.
+// An item of a list, and a range of sibling items.
 typedef struct PrDrawItems PrDrawItems;
 typedef struct PrDrawItem {
     const PrDrawRecord* record;
@@ -163,8 +163,8 @@ struct PrDrawItems {
 #endif
 };
 
-// Returns the items at the top of the picture.
-PrDrawItems prDrawPictureItems(const PrDrawPicture* picture);
+// Returns the items at the top of the list.
+PrDrawItems prDrawListItems(const PrDrawList* list);
 
 // Returns the item after `item`, past its children.
 static inline PrDrawItem prDrawItemNext(PrDrawItem item) {
@@ -192,7 +192,7 @@ static inline PrDrawEdges prDrawItemEdges(PrDrawItem item) {
 }
 
 // Returns the item's facts: a scope's, or a leaf's, computed from it.
-PrDrawPictureFacts prDrawItemFacts(PrDrawItem item);
+PrDrawListFacts prDrawItemFacts(PrDrawItem item);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Leaves
@@ -219,7 +219,7 @@ static inline const PrDrawStroke* PR_NULLABLE prDrawItemStroke(PrDrawItem item) 
 }
 PrDrawPaint prDrawItemPaint(PrDrawItem item);
 
-// Returns a leaf's payload. A Shape's or a Region's geometry points into the picture.
+// Returns a leaf's payload. A Shape's or a Region's geometry points into the list.
 PrDrawGeometry prDrawItemGeometry(PrDrawItem item);
 static inline const PrDrawItemGlyphsDraw* prDrawItemGlyphs(PrDrawItem item) {
     return (const PrDrawItemGlyphsDraw*)prDrawItemPainted(item);

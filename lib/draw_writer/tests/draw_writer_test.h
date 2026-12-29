@@ -1,9 +1,9 @@
-// What the writers' tests share: a rasterizer, and pictures recorded in a call.
+// What the writers' tests share: a rasterizer, and lists recorded in a call.
 
 #pragma once
 
 #include "pr/draw.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_writer.h"
 
 #include "tools/harness/harness_draw.h"
@@ -26,32 +26,30 @@ inline PrDrawRenderer* rasterizer() {
     return renderer;
 }
 
-// A picture that `record` records, released with the value.
-struct Picture {
-    const PrDrawPicture* picture;
+// A list that `record` records, released with the value.
+struct Recorded {
+    const PrDrawList* list;
 
     template <typename Fn>
-    explicit Picture(Fn record) {
-        PrDrawRecorder* recorder = prDrawRecorderCreate();
-        prDrawRecorderBegin(recorder);
-        record(recorder);
-        picture = prDrawRecorderFinish(recorder);
-        prDrawRecorderDestroy(recorder);
+    explicit Recorded(Fn record) {
+        PrDrawList* recording = prDrawListCreate();
+        record(recording);
+        list = prDrawListFreeze(recording);
     }
-    ~Picture() { prDrawPictureRelease(picture); }
-    Picture(const Picture&) = delete;
-    Picture& operator=(const Picture&) = delete;
+    ~Recorded() { prDrawListRelease(list); }
+    Recorded(const Recorded&) = delete;
+    Recorded& operator=(const Recorded&) = delete;
 
-    // Returns a page of the picture on a sheet of `extent`.
+    // Returns a page of the list on a sheet of `extent`.
     PrDrawWriterPage page(PrVec2 extent, PrRect bleed = {}, PrRect trim = {}) const {
-        return PrDrawWriterPage{.play = {.picture = picture}, .extent = extent, .bleed = bleed, .trim = trim};
+        return PrDrawWriterPage{.play = {.list = list}, .extent = extent, .bleed = bleed, .trim = trim};
     }
 };
 
 // Fills a rect with a color.
-inline void rect(PrDrawRecorder* recorder, PrRect r, PrColor color) {
+inline void rect(PrDrawList* list, PrRect r, PrColor color) {
     PrDrawGeometry g = prDrawGeometryRect(r);
-    prDrawShape(recorder, g, PrDrawPaint{.color = prColor16FromColor(color)});
+    prDrawShape(list, g, PrDrawPaint{.color = prColor16FromColor(color)});
 }
 
 } // namespace draw_writer_test

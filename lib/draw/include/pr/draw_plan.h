@@ -8,7 +8,7 @@
 // how pixels are computed: pipelines, instance records, rasterization, kernels, threads, and how it packs and pools the
 // textures of surfaces.
 //
-// A plan is read-only, and is valid until its frame is planned again or destroyed. It holds no pointer to a picture:
+// A plan is read-only, and is valid until its frame is planned again or destroyed. It holds no pointer to a list:
 // everything that it draws is resolved into the records below, in the pixels of the surface that a pass draws into.
 //
 // Units. A position is in the pixels of the surface that its pass draws into, with y down. A color is premultiplied
@@ -90,7 +90,7 @@ enum {
     PrDrawPlanReferenceFlag_Paths = 1u << 1,          // every shape is a Path: no analytic coverage, no atlas
     PrDrawPlanReferenceFlag_Boxes = 1u << 2,          // each draw keeps its whole box: no occlusion
     PrDrawPlanReferenceFlag_Filters = 1u << 3,        // one step per filter node: no fusion, no fold, no reduction
-    PrDrawPlanReferenceFlag_Replan = 1u << 4,         // every frame walks every picture anew: no fragment, no plan kept
+    PrDrawPlanReferenceFlag_Replan = 1u << 4,         // every frame walks every list anew: no fragment, no plan kept
     PrDrawPlanReferenceFlag_Redraw = 1u << 5,         // every frame draws its kept surfaces anew
 };
 typedef uint32_t PrDrawPlanReferenceFlags;
@@ -104,8 +104,8 @@ typedef uint32_t PrDrawPlanReferenceFlags;
 // half-float surface keeps colors and alpha outside [0, 1]. Nothing else clamps on a format's behalf.
 //
 // The planner gives each surface its format: the target's for the target and for what lies beneath it, the format of
-// the surface that a layer, a picture source, a mask or a snapshot composites into or copies, and ColorF16 (or
-// AlphaF16) for a filter's steps.
+// the surface that a layer, a list source, a mask or a snapshot composites into or copies, and ColorF16 (or AlphaF16)
+// for a filter's steps.
 enum {
     PrDrawSurfaceFormat_Color8,        // 8 bits per channel
     PrDrawSurfaceFormat_ColorF16,      // half floats
@@ -153,7 +153,7 @@ enum {
     PrDrawSurfaceCause_Isolation,
     PrDrawSurfaceCause_Opacity,
     PrDrawSurfaceCause_ClipMask,
-    PrDrawSurfaceCause_Source,         // a picture that a paint, a mask or a filter samples as an image
+    PrDrawSurfaceCause_Source,         // a list that a paint, a mask or a filter samples as an image
     PrDrawSurfaceCause_Snapshot,       // a copy for draws that read the destination
     PrDrawSurfaceCause_Root,           // the play's own surface, when the target cannot hold it
     PrDrawSurfaceCause_Glyphs,         // a page of glyphs that paint themselves, which a frame keeps
@@ -276,7 +276,7 @@ PR_NO_PADDING_END
 
 // An image's texture: what a texture (PrTexture) held when the plan was made (PrTextureView). A texture of a planar
 // format holds a picture of Y'CbCr, which `ycbcr` describes: an executor samples its planes (prGpuTexturePlane) and
-// converts them to R'G'B', read as sRGB encoded, and the picture is opaque.
+// converts them to R'G'B', read as sRGB encoded, and the list is opaque.
 typedef struct PrDrawPlanImage {
     PrGpuTexture texture;
     PrGpuFormat format;

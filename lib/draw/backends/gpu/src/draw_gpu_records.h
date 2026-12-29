@@ -237,7 +237,8 @@ struct DrawGpuPush {
     uint32_t steps;                 // the pass's steps, from `step`
     uint32_t placement;             // a draw's placement in the frame's placements
     uint32_t form;                  // a draw's run's program, whose form its instances are in
-    uint32_t _pad[2];
+    uint32_t _pad0;                 // scalars, since a constant buffer strides an array by 16 bytes
+    uint32_t _pad1;
     PR_DRAW_TYPE(PrDrawStreamUint4, uint4) parts[2];
 };
 #if !defined(__SLANG__)

@@ -10,7 +10,7 @@
 #include "pr/dom.h"
 #include "pr/dom_xml.h"
 #include "pr/draw_glyph_backend.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/integer.h"
 #include "pr/mem.h"
 #include "pr/mutex.h"
@@ -175,7 +175,7 @@ void destroyDecoder(PrDrawGlyphDecoder* decoder) {
 
 // Records the glyph's document with the decoder locked.
 bool decodeLocked(SvgDecoder& d, const PrFont* font, uint16_t glyph, const PrFontGlyphSvg& svg,
-        const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawRecorder* recorder) {
+        const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawList* list) {
     PrDomDocument* document = documentOf(d, font, svg);
     if (document == nullptr)
         return false;
@@ -196,20 +196,20 @@ bool decodeLocked(SvgDecoder& d, const PrFont* font, uint16_t glyph, const PrFon
     options.hasColor = true;
     options.textures = d.textures;
     float em = 1 / svg.scale;
-    prDrawPushTransform(recorder, PrDrawTransform{.affine = PrDAffine2{double(svg.scale), 0, 0, double(svg.scale), 0, 0}});
-    prSvgElementDrawInPlace(drawn, PrVec2{em, em}, &options, recorder);
-    prDrawPop(recorder);
+    prDrawPushTransform(list, PrDrawTransform{.affine = PrDAffine2{double(svg.scale), 0, 0, double(svg.scale), 0, 0}});
+    prSvgElementDrawInPlace(drawn, PrVec2{em, em}, &options, list);
+    prDrawPop(list);
     return true;
 }
 
 bool decode(PrDrawGlyphDecoder* decoder, const PrFont* font, uint16_t glyph, float,
-        const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawRecorder* recorder) {
+        const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawList* list) {
     SvgDecoder& d = *static_cast<SvgDecoder*>(decoder);
     PrFontGlyphSvg svg{};
     if (!prFontGlyphSvg(font, glyph, &svg))
         return false;
     prMutexLock(&d.mutex);
-    bool recorded = decodeLocked(d, font, glyph, svg, palette, foreground, recorder);
+    bool recorded = decodeLocked(d, font, glyph, svg, palette, foreground, list);
     prMutexUnlock(&d.mutex);
     return recorded;
 }

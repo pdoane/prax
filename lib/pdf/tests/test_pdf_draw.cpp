@@ -1,6 +1,6 @@
 #include "pr/array.h"
 #include "pr/draw_items.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/float.h"
 #include "pr/font.h"
@@ -33,7 +33,7 @@ namespace {
 // the diagnostics of the test complete.
 struct Drawn {
     Loaded loaded;
-    const PrDrawPicture* picture = nullptr;
+    const PrDrawList* list = nullptr;
     Array<uint8_t> rgba;
     uint32_t width = 0;
     uint32_t height = 0;
@@ -45,19 +45,17 @@ struct Drawn {
         PrVec2 extent = prPdfPageExtent(&page);
         width = uint32_t(extent.x);
         height = uint32_t(extent.y);
-        PrDrawRecorder* recorder = prDrawRecorderCreate();
-        prDrawRecorderBegin(recorder);
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, extent.x, extent.y}),
+        PrDrawList* recording = prDrawListCreate();
+        prDrawShape(recording, prDrawGeometryRect(PrRect{0, 0, extent.x, extent.y}),
             PrDrawPaint{.color = prColor16FromColor(PrColor{1, 1, 1, 1})});
         options.textures = harnessMemoryTextures();
         options.diagnostics = loaded.diagnostics;
-        prPdfPageDraw(loaded.document, 0, &options, recorder);
-        picture = prDrawRecorderFinish(recorder);
-        prDrawRecorderDestroy(recorder);
+        prPdfPageDraw(loaded.document, 0, &options, recording);
+        list = prDrawListFreeze(recording);
         rgba.resize(width * height * 4);
-        CHECK(harnessRenderPicture(picture, PrPixels{rgba.data(), size_t(width) * 4, {width, height}}) == PrStatus_Ok);
+        CHECK(harnessRenderList(list, PrPixels{rgba.data(), size_t(width) * 4, {width, height}}) == PrStatus_Ok);
     }
-    ~Drawn() { prDrawPictureRelease(picture); }
+    ~Drawn() { prDrawListRelease(list); }
     Drawn(const Drawn&) = delete;
     Drawn& operator=(const Drawn&) = delete;
 
@@ -76,9 +74,9 @@ constexpr uint32_t kRed = 0xff0000;
 constexpr uint32_t kGreen = 0x00ff00;
 constexpr uint32_t kBlue = 0x0000ff;
 
-// Appends the keys of the marks that `picture` opens, and those of the pictures that it plays, in order.
-void appendMarks(const PrDrawPicture* picture, Array<uint64_t>& out) {
-    harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace&) {
+// Appends the keys of the marks that `list` opens, and those of the lists that it plays, in order.
+void appendMarks(const PrDrawList* list, Array<uint64_t>& out) {
+    harnessWalkList(list, [&](PrDrawItem item, const PrDrawPlace&) {
         if (prDrawItemKind(item) == PrDrawItemKind_Mark)
             out.push(prDrawItemMark(item));
     });
@@ -218,21 +216,21 @@ String ahemPage(PrStringView content, PrStringView entries = "", uint32_t width 
     }, width, height);
 }
 
-// The text of the glyph runs that `picture` draws, and of the pictures that it plays, in order.
+// The text of the glyph runs that `list` draws, and of the lists that it plays, in order.
 String textOf(const Drawn& drawn) {
     String out;
-    harnessWalkPicture(drawn.picture, [&](PrDrawItem item, const PrDrawPlace&) {
+    harnessWalkList(drawn.list, [&](PrDrawItem item, const PrDrawPlace&) {
         if (prDrawItemKind(item) == PrDrawItemKind_Glyphs)
             out.append(prDrawItemGlyphs(item)->run.text);
     });
     return out;
 }
 
-// The clusters of the glyph runs that the picture draws, and of the pictures that it plays, in order, separated by
-// spaces. Each is checked to be within its run's text.
+// The clusters of the glyph runs that the list draws, and of the lists that it plays, in order, separated by spaces.
+// Each is checked to be within its run's text.
 String clustersOf(const Drawn& drawn) {
     String out;
-    harnessWalkPicture(drawn.picture, [&](PrDrawItem item, const PrDrawPlace&) {
+    harnessWalkList(drawn.list, [&](PrDrawItem item, const PrDrawPlace&) {
         if (prDrawItemKind(item) != PrDrawItemKind_Glyphs)
             return;
         const PrFontGlyphRun& run = prDrawItemGlyphs(item)->run;
@@ -517,7 +515,7 @@ TEST_CASE("pdf draw: marked content with an MCID is a mark keyed by the page and
     Drawn d(onePage("/P << /MCID 3 >> BDC 0 0 5 5 re f EMC /Span BMC 5 5 5 5 re f EMC /P /Props BDC 0 5 5 5 re f EMC "
         "/P << /MCID 5 >> BDC EMC", "<< /Properties << /Props << /MCID 4 >> >> >>"));
     Array<uint64_t> keys;
-    appendMarks(d.picture, keys);
+    appendMarks(d.list, keys);
     REQUIRE(keys.count() == 2);
     CHECK(keys[0] == prPdfMarkKey(3, 3));
     CHECK(keys[1] == prPdfMarkKey(3, 4));
@@ -1296,21 +1294,19 @@ TEST_CASE("pdf annotation: free text shows its contents in its default appearanc
     CHECK(shows(d, kRed, 64));
 }
 
-TEST_CASE("pdf annotation: an annotation draws alone into a picture of its own") {
+TEST_CASE("pdf annotation: an annotation draws alone into a list of its own") {
     String file = annotated("10 0 R", [](Builder& b) {
         b.object(10, "<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] /AP << /N 20 0 R >> >>");
         b.stream(20, kSquareBox, filled("1 0 0 rg"));
     });
     Loaded loaded(file);
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    prPdfAnnotationDraw(loaded.document, 0, 0, nullptr, recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    PrDrawList* list = prDrawListCreate();
+    prPdfAnnotationDraw(loaded.document, 0, 0, nullptr, list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     uint32_t shapes = 0;
-    harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace&) {
+    harnessWalkList(frozen, [&](PrDrawItem item, const PrDrawPlace&) {
         shapes += prDrawItemKind(item) == PrDrawItemKind_Shape ? 1 : 0;
     });
     CHECK(shapes > 0);
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }

@@ -49,9 +49,9 @@ Array<String> writePages(const PrDrawWriterPage* pages, uint32_t count, PrString
     return outputs;
 }
 
-// Writes the picture as a page of `extent` and returns its document.
-String write(const Picture& picture, PrVec2 extent) {
-    PrDrawWriterPage page = picture.page(extent);
+// Writes the list as a page of `extent` and returns its document.
+String write(const Recorded& recorded, PrVec2 extent) {
+    PrDrawWriterPage page = recorded.page(extent);
     Array<String> outputs = writePages(&page, 1);
     REQUIRE(outputs.count() == 1);
     return outputs[0];
@@ -90,7 +90,7 @@ TEST_CASE("the SVG writer's header compiles as C") {
 }
 
 TEST_CASE("shapes and strokes are SVG paths with their paint") {
-    Picture picture([](PrDrawRecorder* r) {
+    Recorded recorded([](PrDrawList* r) {
         rect(r, PrRect{10, 10, 30, 20}, PrColor{1, 0, 0, 1});
         PrDrawStroke stroke = prDrawStrokeDefault();
         stroke.shape.width = 2;
@@ -103,7 +103,7 @@ TEST_CASE("shapes and strokes are SVG paths with their paint") {
         prDrawShape(r, line, PrDrawPaint{.color = PrColor{0, 0, 1, 0.5f}, .stroke = &stroke});
         prDrawPop(r);
     });
-    CHECK(write(picture, PrVec2{40, 30}) == "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    CHECK(write(recorded, PrVec2{40, 30}) == "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"30\" viewBox=\"0 0 40 30\">\n"
         "<path d=\"M10 10L30 10L30 20L10 20Z\" fill=\"#FF0000\"/>\n"
         "<g transform=\"translate(5 0)\">\n"
@@ -114,7 +114,7 @@ TEST_CASE("shapes and strokes are SVG paths with their paint") {
 }
 
 TEST_CASE("clips and plain layers are SVG's own") {
-    Picture picture([](PrDrawRecorder* r) {
+    Recorded recorded([](PrDrawList* r) {
         PrDrawClip clip{.geometry = prDrawGeometryRect(PrRect{0, 0, 8, 8})};
         prDrawPushClip(r, clip);
         PrDrawLayer layer = prDrawLayerDefault();
@@ -125,7 +125,7 @@ TEST_CASE("clips and plain layers are SVG's own") {
         prDrawPop(r);
         prDrawPop(r);
     });
-    String svg = write(picture, PrVec2{16, 16});
+    String svg = write(recorded, PrVec2{16, 16});
     CHECK(contains(svg, "<clipPath id=\"c1\"><path d=\"M0 0L8 0L8 8L0 8Z\"/></clipPath>"));
     CHECK(contains(svg, "<g clip-path=\"url(#c1)\">\n<g opacity=\"0.25\" style=\"mix-blend-mode:multiply;\">\n"));
     CHECK(!contains(svg, "<image"));
@@ -134,11 +134,11 @@ TEST_CASE("clips and plain layers are SVG's own") {
 TEST_CASE("gradients are SVG gradients in the draw's space") {
     PrDrawColorStop stops[2];
     PrDrawBrush brush = linearRedToBlue(PrVec2{20, 0}, stops);
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         PrDrawGeometry g = prDrawGeometryRect(PrRect{0, 0, 20, 10});
         prDrawShape(r, g, PrDrawPaint{.brush = &brush});
     });
-    String svg = write(picture, PrVec2{20, 10});
+    String svg = write(recorded, PrVec2{20, 10});
     CHECK(contains(svg, "<linearGradient id=\"g1\" x1=\"0\" y1=\"0\" x2=\"20\" y2=\"0\" gradientUnits=\"userSpaceOnUse\">"
         "<stop offset=\"0\" stop-color=\"#FF0000\"/><stop offset=\"1\" stop-color=\"#0000FF\"/></linearGradient>"));
     CHECK(contains(svg, "fill=\"url(#g1)\""));
@@ -150,22 +150,22 @@ TEST_CASE("what SVG cannot draw is rasterized into an image where it lies") {
         {.offset = 1, .color = PrColor{0, 0, 1, 1}},
     };
     PrDrawBrush conic = prDrawBrushConic(PrVec2{8, 8}, 0, stops, 2);
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         PrDrawGeometry g = prDrawGeometryRect(PrRect{4, 4, 12, 12});
         prDrawShape(r, g, PrDrawPaint{.brush = &conic});
     });
-    String svg = write(picture, PrVec2{16, 16});
+    String svg = write(recorded, PrVec2{16, 16});
     CHECK(contains(svg, "<image width=\""));
     CHECK(contains(svg, "href=\"data:image/png;base64,"));
     CHECK(!contains(svg, "<path"));
 }
 
 TEST_CASE("box shadows are blurred paths cut to their caster") {
-    Picture picture([](PrDrawRecorder* r) {
+    Recorded recorded([](PrDrawList* r) {
         PrDrawShadow shadow{.shape = {.rect = PrRect{4, 4, 12, 12}}, .sigma = 2};
         prDrawShadow(r, &shadow, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
     });
-    String svg = write(picture, PrVec2{16, 16});
+    String svg = write(recorded, PrVec2{16, 16});
     CHECK(contains(svg, "<feGaussianBlur stdDeviation=\"2\"/>"));
     CHECK(contains(svg, "clip-rule=\"evenodd\""));
     CHECK(!contains(svg, "<image"));
@@ -188,7 +188,7 @@ TEST_CASE("masks and filters are SVG's own, and text under them stays text") {
     prDrawFilterBuilderAdd(builder, &shadow);
     const PrDrawFilter* filter = prDrawFilterCreate(builder);
     prDrawFilterBuilderDestroy(builder);
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         PrDrawLayer layer = prDrawLayerDefault();
         layer.bounds = PrRect{0, 0, 20, 20};
         layer.mask = &mask;
@@ -197,7 +197,7 @@ TEST_CASE("masks and filters are SVG's own, and text under them stays text") {
         prDrawGlyphs(r, &run, PrVec2{2, 15}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
         prDrawPop(r);
     });
-    String svg = write(picture, PrVec2{20, 20});
+    String svg = write(recorded, PrVec2{20, 20});
     CHECK(contains(svg, "<feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"1 2\" edgeMode=\"none\""));
     CHECK(contains(svg, "<feMerge") == false);
     CHECK(contains(svg, "<feComposite in=\"SourceGraphic\"") == false);
@@ -220,10 +220,10 @@ TEST_CASE("a glyph run's gradient paints in the run's space, through its glyphs 
     PrFontGlyphRun run{.font = font, .size = 16, .glyphs = glyphs, .glyphCount = 2};
     PrDrawColorStop stops[2];
     PrDrawBrush brush = linearRedToBlue(PrVec2{20, 0}, stops);
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         prDrawGlyphs(r, &run, PrVec2{0, 15}, PrDrawPaint{.brush = &brush});
     });
-    String svg = write(picture, PrVec2{20, 20});
+    String svg = write(recorded, PrVec2{20, 20});
     CHECK(contains(svg, "<clipPath id=\"c1\" transform=\"matrix(0.016 0 0 0.016 0 15)\"><use href=\"#f0\"/>"
         "<use href=\"#f0\" x=\"625\"/></clipPath>"));
     CHECK(contains(svg, "<rect "));
@@ -248,14 +248,14 @@ TEST_CASE("an image of a texture is defined once, and each draw uses it") {
         .sampling = PrDrawSampling_Nearest,
     };
     PrDrawNineSlice slices{.slices = {1, 1, 1, 1}, .widths = {3, 3, 3, 3}, .center = true};
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         prDrawImage(r, &image, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
         PrDrawImageDraw sliced = image;
         sliced.destination = PrRect{10, 0, 20, 10};
         sliced.slices = &slices;
         prDrawImage(r, &sliced, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
     });
-    String svg = write(picture, PrVec2{20, 10});
+    String svg = write(recorded, PrVec2{20, 10});
     CHECK(occurrences(svg, "<image") == 1);
     CHECK(occurrences(svg, "<use href=\"#i") == 5);
     CHECK(contains(svg, "image-rendering=\"pixelated\""));
@@ -266,11 +266,11 @@ TEST_CASE("an image of a texture is defined once, and each draw uses it") {
 TEST_CASE("each page is a document of its own, with its own definitions") {
     PrDrawColorStop stops[2];
     PrDrawBrush brush = linearRedToBlue(PrVec2{10, 0}, stops);
-    Picture first([&](PrDrawRecorder* r) {
+    Recorded first([&](PrDrawList* r) {
         PrDrawGeometry g = prDrawGeometryRect(PrRect{0, 0, 10, 10});
         prDrawShape(r, g, PrDrawPaint{.brush = &brush});
     });
-    Picture second([&](PrDrawRecorder* r) {
+    Recorded second([&](PrDrawList* r) {
         PrDrawGeometry g = prDrawGeometryRect(PrRect{0, 0, 5, 5});
         prDrawShape(r, g, PrDrawPaint{.brush = &brush});
     });
@@ -294,10 +294,10 @@ TEST_CASE("glyphs are outlines defined once, and the run's text labels them") {
     PrFontGlyph glyphs[3] = {{a, PrVec2{0, 0}}, {a, PrVec2{10, 0}}, {a, PrVec2{20, 0}}};
     uint32_t clusters[3] = {0, 1, 2};
     PrFontGlyphRun run{.font = font, .size = 16, .glyphs = glyphs, .glyphCount = 3, .text = "aaa", .clusters = clusters};
-    Picture picture([&](PrDrawRecorder* r) {
+    Recorded recorded([&](PrDrawList* r) {
         prDrawGlyphs(r, &run, PrVec2{0, 20}, PrDrawPaint{.color = PrColor{0, 0, 0, 1}});
     });
-    String svg = write(picture, PrVec2{40, 30});
+    String svg = write(recorded, PrVec2{40, 30});
     CHECK(contains(svg, "<path id=\"f0\" d=\"M"));
     CHECK(occurrences(svg, "<path id=") <= 1);
     // The run's em scales thousandths of an em from its first glyph's origin, which places each glyph by its position.

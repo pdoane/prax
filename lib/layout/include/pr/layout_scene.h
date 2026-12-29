@@ -4,7 +4,7 @@
 
 #include "pr/base.h"
 #include "pr/draw.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_play.h"
 #include "pr/geom.h"
 #include "pr/layout_animation.h"
@@ -117,7 +117,7 @@ uint32_t prLayoutSceneSampleTracks(const PrLayoutScene* scene, const PrLayoutTra
     uint32_t trackCount, double time, const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t scrollCount,
     PrLayoutSceneEffect* PR_NULLABLE out, uint32_t capacity);
 
-// Makes the plays of scenes, and keeps what they name: the scenes' snapshots, the pictures of their scrollbars, and the
+// Makes the plays of scenes, and keeps what they name: the scenes' snapshots, the lists of their scrollbars, and the
 // values that they give the snapshots' nodes. A player is used by one thread at a time.
 typedef struct PrLayoutPlayer PrLayoutPlayer;
 
@@ -178,18 +178,18 @@ uint32_t prLayoutSceneScrolls(const PrLayoutTree* tree, const PrLayoutScene* sce
 // ---------------------------------------------------------------------------------------------------------------------
 // Painting a tree directly
 
-// Paints the last layout into a picture, in pixels, in CSS painting order (CSS2/#elaborate-stacking-contexts), and
-// returns it with a reference for the caller. Equivalent to playing prLayoutTreeScene's scene with the tree's scroll
-// offsets (prLayoutSceneScrolls).
-const PrDrawPicture* prLayoutTreePaint(PrLayoutTree* tree);
+// Paints the last layout into a list, in pixels, in CSS painting order (CSS2/#elaborate-stacking-contexts), and returns
+// it with a reference for the caller. Equivalent to playing prLayoutTreeScene's scene with the tree's scroll offsets
+// (prLayoutSceneScrolls).
+const PrDrawList* prLayoutTreePaint(PrLayoutTree* tree);
 
-// Records `root`, a root of the last layout other than the viewport's, into `recorder`, in pixels from the top left of
-// its containing block, as an embed of the root's picture. A replaced element's painter calls it while the tree paints,
-// to draw the root in its content. The root is drawn whole, in CSS painting order: the layers in it are drawn in place,
+// Records `root`, a root of the last layout other than the viewport's, into `list`, in pixels from the top left of its
+// containing block, as an embed of the root's list. A replaced element's painter calls it while the tree paints, to
+// draw the root in its content. The root is drawn whole, in CSS painting order: the layers in it are drawn in place,
 // with their own effects, and its scroll containers at the tree's offsets. Its embed slots are empty. The tree draws
 // the replaced element again when the root's drawing changes. A paint draws each root before the replaced elements that
 // may draw it: a root may draw only roots that come after it in the layout's roots.
-void prLayoutNodeDraw(PrLayoutTree* tree, PrLayoutNode root, PrDrawRecorder* recorder);
+void prLayoutNodeDraw(PrLayoutTree* tree, PrLayoutNode root, PrDrawList* list);
 
 // Returns the scene that the last paint drew `root` with, a root of the last layout other than the viewport's, for a
 // compositor to present as a content of its own, in pixels from the top left of its containing block. The caller holds

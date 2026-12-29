@@ -1889,11 +1889,11 @@ bool PageHost::print(Page* page, const PrLayoutPageBox& initial, const PrAppDisp
     PrLayoutPlayer* player = prLayoutPlayerCreate();
     for (uint32_t i = 0; i < count; ++i) {
         PrDrawPlay play = prHtmlViewPaintPage(view, i, player);
-        prDrawPictureRetain(play.picture);
+        prDrawListRetain(play.list);
         PrLayoutPage printed = prHtmlViewPage(view, i);
         PrLayoutPageSheet sheet = prLayoutPageBoxSheet(&printed.box);
         pages.push_back(PrintedPage{
-            .picture = play.picture,
+            .list = play.list,
             .extent = prLayoutVecToPx(sheet.extent),
             .bleed = prLayoutRectToPx(sheet.bleed),
             .trim = prLayoutRectToPx(sheet.trim),

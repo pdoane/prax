@@ -16,8 +16,7 @@ struct DrawPlayIndex {
     KeyIndex values;
     KeyIndex slots;
     RawArray<DrawPlayIndex* PR_NULLABLE> fills; // by the play's slots, null for one that nests too deep to draw
-    PrDrawPictureFlags flags;                   // what its picture and the plays that fill its slots may read and add
-                                                // to
+    PrDrawListFlags flags;                      // what its list and the plays filling its slots may read and add to
 };
 
 // The indexes of a play and the plays that fill its slots, which keep their storage from one play to the next.
@@ -38,8 +37,8 @@ const PrDrawValue* PR_NULLABLE drawPlayValue(const DrawPlayIndex* index, uint64_
 // Returns the index of the play that fills the slot `key`, or null.
 const DrawPlayIndex* PR_NULLABLE drawPlaySlot(const DrawPlayIndex* index, uint64_t key);
 
-// Returns what the play's picture and the plays that fill its slots may read and add to (DrawPlayIndex::flags).
-PrDrawPictureFlags drawPlayFlags(const PrDrawPlay& play);
+// Returns what the play's list and the plays that fill its slots may read and add to (DrawPlayIndex::flags).
+PrDrawListFlags drawPlayFlags(const PrDrawPlay& play);
 
 // Returns the keyed layer `layer` with the play's value of its key in place of its own: its opacity and projection, and
 // writes the transform that applies around it, or null for none. `projection` holds the value's projection.

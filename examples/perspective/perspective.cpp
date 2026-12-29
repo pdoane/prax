@@ -160,22 +160,22 @@ struct Panels {
 };
 
 // Draws a panel's background: a rounded pane that blurs what lies beneath it under a translucent tint, and its rim.
-void paintGlass(void* context, PrVec2 size, PrDrawRecorder* recorder) {
+void paintGlass(void* context, PrVec2 size, PrDrawList* list) {
     const Panels& p = *static_cast<const Panels*>(context);
     PrRect pane{0, 0, size.x, size.y};
     PrCornerRect shape = prCornerRectRound(pane, 12);
     PrDrawLayer group = prDrawLayerDefault();
     group.bounds = pane;
     group.backdrop = p.frosted;
-    prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryCornerRect(shape)});
-    prDrawPushLayer(recorder, &group);
-    prDrawShape(recorder, prDrawGeometryRect(pane), {.color = p.glass});
-    prDrawPop(recorder);
-    prDrawPop(recorder);
+    prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryCornerRect(shape)});
+    prDrawPushLayer(list, &group);
+    prDrawShape(list, prDrawGeometryRect(pane), {.color = p.glass});
+    prDrawPop(list);
+    prDrawPop(list);
     PrDrawStroke rim = prDrawStrokeDefault();
     rim.shape.width = 1;
     rim.align = PrDrawStrokeAlign_Inside;
-    prDrawShape(recorder, prDrawGeometryCornerRect(shape), {.color = p.rim, .stroke = &rim});
+    prDrawShape(list, prDrawGeometryCornerRect(shape), {.color = p.rim, .stroke = &rim});
 }
 
 // Sets the cache that the picture realizes in, or none. The picture's drawing is made again in the next round.
@@ -192,7 +192,7 @@ uint64_t pictureRevision(Panels& p) {
 }
 
 // Draws the picture so that it covers the box, centered, with rounded corners.
-void paintPicture(void* context, PrVec2 size, PrDrawRecorder* recorder) {
+void paintPicture(void* context, PrVec2 size, PrDrawList* list) {
     Panels& p = *static_cast<Panels*>(context);
     if (p.picture == nullptr)
         return;
@@ -201,7 +201,7 @@ void paintPicture(void* context, PrVec2 size, PrDrawRecorder* recorder) {
     if (p.textures == nullptr)
         return;
     const PrTexture* texture = nullptr;
-    PrTextureCacheState state = prDrawRealize(recorder, p.textures, p.picture,
+    PrTextureCacheState state = prDrawRealize(list, p.textures, p.picture,
         prTextureCacheAskEncoded(PrTextureCacheFlag_Levels), &texture);
     // The cache holds the texture until the picture does.
     prTextureRelease(texture);
@@ -213,7 +213,7 @@ void paintPicture(void* context, PrVec2 size, PrDrawRecorder* recorder) {
     PrRect at{(size.x - drawn.x) / 2, (size.y - drawn.y) / 2, (size.x + drawn.x) / 2, (size.y + drawn.y) / 2};
     PrDrawSource source = prDrawSourceTexture(texture, PrRect{0, 0, float(natural.x), float(natural.y)}, 0);
     PrDrawBrush brush = prDrawBrushImage(source, at, PrDrawSampling_Mipmap);
-    prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(PrRect{0, 0, size.x, size.y}, 6)), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryCornerRect(prCornerRectRound(PrRect{0, 0, size.x, size.y}, 6)), {.brush = &brush});
 }
 
 // Returns a panel's transform about its center: scaled, turned about x and then y, and moved along z.

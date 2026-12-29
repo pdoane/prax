@@ -326,10 +326,10 @@ public:
     // paint plays it: a browser's frame between paints.
     void play(Page* page, PrAffine2 transform, PrLayoutPlayer* player, PrDrawPlay* out);
 
-    // A page of a printed document: its picture, and its sheet as a writer takes it (PrDrawWriterPage), in CSS pixels
-    // from the sheet's top left. The caller releases the picture.
+    // A page of a printed document: its list, and its sheet as a writer takes it (PrDrawWriterPage), in CSS pixels from
+    // the sheet's top left. The caller releases the list.
     struct PrintedPage {
-        const PrDrawPicture* picture;
+        const PrDrawList* list;
         PrVec2 extent;
         PrRect bleed;
         PrRect trim;

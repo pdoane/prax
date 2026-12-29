@@ -1,7 +1,7 @@
-// Pictures: drawing recorded once and never changed.
+// Lists: drawing recorded once and never changed.
 
-#include "pr/draw_picture.h"
-#include "draw/src/draw_picture.h"
+#include "pr/draw_list.h"
+#include "draw/src/draw_list.h"
 
 #include "pr/align.h"
 #include "pr/alloc.h"
@@ -30,7 +30,7 @@ constexpr uint32_t align8(size_t size) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Pictures and recorders
+// Lists and lists
 
 Atomic<uint64_t> nextId;
 
@@ -49,8 +49,8 @@ void releaseFilter(void* PR_NULLABLE filter) {
     prDrawFilterRelease(static_cast<const PrDrawFilter*>(filter));
 }
 
-void releasePicture(void* PR_NULLABLE picture) {
-    prDrawPictureRelease(static_cast<const PrDrawPicture*>(picture));
+void releaseList(void* PR_NULLABLE list) {
+    prDrawListRelease(static_cast<const PrDrawList*>(list));
 }
 
 void releaseTexture(void* PR_NULLABLE texture) {
@@ -60,11 +60,9 @@ void releaseTexture(void* PR_NULLABLE texture) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Storage
 
-// Grows the block to hold `bytes` more, and moves the pointers into it with it.
-void reserve(DrawRecorder* r, uint32_t bytes) {
-    if (bytes <= r->capacity - r->used)
-        return;
-    uint32_t capacity = r->capacity * 2 > r->used + bytes ? r->capacity * 2 : r->used + bytes;
+// Resizes the block to `capacity` bytes, which hold what it holds, and moves the pointers into it with it.
+void resize(DrawRecording* r, uint32_t capacity) {
+    PR_ASSERT(capacity >= r->used);
     uintptr_t old = reinterpret_cast<uintptr_t>(r->data);
     r->data = static_cast<uint8_t*>(prMemoryRealloc(r->data, capacity));
     r->capacity = capacity;
@@ -79,40 +77,47 @@ void reserve(DrawRecorder* r, uint32_t bytes) {
     }
 }
 
+// Grows the block to hold `bytes` more.
+void reserve(DrawRecording* r, uint32_t bytes) {
+    if (bytes <= r->capacity - r->used)
+        return;
+    resize(r, r->capacity * 2 > r->used + bytes ? r->capacity * 2 : r->used + bytes);
+}
+
 // Appends one record of a size known in advance, so that the pointers into it stay valid while it is written.
 struct Writer {
-    DrawRecorder* recorder;
+    DrawRecording* list;
     uint32_t start;
     uint32_t cursor;
     uint32_t end;
 
-    PrDrawRecord* record() const { return reinterpret_cast<PrDrawRecord*>(recorder->data + start); }
+    PrDrawRecord* record() const { return reinterpret_cast<PrDrawRecord*>(list->data + start); }
 
     template <typename T>
     T* place(uint32_t count = 1) {
-        T* at = reinterpret_cast<T*>(recorder->data + cursor);
+        T* at = reinterpret_cast<T*>(list->data + cursor);
         cursor += align8(sizeof(T) * size_t(count));
         PR_ASSERT(cursor <= end);
         return at;
     }
 
     uint32_t offset(const void* at) const {
-        return uint32_t(static_cast<const uint8_t*>(at) - recorder->data);
+        return uint32_t(static_cast<const uint8_t*>(at) - list->data);
     }
 
     // Points `field`, a pointer in the record, at `target`, which is in the block too.
     template <typename T, typename U>
     void point(T*& field, U* target) {
         field = target;
-        recorder->fixups.push(offset(&field));
+        list->fixups.push(offset(&field));
     }
 };
 
-Writer beginRecord(DrawRecorder* r, PrDrawItemKind kind, uint32_t bytes) {
+Writer beginRecord(DrawRecording* r, PrDrawItemKind kind, uint32_t bytes) {
     reserve(r, bytes);
     ++r->walkItems;
     ++r->ownItems;
-    Writer w{.recorder = r, .start = r->used, .cursor = r->used, .end = r->used + bytes};
+    Writer w{.list = r, .start = r->used, .cursor = r->used, .end = r->used + bytes};
     r->used += bytes;
     *w.place<PrDrawRecord>() = PrDrawRecord{.kind = kind, .size = bytes};
     return w;
@@ -123,7 +128,7 @@ void setCompositing(PrDrawRecord* record, PrDrawComposite composite, PrDrawBlend
     record->blend = PrDrawRecordFlags(blendMode | edges << 5);
 }
 
-void hold(DrawRecorder* r, void (*release)(void* PR_NULLABLE), const void* PR_NULLABLE context) {
+void hold(DrawRecording* r, void (*release)(void* PR_NULLABLE), const void* PR_NULLABLE context) {
     r->resources.push(DrawResource{.release = release, .context = const_cast<void*>(context)});
 }
 
@@ -135,25 +140,25 @@ bool asksEqual(const PrTextureCacheAsk& a, const PrTextureCacheAsk& b) {
         a.priority == b.priority && a.detail == b.detail;
 }
 
-const PrDrawAwaited* awaitedOf(const PrDrawPicture* picture) {
-    const uint8_t* start = reinterpret_cast<const uint8_t*>(picture);
-    return reinterpret_cast<const PrDrawAwaited*>(start + picture->end + sizeof(DrawResource) * picture->resourceCount);
+const PrDrawAwaited* awaitedOf(const PrDrawList* list) {
+    const uint8_t* start = list->data;
+    return reinterpret_cast<const PrDrawAwaited*>(start + list->end + sizeof(DrawResource) * list->resourceCount);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Reached items
 
-const DrawReach* reachOf(const PrDrawPicture* picture) {
-    return reinterpret_cast<const DrawReach*>(awaitedOf(picture) + picture->awaitedCount);
+const DrawReach* reachOf(const PrDrawList* list) {
+    return reinterpret_cast<const DrawReach*>(awaitedOf(list) + list->awaitedCount);
 }
 
-// Returns a picture's priority in a sample: its items over a uniform hash of its id in (0, 1].
+// Returns a list's priority in a sample: its items over a uniform hash of its id in (0, 1].
 double reachPriority(const DrawReach& r) {
     double u = double((prHashMixKeys(r.id, 0x5ea7c4) >> 11) + 1) * 0x1p-53;
     return double(r.items) / u;
 }
 
-// Adds a picture to a sample, unless the sample holds it, and keeps the kDrawReachKept of the highest priority.
+// Adds a list to a sample, unless the sample holds it, and keeps the kDrawReachKept of the highest priority.
 void reachAdd(RawArray<DrawReach>& sample, const DrawReach& added) {
     for (const DrawReach& r : sample) {
         if (r.id == added.id)
@@ -171,19 +176,19 @@ void reachAdd(RawArray<DrawReach>& sample, const DrawReach& added) {
     sample.pop();
 }
 
-// Adds what a picture reaches to a sample.
-void reachMerge(RawArray<DrawReach>& sample, const PrDrawPicture* picture) {
-    if (picture->reachCount == 0) {
-        reachAdd(sample, DrawReach{.id = picture->id, .items = picture->walkItems});
+// Adds what a list reaches to a sample.
+void reachMerge(RawArray<DrawReach>& sample, const PrDrawList* list) {
+    if (list->reachCount == 0) {
+        reachAdd(sample, DrawReach{.id = list->id, .items = list->walkItems});
         return;
     }
-    const DrawReach* reach = reachOf(picture);
-    for (uint32_t i = 0; i < picture->reachCount; ++i)
+    const DrawReach* reach = reachOf(list);
+    for (uint32_t i = 0; i < list->reachCount; ++i)
         reachAdd(sample, reach[i]);
 }
 
-// Returns the distinct items of the pictures that a sample was taken of: their sum, if it holds them all, and otherwise
-// each sampled picture's items or the threshold, whichever is more.
+// Returns the distinct items of the lists that a sample was taken of: their sum, if it holds them all, and otherwise
+// each sampled list's items or the threshold, whichever is more.
 uint64_t reachEstimate(const RawArray<DrawReach>& sample) {
     uint64_t sum = 0;
     if (sample.count < kDrawReachKept) {
@@ -210,8 +215,8 @@ void releaseAwaited(const PrDrawAwaited* PR_NULLABLE awaited, uint32_t count) {
         prTextureSourceRelease(awaited[i].source);
 }
 
-// Adds an ask to those that the picture being recorded awaits, unless it is among them.
-void await(DrawRecorder* r, const PrDrawAwaited& awaited) {
+// Adds an ask to those that the list being recorded awaits, unless it is among them.
+void await(DrawRecording* r, const PrDrawAwaited& awaited) {
     for (const PrDrawAwaited& other : r->awaited) {
         if (other.source == awaited.source && asksEqual(other.ask, awaited.ask))
             return;
@@ -220,22 +225,22 @@ void await(DrawRecorder* r, const PrDrawAwaited& awaited) {
     r->awaited.push(awaited);
 }
 
-// Adds what `picture`, which the picture being recorded plays or samples, awaits.
-void awaitPicture(DrawRecorder* r, const PrDrawPicture* picture) {
-    const PrDrawAwaited* awaited = awaitedOf(picture);
-    for (uint32_t i = 0; i < picture->awaitedCount; ++i)
+// Adds what `list`, which the list being recorded plays or samples, awaits.
+void awaitList(DrawRecording* r, const PrDrawList* list) {
+    const PrDrawAwaited* awaited = awaitedOf(list);
+    for (uint32_t i = 0; i < list->awaitedCount; ++i)
         await(r, awaited[i]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Facts
 
-bool writesPixels(const PrDrawPictureFacts& facts) {
-    return (facts.flags & PrDrawPictureFlag_WritesPixels) != 0;
+bool writesPixels(const PrDrawListFacts& facts) {
+    return (facts.flags & PrDrawListFlag_WritesPixels) != 0;
 }
 
 // Returns the facts of what `facts` describes, cut to `clip`. Written pixels are not cut.
-PrDrawPictureFacts clipped(PrDrawPictureFacts facts, PrRect clip) {
+PrDrawListFacts clipped(PrDrawListFacts facts, PrRect clip) {
     facts.regions = prRectIntersect(facts.regions, clip);
     if (facts.unbounded && !writesPixels(facts)) {
         facts.unbounded = false;
@@ -301,7 +306,7 @@ void writeGeometry(Writer& w, const PrDrawGeometry& geometry) {
         copyPolyline(w, geometry.polyline);
     } else if (geometry.kind == PrDrawGeometryKind_Path) {
         PrPath* clone = prPathClone(geometry.path);
-        hold(w.recorder, releasePath, clone);
+        hold(w.list, releasePath, clone);
         *w.place<const PrPath*>() = clone;
     } else {
         uint32_t bytes = drawGeometryBytes(geometry.kind);
@@ -316,13 +321,13 @@ uint32_t geometryDataBytes(const PrDrawGeometry& geometry) {
     return align8(sizeof(PrPathPolyline)) + polylineArrayBytes(geometry.polyline);
 }
 
-// Makes `geometry`, a copy in the record, point at copies that the picture holds.
+// Makes `geometry`, a copy in the record, point at copies that the list holds.
 void holdGeometry(Writer& w, PrDrawGeometry& geometry) {
     if (geometry.kind == PrDrawGeometryKind_Polyline) {
         w.point(geometry.polyline, copyPolyline(w, geometry.polyline));
     } else if (geometry.kind == PrDrawGeometryKind_Path) {
         PrPath* clone = prPathClone(geometry.path);
-        hold(w.recorder, releasePath, clone);
+        hold(w.list, releasePath, clone);
         geometry.path = clone;
     }
 }
@@ -332,9 +337,9 @@ void holdGeometry(Writer& w, PrDrawGeometry& geometry) {
 
 // Takes a reference to what `source`, a copy in the record, draws from.
 void holdSource(Writer& w, const PrDrawSource& source) {
-    drawSourceRetain(source, &w.recorder->resources);
-    if (source.kind == PrDrawSourceKind_Picture && source.picture != nullptr)
-        awaitPicture(w.recorder, source.picture);
+    drawSourceRetain(source, &w.list->resources);
+    if (source.kind == PrDrawSourceKind_List && source.list != nullptr)
+        awaitList(w.list, source.list);
 }
 
 // Returns true if a brush paints anything: a gradient with stops, or an image brush with a valid source.
@@ -402,21 +407,21 @@ uint32_t strokeBytes(const PrDrawStroke& stroke) {
         (s.profile != nullptr ? align8(sizeof(PrPathWidthPoint) * size_t(s.profileCount)) : 0);
 }
 
-const PrDrawBrush* PR_NULLABLE lastBrush(const DrawRecorder* r) {
-    return r->lastBrush != 0 ? reinterpret_cast<const PrDrawBrush*>(r->data + r->lastBrush) : nullptr;
+const PrDrawBrush* PR_NULLABLE lastBrush(const DrawRecording* r) {
+    return r->lastBrush != kDrawNoRecord ? reinterpret_cast<const PrDrawBrush*>(r->data + r->lastBrush) : nullptr;
 }
 
-const PrDrawStroke* PR_NULLABLE lastStroke(const DrawRecorder* r) {
-    return r->lastStroke != 0 ? reinterpret_cast<const PrDrawStroke*>(r->data + r->lastStroke) : nullptr;
+const PrDrawStroke* PR_NULLABLE lastStroke(const DrawRecording* r) {
+    return r->lastStroke != kDrawNoRecord ? reinterpret_cast<const PrDrawStroke*>(r->data + r->lastStroke) : nullptr;
 }
 
 // Returns true if `brush` must be copied, because it differs from the brush copied last.
-bool brushIsNew(const DrawRecorder* r, const PrDrawBrush& brush) {
+bool brushIsNew(const DrawRecording* r, const PrDrawBrush& brush) {
     const PrDrawBrush* last = lastBrush(r);
     return last == nullptr || !brushesEqual(*last, brush);
 }
 
-bool strokeIsNew(const DrawRecorder* r, const PrDrawStroke& stroke) {
+bool strokeIsNew(const DrawRecording* r, const PrDrawStroke& stroke) {
     const PrDrawStroke* last = lastStroke(r);
     return last == nullptr || !strokesEqual(*last, stroke);
 }
@@ -427,9 +432,9 @@ const PrDrawBrush* recordBrush(Writer& w, const PrDrawBrush& brush, bool copy) {
         PrDrawBrush* stored = w.place<PrDrawBrush>();
         *stored = brush;
         holdBrush(w, *stored);
-        w.recorder->lastBrush = w.offset(stored);
+        w.list->lastBrush = w.offset(stored);
     }
-    return lastBrush(w.recorder);
+    return lastBrush(w.list);
 }
 
 const PrDrawStroke* recordStroke(Writer& w, const PrDrawStroke& stroke, bool copy) {
@@ -453,9 +458,9 @@ const PrDrawStroke* recordStroke(Writer& w, const PrDrawStroke& stroke, bool cop
             shape.profile = nullptr;
             shape.profileCount = 0;
         }
-        w.recorder->lastStroke = w.offset(stored);
+        w.list->lastStroke = w.offset(stored);
     }
-    return lastStroke(w.recorder);
+    return lastStroke(w.list);
 }
 
 // The paint of a painting leaf, decided before its record is written.
@@ -469,7 +474,7 @@ struct PaintPlan {
 
 // Plans the paint of a leaf, or returns false if the leaf cannot paint: its color has no alpha, or its brush paints
 // nothing.
-bool planPaint(const DrawRecorder* r, const PrDrawPaint& paint, PaintPlan* plan) {
+bool planPaint(const DrawRecording* r, const PrDrawPaint& paint, PaintPlan* plan) {
     *plan = PaintPlan{.paint = paint, .color = paint.color, .bytes = align8(sizeof(PrDrawRecordPaint))};
     if (paint.brush != nullptr) {
         if (!brushPaints(*paint.brush))
@@ -513,17 +518,17 @@ void finishPaint(Writer& w, PrDrawRecordPaint* paint, const PaintPlan& plan) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Recording
 
-DrawOpenScope& top(DrawRecorder* r) {
+DrawOpenScope& top(DrawRecording* r) {
     return r->open.last();
 }
 
 // Adds the facts of the leaf just written to the scope that holds it.
-void finishLeaf(DrawRecorder* r, const Writer& w) {
+void finishLeaf(DrawRecording* r, const Writer& w) {
     PR_ASSERT(w.cursor == w.end);
     drawFactsMerge(top(r).children, prDrawItemFacts(PrDrawItem{w.record()}));
 }
 
-void openScope(DrawRecorder* r, uint32_t record, bool knockout) {
+void openScope(DrawRecording* r, uint32_t record, bool knockout) {
     uint32_t outer = r->open.count != 0 ? top(r).depth : 0;
     uint32_t depth = record != kDrawNoRecord ? outer + 1 : outer;
     bool over = (r->open.count != 0 && top(r).over) || depth > uint32_t(kPrDrawMaxDepth);
@@ -540,7 +545,7 @@ void openScope(DrawRecorder* r, uint32_t record, bool knockout) {
 }
 
 // Begins the record of a scope whose value takes `bytes`, and returns its writer, past its facts.
-Writer beginScope(DrawRecorder* r, PrDrawItemKind kind, uint32_t bytes) {
+Writer beginScope(DrawRecording* r, PrDrawItemKind kind, uint32_t bytes) {
     uint32_t own = align8(sizeof(PrDrawRecord)) + align8(sizeof(PrDrawRecordScope)) + bytes;
     Writer w = beginRecord(r, kind, own);
     *w.place<PrDrawRecordScope>() = PrDrawRecordScope{.children = own};
@@ -548,38 +553,52 @@ Writer beginScope(DrawRecorder* r, PrDrawItemKind kind, uint32_t bytes) {
 }
 
 // Removes the scope `open` and everything recorded in it, and releases what they reference.
-void removeScope(DrawRecorder* r, const DrawOpenScope& open) {
+void removeScope(DrawRecording* r, const DrawOpenScope& open) {
     r->used = open.record;
     r->fixups.count = open.fixups;
     drawResourcesRelease(r->resources.data + open.resources, r->resources.count - open.resources);
     r->resources.count = open.resources;
-    if (r->lastBrush >= open.record)
-        r->lastBrush = 0;
-    if (r->lastStroke >= open.record)
-        r->lastStroke = 0;
+    if (r->lastBrush != kDrawNoRecord && r->lastBrush >= open.record)
+        r->lastBrush = kDrawNoRecord;
+    if (r->lastStroke != kDrawNoRecord && r->lastStroke >= open.record)
+        r->lastStroke = kDrawNoRecord;
 }
 
-// Releases what the picture being recorded references, and empties it.
-void discard(DrawRecorder* r) {
+// Frees a recording, whose references the list took or released.
+void freeRecording(DrawRecording* r) {
+    r->fixups.reset();
+    r->resources.reset();
+    r->awaited.reset();
+    r->open.reset();
+    r->reach.reset();
+    prMemoryFree(r);
+}
+
+// Returns the recording of a list that is being recorded.
+DrawRecording* recordingOf(PrDrawList* list) {
+    PR_ASSERT(list->recording != nullptr);
+    return list->recording;
+}
+
+// Releases what the list being recorded references, and empties it.
+void discard(DrawRecording* r) {
     drawResourcesRelease(r->resources.data, r->resources.count);
     r->resources.clear();
     releaseAwaited(r->awaited.data, r->awaited.count);
     r->awaited.clear();
     r->fixups.clear();
     r->open.clear();
-    r->used = kDrawPictureItems;
-    r->lastBrush = 0;
-    r->lastStroke = 0;
+    r->used = 0;
+    r->lastBrush = kDrawNoRecord;
+    r->lastStroke = kDrawNoRecord;
     r->deepest = 0;
     r->walkItems = 0;
     r->ownItems = 0;
     r->reach.clear();
-    r->begun = false;
 }
 
 // Opens a layer scope, as prDrawPushLayer does, for a layer whose bounds may be left to its contents.
-void openLayer(DrawRecorder* r, const PrDrawLayer* layer) {
-    PR_ASSERT(r->begun);
+void openLayer(DrawRecording* r, const PrDrawLayer* layer) {
     if (!prDrawLayerIsLayer(layer)) {
         openScope(r, kDrawNoRecord, false);
         return;
@@ -629,8 +648,8 @@ void openLayer(DrawRecorder* r, const PrDrawLayer* layer) {
         const PrDrawFilterNode* nodes = prDrawFilterNodes(filter);
         for (uint32_t i = 0; i < prDrawFilterNodeCount(filter); ++i) {
             const PrDrawSource& source = nodes[i].image.source;
-            if (nodes[i].kind == PrDrawFilterKind_Image && source.kind == PrDrawSourceKind_Picture)
-                awaitPicture(r, source.picture);
+            if (nodes[i].kind == PrDrawFilterKind_Image && source.kind == PrDrawSourceKind_List)
+                awaitList(r, source.list);
         }
     }
     openScope(r, w.start, layer->knockout);
@@ -822,7 +841,7 @@ void appendPaint(PrRawString* out, PrDrawItem item) {
 }
 
 void appendSource(PrRawString* out, const PrDrawSource& source) {
-    constexpr const char* kKind[] = {" none", " picture", " texture"};
+    constexpr const char* kKind[] = {" none", " list", " texture"};
     appendText(out, " source");
     appendText(out, kKind[source.kind]);
     appendRect(out, source.rect);
@@ -910,7 +929,7 @@ void dumpItem(PrRawString* out, PrDrawItem item, uint32_t depth) {
             float values[2] = {float(embed.offset.x), float(embed.offset.y)};
             appendNumbers(out, values, 2);
             appendText(out, "\n");
-            dumpItems(out, prDrawPictureItems(embed.picture), depth + 1);
+            dumpItems(out, prDrawListItems(embed.list), depth + 1);
             return;
         }
         case PrDrawItemKind_Slot: {
@@ -1023,9 +1042,9 @@ void drawResourcesRelease(const DrawResource* PR_NULLABLE resources, uint32_t co
 }
 
 void drawSourceRetain(const PrDrawSource& source, RawArray<DrawResource>* resources) {
-    if (source.kind == PrDrawSourceKind_Picture && source.picture != nullptr) {
-        prDrawPictureRetain(source.picture);
-        resources->push(DrawResource{.release = releasePicture, .context = const_cast<PrDrawPicture*>(source.picture)});
+    if (source.kind == PrDrawSourceKind_List && source.list != nullptr) {
+        prDrawListRetain(source.list);
+        resources->push(DrawResource{.release = releaseList, .context = const_cast<PrDrawList*>(source.list)});
     } else if (source.kind == PrDrawSourceKind_Texture && source.texture != nullptr) {
         prTextureRetain(source.texture);
         resources->push(DrawResource{.release = releaseTexture, .context = const_cast<PrTexture*>(source.texture)});
@@ -1036,25 +1055,25 @@ uint64_t drawNextId() {
     return nextId.fetchAdd(1) + 1;
 }
 
-void drawFactsMerge(PrDrawPictureFacts& into, const PrDrawPictureFacts& facts) {
+void drawFactsMerge(PrDrawListFacts& into, const PrDrawListFacts& facts) {
     into.bounds = prRectUnion(into.bounds, facts.bounds);
     into.regions = prRectUnion(into.regions, facts.regions);
     into.reach = prF32Max(into.reach, facts.reach);
     into.unbounded = into.unbounded || facts.unbounded;
-    into.flags = PrDrawPictureFlags(into.flags | facts.flags);
+    into.flags = PrDrawListFlags(into.flags | facts.flags);
 }
 
-bool drawFactsPaint(const PrDrawPictureFacts& facts) {
+bool drawFactsPaint(const PrDrawListFacts& facts) {
     return !prRectIsEmpty(facts.bounds) || facts.unbounded || writesPixels(facts);
 }
 
-bool drawFactsHold(const PrDrawPictureFacts& facts) {
-    return drawFactsPaint(facts) || (facts.flags & PrDrawPictureFlag_Regions) != 0;
+bool drawFactsHold(const PrDrawListFacts& facts) {
+    return drawFactsPaint(facts) || (facts.flags & PrDrawListFlag_Regions) != 0;
 }
 
-PrDrawPictureFacts drawScrollFacts(PrRect range, const PrDrawPictureFacts& children) {
-    PrDrawPictureFacts facts = children;
-    facts.flags |= PrDrawPictureFlag_Keyed;
+PrDrawListFacts drawScrollFacts(PrRect range, const PrDrawListFacts& children) {
+    PrDrawListFacts facts = children;
+    facts.flags |= PrDrawListFlag_Keyed;
     // The content moves by minus each offset in the range.
     auto moved = [&](PrRect r) {
         return PrRect{r.left - range.right, r.top - range.bottom, r.right - range.left, r.bottom - range.top};
@@ -1070,8 +1089,8 @@ PrDrawPictureFacts drawScrollFacts(PrRect range, const PrDrawPictureFacts& child
     return facts;
 }
 
-PrDrawPictureFacts drawTransformFacts(const PrDrawTransform& transform, const PrDrawPictureFacts& children) {
-    PrDrawPictureFacts facts = children;
+PrDrawListFacts drawTransformFacts(const PrDrawTransform& transform, const PrDrawListFacts& children) {
+    PrDrawListFacts facts = children;
     PrAffine2 t = prAffine2FromDAffine2(transform.affine);
     double determinant = transform.affine.a * transform.affine.d - transform.affine.b * transform.affine.c;
     if (!(determinant != 0) || !prF64IsFinite(determinant) || !prF32IsFinite(t.e) || !prF32IsFinite(t.f)) {
@@ -1093,38 +1112,38 @@ PrDrawPictureFacts drawTransformFacts(const PrDrawTransform& transform, const Pr
     return facts;
 }
 
-PrDrawPictureFacts drawClipFacts(const PrDrawClip& clip, const PrDrawPictureFacts& children) {
+PrDrawListFacts drawClipFacts(const PrDrawClip& clip, const PrDrawListFacts& children) {
     if (!clip.target)
         return clipped(children, drawGeometryBounds(&clip.geometry));
-    PrDrawPictureFacts facts = children;
-    facts.flags |= PrDrawPictureFlag_Pinned;
+    PrDrawListFacts facts = children;
+    facts.flags |= PrDrawListFlag_Pinned;
     return facts;
 }
 
-PrDrawPictureFacts drawLayerFacts(const PrDrawLayer& layer, const PrDrawPictureFacts& children) {
-    PrDrawPictureFacts facts = children;
-    uint32_t flags = children.flags & (PrDrawPictureFlag_Marks | PrDrawPictureFlag_Keyed | PrDrawPictureFlag_Slots |
-        PrDrawPictureFlag_Regions | PrDrawPictureFlag_KeyedLayers | PrDrawPictureFlag_Pinned);
+PrDrawListFacts drawLayerFacts(const PrDrawLayer& layer, const PrDrawListFacts& children) {
+    PrDrawListFacts facts = children;
+    uint32_t flags = children.flags & (PrDrawListFlag_Marks | PrDrawListFlag_Keyed | PrDrawListFlag_Slots |
+        PrDrawListFlag_Regions | PrDrawListFlag_KeyedLayers | PrDrawListFlag_Pinned);
     if ((layer.clip != nullptr && layer.clip->target) ||
             (layer.mask != nullptr && layer.mask->brush.space == PrDrawBrushSpace_Target))
-        flags |= PrDrawPictureFlag_Pinned;
+        flags |= PrDrawListFlag_Pinned;
     if (layer.key != 0)
-        flags |= PrDrawPictureFlag_Keyed | PrDrawPictureFlag_KeyedLayers;
+        flags |= PrDrawListFlag_Keyed | PrDrawListFlag_KeyedLayers;
     if (writesPixels(children) && layer.projection == nullptr)
-        flags |= PrDrawPictureFlag_WritesPixels;
+        flags |= PrDrawListFlag_WritesPixels;
     bool readsBackdrop = layer.backdrop != nullptr || (layer.filter != nullptr && layer.filter->readsBackdrop) ||
-        ((children.flags & PrDrawPictureFlag_ReadsBackdrop) != 0 && !prDrawLayerIsBackdropRoot(&layer));
+        ((children.flags & PrDrawListFlag_ReadsBackdrop) != 0 && !prDrawLayerIsBackdropRoot(&layer));
     if (readsBackdrop)
-        flags |= PrDrawPictureFlag_ReadsBackdrop;
+        flags |= PrDrawListFlag_ReadsBackdrop;
     // What the children composite with stays inside a layer that isolates them.
     uint32_t through = layer.isolated || prDrawLayerIsBackdropRoot(&layer) ? 0 : children.flags;
     bool readsDestination = prDrawCompositeReadsDestination(layer.composite, layer.blendMode, false) ||
-        layer.space != PrColorSpace_Srgb || layer.knockout || (through & PrDrawPictureFlag_ReadsDestination) != 0;
+        layer.space != PrColorSpace_Srgb || layer.knockout || (through & PrDrawListFlag_ReadsDestination) != 0;
     if (readsDestination)
-        flags |= PrDrawPictureFlag_ReadsDestination;
-    if (prDrawCompositeAdds(layer.composite) || (through & PrDrawPictureFlag_Adds) != 0)
-        flags |= PrDrawPictureFlag_Adds;
-    facts.flags = PrDrawPictureFlags(flags);
+        flags |= PrDrawListFlag_ReadsDestination;
+    if (prDrawCompositeAdds(layer.composite) || (through & PrDrawListFlag_Adds) != 0)
+        flags |= PrDrawListFlag_Adds;
+    facts.flags = PrDrawListFlags(flags);
     if (layer.projection != nullptr) {
         // The contents are drawn in the plane, which covers at most its bounds, projected. Pixels written inside land
         // in the layer.
@@ -1160,7 +1179,7 @@ PrDrawPictureFacts drawLayerFacts(const PrDrawLayer& layer, const PrDrawPictureF
     return facts;
 }
 
-void drawLayerTakeBounds(PrDrawLayer& layer, const PrDrawPictureFacts& children) {
+void drawLayerTakeBounds(PrDrawLayer& layer, const PrDrawListFacts& children) {
     if (prRectIsEmpty(layer.bounds) && !prDrawCompositeIsUnbounded(layer.composite) && !children.unbounded &&
             children.reach == 0 && !writesPixels(children) && prRectIsFinite(children.bounds))
         layer.bounds = children.bounds;
@@ -1182,27 +1201,27 @@ PrDrawClip drawClipNormalize(const PrDrawClip& clip) {
     return normal;
 }
 
-void drawPushScope(PrDrawRecorder* recorder, PrDrawItem item) {
+void drawPushScope(PrDrawList* list, PrDrawItem item) {
     switch (prDrawItemKind(item)) {
-        case PrDrawItemKind_Transform: prDrawPushTransform(recorder, *prDrawItemTransform(item)); break;
-        case PrDrawItemKind_Clip: prDrawPushClip(recorder, prDrawItemClip(item)); break;
-        case PrDrawItemKind_Layer: prDrawPushLayer(recorder, prDrawItemLayer(item)); break;
-        case PrDrawItemKind_Mark: prDrawPushMark(recorder, prDrawItemMark(item)); break;
+        case PrDrawItemKind_Transform: prDrawPushTransform(list, *prDrawItemTransform(item)); break;
+        case PrDrawItemKind_Clip: prDrawPushClip(list, prDrawItemClip(item)); break;
+        case PrDrawItemKind_Layer: prDrawPushLayer(list, prDrawItemLayer(item)); break;
+        case PrDrawItemKind_Mark: prDrawPushMark(list, prDrawItemMark(item)); break;
         case PrDrawItemKind_Scroll:
-            prDrawPushScroll(recorder, prDrawItemScroll(item)->key, prDrawItemScroll(item)->range);
+            prDrawPushScroll(list, prDrawItemScroll(item)->key, prDrawItemScroll(item)->range);
             break;
         default: PR_ASSERT(false); break;
     }
 }
 
-void drawRecordItem(PrDrawRecorder* recorder, PrDrawItem item) {
+void drawRecordItem(PrDrawList* list, PrDrawItem item) {
     switch (prDrawItemKind(item)) {
         case PrDrawItemKind_Shape:
-            prDrawShape(recorder, prDrawItemGeometry(item), prDrawItemPaint(item));
+            prDrawShape(list, prDrawItemGeometry(item), prDrawItemPaint(item));
             return;
         case PrDrawItemKind_Glyphs:
             // The run holds its glyphs where they were drawn, its origin added.
-            prDrawGlyphs(recorder, &prDrawItemGlyphs(item)->run, PrVec2{0, 0}, prDrawItemPaint(item));
+            prDrawGlyphs(list, &prDrawItemGlyphs(item)->run, PrVec2{0, 0}, prDrawItemPaint(item));
             return;
         case PrDrawItemKind_Border: {
             PrDrawPaint paint{
@@ -1210,37 +1229,37 @@ void drawRecordItem(PrDrawRecorder* recorder, PrDrawItem item) {
                 .blendMode = prDrawItemBlendMode(item),
                 .edges = prDrawItemEdges(item),
             };
-            prDrawBorder(recorder, prDrawItemBorder(item), paint);
+            prDrawBorder(list, prDrawItemBorder(item), paint);
             return;
         }
         case PrDrawItemKind_Shadow:
-            prDrawShadow(recorder, prDrawItemShadow(item), prDrawItemPaint(item));
+            prDrawShadow(list, prDrawItemShadow(item), prDrawItemPaint(item));
             return;
         case PrDrawItemKind_Decoration:
-            prDrawDecoration(recorder, prDrawItemDecoration(item), prDrawItemPaint(item));
+            prDrawDecoration(list, prDrawItemDecoration(item), prDrawItemPaint(item));
             return;
         case PrDrawItemKind_Image:
-            prDrawImage(recorder, prDrawItemImage(item), prDrawItemPaint(item));
+            prDrawImage(list, prDrawItemImage(item), prDrawItemPaint(item));
             return;
         case PrDrawItemKind_Pixels:
-            prDrawPixels(recorder, prDrawItemPixels(item)->source, prDrawItemPixels(item)->origin);
+            prDrawPixels(list, prDrawItemPixels(item)->source, prDrawItemPixels(item)->origin);
             return;
         case PrDrawItemKind_Embed:
-            prDrawEmbed(recorder, prDrawItemEmbed(item)->picture, prDrawItemEmbed(item)->offset);
+            prDrawEmbed(list, prDrawItemEmbed(item)->list, prDrawItemEmbed(item)->offset);
             return;
         case PrDrawItemKind_Slot:
-            prDrawSlot(recorder, prDrawItemSlot(item)->key, prDrawItemSlot(item)->bounds);
+            prDrawSlot(list, prDrawItemSlot(item)->key, prDrawItemSlot(item)->bounds);
             return;
         case PrDrawItemKind_Region:
-            prDrawRegion(recorder, prDrawItemRegion(item), prDrawItemGeometry(item));
+            prDrawRegion(list, prDrawItemRegion(item), prDrawItemGeometry(item));
             return;
         default:
-            drawPushScope(recorder, item);
+            drawPushScope(list, item);
             break;
     }
     for (PrDrawItem child : prDrawItemChildren(item))
-        drawRecordItem(recorder, child);
-    prDrawPop(recorder);
+        drawRecordItem(list, child);
+    prDrawPop(list);
 }
 
 } // namespace pr_impl
@@ -1249,48 +1268,28 @@ using namespace pr_impl;
 
 // C opaque types
 
-PrDrawRecorder* prDrawRecorderCreate(void) {
-    return allocZeroed<PrDrawRecorder>();
-}
-
-void prDrawRecorderDestroy(PrDrawRecorder* PR_NULLABLE recorder) {
-    if (recorder == nullptr)
-        return;
-    discard(recorder);
-    prMemoryFree(recorder->data);
-    recorder->fixups.reset();
-    recorder->resources.reset();
-    recorder->awaited.reset();
-    recorder->open.reset();
-    recorder->reach.reset();
-    prMemoryFree(recorder);
-}
-
-void prDrawRecorderBegin(PrDrawRecorder* recorder) {
-    DrawRecorder* r = recorder;
-    if (r->begun)
-        discard(r);
-    if (r->data == nullptr) {
-        // The next picture starts with storage for as much as the last one held.
-        uint32_t capacity = r->nextCapacity > 256 ? r->nextCapacity : 256;
-        r->data = static_cast<uint8_t*>(prMemoryAlloc(capacity));
-        r->capacity = capacity;
-    }
-    r->used = kDrawPictureItems;
-    r->open.clear();
+PrDrawList* prDrawListCreate(void) {
+    DrawRecording* r = allocZeroed<DrawRecording>();
+    r->capacity = 256;
+    r->data = static_cast<uint8_t*>(prMemoryAlloc(r->capacity));
+    r->lastBrush = kDrawNoRecord;
+    r->lastStroke = kDrawNoRecord;
     openScope(r, kDrawNoRecord, false);
-    r->begun = true;
+    PrDrawList* list = allocZeroed<PrDrawList>();
+    list->references.storeRelaxed(1);
+    list->recording = r;
+    return list;
 }
 
-PrDrawPicture* prDrawRecorderFinish(PrDrawRecorder* recorder) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun && r->open.count == 1);
+const PrDrawList* prDrawListFreeze(PrDrawList* list) {
+    DrawRecording* r = recordingOf(list);
+    PR_ASSERT(r->open.count == 1);
     uint32_t end = r->used;
     uint32_t resourceCount = r->resources.count;
     uint32_t awaitedCount = r->awaited.count;
     uint32_t resourceBytes = uint32_t(sizeof(DrawResource)) * resourceCount;
     uint32_t awaitedBytes = uint32_t(sizeof(PrDrawAwaited)) * awaitedCount;
-    // A picture that embeds none reaches itself alone, which it knows without a sample.
+    // A list that embeds none reaches itself alone, which it knows without a sample.
     uint64_t id = drawNextId();
     uint64_t distinct = r->ownItems;
     if (r->reach.count != 0) {
@@ -1303,58 +1302,47 @@ PrDrawPicture* prDrawRecorderFinish(PrDrawRecorder* recorder) {
     prMemCopy(r->data + end + resourceBytes, r->awaited.data, awaitedBytes);
     prMemCopy(r->data + end + resourceBytes + awaitedBytes, r->reach.data, reachBytes);
     r->used = end + resourceBytes + awaitedBytes + reachBytes;
-    PrDrawPicture* picture = reinterpret_cast<PrDrawPicture*>(r->data);
-    picture->references.storeRelaxed(1);
-    picture->end = end;
-    picture->id = id;
-    picture->facts = r->open.data[0].children;
-    picture->resourceCount = resourceCount;
-    picture->capacity = r->capacity;
-    picture->awaitedCount = awaitedCount;
-    picture->depth = r->deepest;
-    picture->walkItems = r->walkItems;
-    picture->distinctItems = distinct;
-    picture->reachCount = r->reach.count;
-    picture->keyed.storeRelaxed(nullptr);
-    // The picture takes the block, and the next picture starts in a block of its own.
-    r->nextCapacity = r->used;
-    r->data = nullptr;
-    r->capacity = 0;
-    r->used = 0;
-    r->fixups.clear();
-    r->resources.clear();
-    r->awaited.clear();
-    r->open.clear();
-    r->lastBrush = 0;
-    r->lastStroke = 0;
-    r->deepest = 0;
-    r->walkItems = 0;
-    r->ownItems = 0;
-    r->reach.clear();
-    r->begun = false;
-    return picture;
+    // A frozen list keeps only what it holds, as long as it lives.
+    if (r->used != r->capacity)
+        resize(r, r->used);
+    list->data = r->data;
+    list->end = end;
+    list->capacity = r->capacity;
+    list->id = id;
+    list->facts = r->open.data[0].children;
+    list->resourceCount = resourceCount;
+    list->awaitedCount = awaitedCount;
+    list->depth = r->deepest;
+    list->reachCount = r->reach.count;
+    list->walkItems = r->walkItems;
+    list->distinctItems = distinct;
+    list->keyed.storeRelaxed(nullptr);
+    // The list takes the block and the references.
+    list->recording = nullptr;
+    freeRecording(r);
+    return list;
 }
 
-uint32_t prDrawRecorderDepth(const PrDrawRecorder* recorder) {
-    return recorder->open.count != 0 ? recorder->open.count - 1 : 0;
+uint32_t prDrawListOpenScopes(const PrDrawList* list) {
+    PR_ASSERT(list->recording != nullptr);
+    return list->recording->open.count - 1;
 }
 
-uint32_t prDrawPictureDepth(const PrDrawPicture* picture) {
-    return picture->depth;
+uint32_t prDrawListDepth(const PrDrawList* list) {
+    return list->depth;
 }
 
-uint64_t prDrawPictureWalkItems(const PrDrawPicture* picture) {
-    return picture->walkItems;
+uint64_t prDrawListWalkItems(const PrDrawList* list) {
+    return list->walkItems;
 }
 
-uint64_t prDrawPictureDistinctItems(const PrDrawPicture* picture) {
-    return picture->distinctItems;
+uint64_t prDrawListDistinctItems(const PrDrawList* list) {
+    return list->distinctItems;
 }
 
-void prDrawShape(PrDrawRecorder* recorder, PrDrawGeometry geometry, PrDrawPaint paint) {
-    DrawRecorder* r = recorder;
+void prDrawShape(PrDrawList* list, PrDrawGeometry geometry, PrDrawPaint paint) {
+    DrawRecording* r = recordingOf(list);
     const PrDrawGeometry& g = geometry;
-    PR_ASSERT(r->begun);
     PR_ASSERT(g.kind != PrDrawGeometryKind_Line || paint.stroke != nullptr);
     if (g.kind == PrDrawGeometryKind_Polyline && (g.polyline->pointCount == 0 || g.polyline->contourCount == 0))
         return;
@@ -1372,9 +1360,8 @@ void prDrawShape(PrDrawRecorder* recorder, PrDrawGeometry geometry, PrDrawPaint 
     finishLeaf(r, w);
 }
 
-void prDrawGlyphs(PrDrawRecorder* recorder, const PrFontGlyphRun* run, PrVec2 origin, PrDrawPaint paint) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun);
+void prDrawGlyphs(PrDrawList* list, const PrFontGlyphRun* run, PrVec2 origin, PrDrawPaint paint) {
+    DrawRecording* r = recordingOf(list);
     if (run->glyphCount == 0 || !(run->size > 0) || !prF32IsFinite(run->size))
         return;
     if (paint.stroke != nullptr && !(paint.stroke->shape.width > 0))
@@ -1442,9 +1429,8 @@ void prDrawGlyphs(PrDrawRecorder* recorder, const PrFontGlyphRun* run, PrVec2 or
     finishLeaf(r, w);
 }
 
-void prDrawBorder(PrDrawRecorder* recorder, const PrDrawBorder* border, PrDrawPaint paint) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun);
+void prDrawBorder(PrDrawList* list, const PrDrawBorder* border, PrDrawPaint paint) {
+    DrawRecording* r = recordingOf(list);
     bool paints = false;
     for (const PrDrawBorderSide& side : border->sides) {
         bool colored = prFloat16ToFloat(side.color.a) > 0;
@@ -1479,9 +1465,9 @@ void prDrawBorder(PrDrawRecorder* recorder, const PrDrawBorder* border, PrDrawPa
     finishLeaf(r, w);
 }
 
-void prDrawShadow(PrDrawRecorder* recorder, const PrDrawShadow* shadow, PrDrawPaint paint) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun && paint.stroke == nullptr);
+void prDrawShadow(PrDrawList* list, const PrDrawShadow* shadow, PrDrawPaint paint) {
+    DrawRecording* r = recordingOf(list);
+    PR_ASSERT(paint.stroke == nullptr);
     PaintPlan plan{};
     if (prRectIsEmpty(shadow->shape.rect) || !planPaint(r, paint, &plan))
         return;
@@ -1493,9 +1479,9 @@ void prDrawShadow(PrDrawRecorder* recorder, const PrDrawShadow* shadow, PrDrawPa
     finishLeaf(r, w);
 }
 
-void prDrawDecoration(PrDrawRecorder* recorder, const PrDrawDecoration* decoration, PrDrawPaint paint) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun && paint.stroke == nullptr);
+void prDrawDecoration(PrDrawList* list, const PrDrawDecoration* decoration, PrDrawPaint paint) {
+    DrawRecording* r = recordingOf(list);
+    PR_ASSERT(paint.stroke == nullptr);
     PaintPlan plan{};
     if (!(decoration->length > 0 && decoration->thickness > 0) || !planPaint(r, paint, &plan))
         return;
@@ -1507,9 +1493,9 @@ void prDrawDecoration(PrDrawRecorder* recorder, const PrDrawDecoration* decorati
     finishLeaf(r, w);
 }
 
-void prDrawImage(PrDrawRecorder* recorder, const PrDrawImageDraw* image, PrDrawPaint paint) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun && paint.brush == nullptr && paint.stroke == nullptr);
+void prDrawImage(PrDrawList* list, const PrDrawImageDraw* image, PrDrawPaint paint) {
+    DrawRecording* r = recordingOf(list);
+    PR_ASSERT(paint.brush == nullptr && paint.stroke == nullptr);
     PaintPlan plan{};
     if (!prDrawSourceIsValid(image->source) || prRectIsEmpty(image->destination) || !planPaint(r, paint, &plan))
         return;
@@ -1528,9 +1514,8 @@ void prDrawImage(PrDrawRecorder* recorder, const PrDrawImageDraw* image, PrDrawP
     finishLeaf(r, w);
 }
 
-void prDrawPixels(PrDrawRecorder* recorder, PrDrawSource source, PrIVec2 origin) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun);
+void prDrawPixels(PrDrawList* list, PrDrawSource source, PrIVec2 origin) {
+    DrawRecording* r = recordingOf(list);
     if (!prDrawSourceIsValid(source))
         return;
     PR_ASSERT(source.kind == PrDrawSourceKind_Texture);
@@ -1543,44 +1528,44 @@ void prDrawPixels(PrDrawRecorder* recorder, PrDrawSource source, PrIVec2 origin)
     finishLeaf(r, w);
 }
 
-void prDrawEmbed(PrDrawRecorder* recorder, const PrDrawPicture* picture, PrDVec2 offset) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun);
-    // The embed nests the picture's scopes one deeper than those open.
-    uint32_t depth = top(r).depth + 1 + picture->depth;
-    if (!drawFactsHold(picture->facts) || depth > uint32_t(kPrDrawMaxDepth))
+void prDrawEmbed(PrDrawList* list, const PrDrawList* embedded, PrDVec2 offset) {
+    DrawRecording* r = recordingOf(list);
+    PR_ASSERT(embedded->recording == nullptr);
+    // The embed nests the embedded list's scopes one deeper than those open.
+    uint32_t depth = top(r).depth + 1 + embedded->depth;
+    if (!drawFactsHold(embedded->facts) || depth > uint32_t(kPrDrawMaxDepth))
         return;
-    // The walk may visit what the picture reaches, with what it embeds already and its own items and the embed's, at
-    // most kPrDrawMaxWalkRepeat times over.
+    // The walk may visit what the embedded list reaches, with what it embeds already and its own items and the embed's,
+    // at most kPrDrawMaxWalkRepeat times over.
     DrawReach kept[kDrawReachKept];
     uint32_t keptCount = r->reach.count;
     prMemCopy(kept, r->reach.data, sizeof(DrawReach) * keptCount);
-    reachMerge(r->reach, picture);
+    reachMerge(r->reach, embedded);
     uint64_t distinct = reachEstimate(r->reach) + r->ownItems + 1;
-    uint64_t walked = r->walkItems + 1 + picture->walkItems;
+    uint64_t walked = r->walkItems + 1 + embedded->walkItems;
     uint64_t most = uint64_t(kPrDrawMaxWalkItems);
     if (distinct > ~uint64_t(0) / kPrDrawMaxWalkRepeat)
         most = ~uint64_t(0);
     else if (distinct * kPrDrawMaxWalkRepeat > most)
         most = distinct * kPrDrawMaxWalkRepeat;
-    if (walked > most || walked < picture->walkItems) {
+    if (walked > most || walked < embedded->walkItems) {
         r->reach.count = keptCount;
         prMemCopy(r->reach.data, kept, sizeof(DrawReach) * keptCount);
         return;
     }
     r->deepest = !top(r).over && depth > r->deepest ? depth : r->deepest;
-    r->walkItems += picture->walkItems;
+    r->walkItems += embedded->walkItems;
     Writer w = beginRecord(r, PrDrawItemKind_Embed, align8(sizeof(PrDrawRecord)) + align8(sizeof(PrDrawItemEmbedDraw)));
-    *w.place<PrDrawItemEmbedDraw>() = PrDrawItemEmbedDraw{.picture = picture, .offset = offset};
-    prDrawPictureRetain(picture);
-    hold(r, releasePicture, picture);
-    awaitPicture(r, picture);
+    *w.place<PrDrawItemEmbedDraw>() = PrDrawItemEmbedDraw{.list = embedded, .offset = offset};
+    prDrawListRetain(embedded);
+    hold(r, releaseList, embedded);
+    awaitList(r, embedded);
     finishLeaf(r, w);
 }
 
-void prDrawSlot(PrDrawRecorder* recorder, uint64_t key, PrRect bounds) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun && key != 0);
+void prDrawSlot(PrDrawList* list, uint64_t key, PrRect bounds) {
+    DrawRecording* r = recordingOf(list);
+    PR_ASSERT(key != 0);
     if (prRectIsEmpty(bounds))
         return;
     Writer w = beginRecord(r, PrDrawItemKind_Slot, align8(sizeof(PrDrawRecord)) + align8(sizeof(PrDrawItemSlotDraw)));
@@ -1588,9 +1573,9 @@ void prDrawSlot(PrDrawRecorder* recorder, uint64_t key, PrRect bounds) {
     finishLeaf(r, w);
 }
 
-void prDrawRegion(PrDrawRecorder* recorder, uint64_t key, PrDrawGeometry geometry) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun && key != 0);
+void prDrawRegion(PrDrawList* list, uint64_t key, PrDrawGeometry geometry) {
+    DrawRecording* r = recordingOf(list);
+    PR_ASSERT(key != 0);
     if (geometry.kind == PrDrawGeometryKind_Polyline &&
             (geometry.polyline->pointCount == 0 || geometry.polyline->contourCount == 0))
         return;
@@ -1605,22 +1590,21 @@ void prDrawRegion(PrDrawRecorder* recorder, uint64_t key, PrDrawGeometry geometr
     finishLeaf(r, w);
 }
 
-void prDrawAwait(PrDrawRecorder* recorder, const PrTextureSource* source, PrTextureCacheAsk ask) {
-    PR_ASSERT(recorder->begun);
-    await(recorder, PrDrawAwaited{.source = source, .ask = ask});
+void prDrawAwait(PrDrawList* list, const PrTextureSource* source, PrTextureCacheAsk ask) {
+    recordingOf(list);
+    await(recordingOf(list), PrDrawAwaited{.source = source, .ask = ask});
 }
 
-PrTextureCacheState prDrawRealize(PrDrawRecorder* recorder, PrTextureCache* cache, const PrTextureSource* source,
+PrTextureCacheState prDrawRealize(PrDrawList* list, PrTextureCache* cache, const PrTextureSource* source,
         PrTextureCacheAsk ask, const PrTexture* PR_NULLABLE* PR_NONNULL out) {
     PrTextureCacheState state = prTextureCacheRealize(cache, source, ask, out);
     if (state == PrTextureCacheState_Pending || state == PrTextureCacheState_Partial)
-        prDrawAwait(recorder, source, ask);
+        prDrawAwait(list, source, ask);
     return state;
 }
 
-void prDrawPushTransform(PrDrawRecorder* recorder, PrDrawTransform transform) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun);
+void prDrawPushTransform(PrDrawList* list, PrDrawTransform transform) {
+    DrawRecording* r = recordingOf(list);
     const PrDAffine2& a = transform.affine;
     if (transform.snap == 0 && a.a == 1 && a.b == 0 && a.c == 0 && a.d == 1 && a.e == 0 && a.f == 0) {
         openScope(r, kDrawNoRecord, false);
@@ -1631,9 +1615,8 @@ void prDrawPushTransform(PrDrawRecorder* recorder, PrDrawTransform transform) {
     openScope(r, w.start, false);
 }
 
-void prDrawPushClip(PrDrawRecorder* recorder, PrDrawClip clip) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun);
+void prDrawPushClip(PrDrawList* list, PrDrawClip clip) {
+    DrawRecording* r = recordingOf(list);
     PR_ASSERT(!clip.target || clip.geometry.kind == PrDrawGeometryKind_Rect);
     PrDrawClip normal = drawClipNormalize(clip);
     Writer w = beginScope(r, PrDrawItemKind_Clip, inlineGeometryBytes(normal.geometry));
@@ -1644,30 +1627,30 @@ void prDrawPushClip(PrDrawRecorder* recorder, PrDrawClip clip) {
     openScope(r, w.start, false);
 }
 
-void prDrawPushLayer(PrDrawRecorder* recorder, const PrDrawLayer* layer) {
+void prDrawPushLayer(PrDrawList* list, const PrDrawLayer* layer) {
     PR_ASSERT(layer->projection == nullptr || layer->key != 0 || !prRectIsEmpty(layer->bounds));
-    openLayer(recorder, layer);
+    openLayer(recordingOf(list), layer);
 }
 
-void prDrawPushScroll(PrDrawRecorder* recorder, uint64_t key, PrRect range) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun && key != 0);
+void prDrawPushScroll(PrDrawList* list, uint64_t key, PrRect range) {
+    DrawRecording* r = recordingOf(list);
+    PR_ASSERT(key != 0);
     Writer w = beginScope(r, PrDrawItemKind_Scroll, align8(sizeof(PrDrawItemScrollValue)));
     *w.place<PrDrawItemScrollValue>() = PrDrawItemScrollValue{.key = key, .range = range};
     openScope(r, w.start, false);
 }
 
-void prDrawPushMark(PrDrawRecorder* recorder, uint64_t key) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun && key != 0);
+void prDrawPushMark(PrDrawList* list, uint64_t key) {
+    DrawRecording* r = recordingOf(list);
+    PR_ASSERT(key != 0);
     Writer w = beginScope(r, PrDrawItemKind_Mark, align8(sizeof(uint64_t)));
     *w.place<uint64_t>() = key;
     openScope(r, w.start, false);
 }
 
-void prDrawPop(PrDrawRecorder* recorder) {
-    DrawRecorder* r = recorder;
-    PR_ASSERT(r->begun && r->open.count > 1);
+void prDrawPop(PrDrawList* list) {
+    DrawRecording* r = recordingOf(list);
+    PR_ASSERT(r->open.count > 1);
     if (r->open.count <= 1)
         return;
     DrawOpenScope open = r->open.last();
@@ -1676,7 +1659,7 @@ void prDrawPop(PrDrawRecorder* recorder) {
         drawFactsMerge(top(r).children, open.children);
         return;
     }
-    // A scope deeper than a picture nests records nothing.
+    // A scope deeper than a list nests records nothing.
     if (open.over) {
         removeScope(r, open);
         return;
@@ -1684,9 +1667,9 @@ void prDrawPop(PrDrawRecorder* recorder) {
     PrDrawRecord* record = reinterpret_cast<PrDrawRecord*>(r->data + open.record);
     PrDrawItem item{record};
     PrDrawRecordScope* scope = static_cast<PrDrawRecordScope*>(const_cast<void*>(prDrawItemPayload(item)));
-    const PrDrawPictureFacts& children = open.children;
+    const PrDrawListFacts& children = open.children;
     bool empty = scope->children == r->used - open.record;
-    PrDrawPictureFacts facts = children;
+    PrDrawListFacts facts = children;
     bool remove = empty;
     switch (record->kind) {
         case PrDrawItemKind_Transform:
@@ -1702,7 +1685,7 @@ void prDrawPop(PrDrawRecorder* recorder) {
             remove = remove || !drawFactsHold(facts);
             break;
         case PrDrawItemKind_Layer: {
-            // The record is the recorder's, and nothing has read it yet.
+            // The record is the list's, and nothing has read it yet.
             PrDrawLayer& layer = *const_cast<PrDrawLayer*>(&(*prDrawItemLayer(item)));
             bool unboundedOperator = prDrawCompositeIsUnbounded(layer.composite);
             bool inKnockout = top(r).knockout;
@@ -1720,7 +1703,7 @@ void prDrawPop(PrDrawRecorder* recorder) {
             break;
         }
         case PrDrawItemKind_Mark:
-            facts.flags |= PrDrawPictureFlag_Marks;
+            facts.flags |= PrDrawListFlag_Marks;
             remove = remove || !drawFactsHold(facts);
             break;
         default:
@@ -1735,30 +1718,39 @@ void prDrawPop(PrDrawRecorder* recorder) {
     drawFactsMerge(top(r).children, facts);
 }
 
-void prDrawPictureRetain(const PrDrawPicture* picture) {
-    picture->references.fetchAdd(1);
+void prDrawListRetain(const PrDrawList* list) {
+    list->references.fetchAdd(1);
 }
 
-void prDrawPictureRelease(const PrDrawPicture* PR_NULLABLE picture) {
-    if (picture == nullptr || picture->references.fetchSub(1) != 1)
+void prDrawListRelease(const PrDrawList* PR_NULLABLE list) {
+    if (list == nullptr || list->references.fetchSub(1) != 1)
         return;
-    const uint8_t* start = reinterpret_cast<const uint8_t*>(picture);
-    drawResourcesRelease(reinterpret_cast<const DrawResource*>(start + picture->end), picture->resourceCount);
-    releaseAwaited(awaitedOf(picture), picture->awaitedCount);
-    drawKeyedIndexDestroy(picture->keyed.load());
-    prMemoryFree(const_cast<PrDrawPicture*>(picture));
+    PrDrawList* freed = const_cast<PrDrawList*>(list);
+    if (freed->recording != nullptr) {
+        // A list released while it is recorded lets go of what it recorded.
+        DrawRecording* r = freed->recording;
+        discard(r);
+        prMemoryFree(r->data);
+        freeRecording(r);
+    } else {
+        drawResourcesRelease(reinterpret_cast<const DrawResource*>(list->data + list->end), list->resourceCount);
+        releaseAwaited(awaitedOf(list), list->awaitedCount);
+        drawKeyedIndexDestroy(list->keyed.load());
+        prMemoryFree(const_cast<uint8_t*>(list->data));
+    }
+    prMemoryFree(freed);
 }
 
-uint64_t prDrawPictureId(const PrDrawPicture* picture) {
-    return picture->id;
+uint64_t prDrawListId(const PrDrawList* list) {
+    return list->id;
 }
 
-PrDrawPictureFacts prDrawPictureFacts(const PrDrawPicture* picture) {
-    return picture->facts;
+PrDrawListFacts prDrawListFacts(const PrDrawList* list) {
+    return list->facts;
 }
 
-bool prDrawPictureMisses(const PrDrawPicture* picture, PrAffine2 transform, PrRect clip) {
-    const PrDrawPictureFacts& facts = picture->facts;
+bool prDrawListMisses(const PrDrawList* list, PrAffine2 transform, PrRect clip) {
+    const PrDrawListFacts& facts = list->facts;
     if (facts.unbounded)
         return false;
     if (prRectIsEmpty(facts.bounds) || prRectIsEmpty(clip))
@@ -1772,21 +1764,21 @@ bool prDrawPictureMisses(const PrDrawPicture* picture, PrAffine2 transform, PrRe
         mapped.top - reach >= clip.bottom;
 }
 
-uint32_t prDrawPictureAwaitedCount(const PrDrawPicture* picture) {
-    return picture->awaitedCount;
+uint32_t prDrawListAwaitedCount(const PrDrawList* list) {
+    return list->awaitedCount;
 }
 
-PrDrawAwaited prDrawPictureAwaited(const PrDrawPicture* picture, uint32_t index) {
-    PR_ASSERT(index < picture->awaitedCount);
-    return awaitedOf(picture)[index];
+PrDrawAwaited prDrawListAwaited(const PrDrawList* list, uint32_t index) {
+    PR_ASSERT(index < list->awaitedCount);
+    return awaitedOf(list)[index];
 }
 
-size_t prDrawPictureBytes(const PrDrawPicture* picture) {
-    return picture->capacity;
+size_t prDrawListBytes(const PrDrawList* list) {
+    return list->capacity;
 }
 
-PrRawString prDrawPictureDump(const PrDrawPicture* picture) {
+PrRawString prDrawListDump(const PrDrawList* list) {
     PrRawString out = prRawStringEmpty();
-    dumpItems(&out, prDrawPictureItems(picture), 0);
+    dumpItems(&out, prDrawListItems(list), 0);
     return out;
 }

@@ -258,10 +258,10 @@ void prDrawFilterBuilderDestroy(PrDrawFilterBuilder* PR_NULLABLE builder);
 void prDrawFilterBuilderSetRegion(PrDrawFilterBuilder* builder, PrRect region);
 
 // Copies the node, and the data that it points to, into the graph, and returns the node's index. The graph holds a
-// reference to each picture and texture that the node draws. The node's inputs must name earlier nodes or the graph's
-// own inputs, and its enumerations must hold valid members. A size below zero, such as a sigma or a radius, is treated
-// as zero. A node that has a parameter that is not finite, an empty tile, a source that is not valid
-// (prDrawSourceIsValid) or a kernel wider or taller than kPrDrawConvolutionMaxExtent produces transparent black.
+// reference to each list and texture that the node draws. The node's inputs must name earlier nodes or the graph's own
+// inputs, and its enumerations must hold valid members. A size below zero, such as a sigma or a radius, is treated as
+// zero. A node that has a parameter that is not finite, an empty tile, a source that is not valid (prDrawSourceIsValid)
+// or a kernel wider or taller than kPrDrawConvolutionMaxExtent produces transparent black.
 PrDrawFilterInput prDrawFilterBuilderAdd(PrDrawFilterBuilder* builder, const PrDrawFilterNode* node);
 
 // Creates a filter with one reference from the nodes added so far, with the last node as the result. At least one node

@@ -248,7 +248,7 @@ struct Source {
     uint32_t channels;              // a plane's samples a texel, or zero for the texture's colors
     PrRect tile;
     PrVec2 scale;                   // texels per unit of brush space
-    PrVec2 pointScale;              // a plane's texels per texel of the picture
+    PrVec2 pointScale;              // a plane's texels per texel of the list
     PrVec2 shift;
     float originX;
     float originY;
@@ -723,7 +723,7 @@ void sampleLevel(const Source& s, const LevelOf& at, Filter filter, const Points
 }
 
 // Samples a level of a picture of Y'CbCr: its planes, each as an image is, then converted, since conversion is affine
-// and so commutes with filtering. The picture is opaque where its luma covers.
+// and so commutes with filtering. The list is opaque where its luma covers.
 void sampleYcbcr(const Source& s, Filter filter, const Points& p, Highp::V (&out)[4]) {
     const DrawCpuTexture& t = *s.texture;
     Highp::V y[4];

@@ -19,7 +19,7 @@
 #include "pr/app.h"
 #include "pr/base.h"
 #include "pr/color.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/font_set.h"
 #include "pr/geom.h"
 #include "pr/layout_animation.h"
@@ -186,12 +186,12 @@ PrUiImage prUiImageDefault(const PrTextureSource* source);
 // it as it does any element. The element retains the image while it shows it.
 PrLayoutNode prUiBuilderImage(PrUiBuilder* builder, PrLayoutNode parent, PrUiImage image, PrUiKey key);
 
-// What a drawing element draws. `record` records it with `recorder`, in px from the top left of the element's content
-// box, as a canvas draws. `revision` is the identity of what it draws, which the caller changes whenever the drawing
-// would draw something else, or 0 for a drawing that records in every round.
+// What a drawing element draws. `record` records it with `list`, in px from the top left of the element's content box,
+// as a canvas draws. `revision` is the identity of what it draws, which the caller changes whenever the drawing would
+// draw something else, or 0 for a drawing that records in every round.
 typedef struct PrUiDrawing {
     uint64_t revision;
-    void (*record)(void* PR_NULLABLE context, PrDrawRecorder* recorder);
+    void (*record)(void* PR_NULLABLE context, PrDrawList* list);
     void* PR_NULLABLE context;
 } PrUiDrawing;
 

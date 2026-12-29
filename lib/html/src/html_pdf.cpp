@@ -11,7 +11,7 @@
 #include "pr/css_intersection_observer.h"
 #include "pr/css_presentation.h"
 #include "pr/css_view.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/float.h"
 #include "pr/mem.h"
 #include "pr/mime.h"
@@ -71,12 +71,12 @@ void release(HtmlPdfDocument* PR_NULLABLE pdf) {
     if (pdf == nullptr || pdf->references.fetchSub(1) != 1)
         return;
     for (uint32_t i = 0; i < pdf->pageCount; ++i) {
-        prDrawPictureRelease(pdf->pages[i].recording);
+        prDrawListRelease(pdf->pages[i].recording);
         pdf->pages[i].highlight.reset();
         prMutexReset(&pdf->pages[i].lock);
     }
     for (const HtmlPdfThumbnail& thumbnail : pdf->thumbnails)
-        prDrawPictureRelease(thumbnail.recording);
+        prDrawListRelease(thumbnail.recording);
     pdf->thumbnails.reset();
     prMutexReset(&pdf->thumbnailLock);
     prMemoryFree(pdf->pages);
@@ -86,41 +86,39 @@ void release(HtmlPdfDocument* PR_NULLABLE pdf) {
 }
 
 // Records the page's content in its space, as a reader shows it over white paper.
-const PrDrawPicture* record(const HtmlPdfPage* page) {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+const PrDrawList* record(const HtmlPdfPage* page) {
+    PrDrawList* list = prDrawListCreate();
     PrPdfDrawOptions options = prPdfDrawOptionsDefault();
     options.codec = page->pdf->codec;
     options.textures = page->pdf->textures;
-    prPdfPageDraw(page->pdf->document, page->index, &options, recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
-    return picture;
+    prPdfPageDraw(page->pdf->document, page->index, &options, list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    return frozen;
 }
 
 // Draws the page at `extent` (PrLayoutPaintFn), from its recording, which is made at the first paint and again once it
 // awaits an image, which the paint after the image's arrival then draws, and the selection's highlight over it. The
 // highlight multiplies what the page shows beneath it, so that text stays as dark as it is.
-void paintPage(void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
+void paintPage(void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
     HtmlPdfPage* page = static_cast<HtmlPdfPage*>(context);
     if (page->extent.x <= 0 || page->extent.y <= 0)
         return;
     prMutexLock(&page->lock);
-    if (page->recording == nullptr || prDrawPictureAwaitedCount(page->recording) != 0) {
-        prDrawPictureRelease(page->recording);
+    if (page->recording == nullptr || prDrawListAwaitedCount(page->recording) != 0) {
+        prDrawListRelease(page->recording);
         page->recording = record(page);
     }
-    const PrDrawPicture* recording = page->recording;
-    prDrawPictureRetain(recording);
+    const PrDrawList* recording = page->recording;
+    prDrawListRetain(recording);
     PrAffine2 scale = prAffine2Scale(PrVec2{extent.x / page->extent.x, extent.y / page->extent.y});
-    prDrawPushTransform(recorder, PrDrawTransform{.affine = prDAffine2FromAffine2(scale)});
-    prDrawEmbed(recorder, recording, PrDVec2{0, 0});
+    prDrawPushTransform(list, PrDrawTransform{.affine = prDAffine2FromAffine2(scale)});
+    prDrawEmbed(list, recording, PrDVec2{0, 0});
     PrDrawPaint paint{.color = page->highlightColor, .blendMode = PrDrawBlendMode_Multiply};
     for (PrRect rect : page->highlight)
-        prDrawShape(recorder, prDrawGeometryRect(rect), paint);
+        prDrawShape(list, prDrawGeometryRect(rect), paint);
     prMutexUnlock(&page->lock);
-    prDrawPop(recorder);
-    prDrawPictureRelease(recording);
+    prDrawPop(list);
+    prDrawListRelease(recording);
 }
 
 void painterRetain(void* PR_NULLABLE context) {
@@ -161,7 +159,7 @@ void showPage(PrDomElement* element, bool near) {
         prLayoutPainterRetain(state->vector);
     } else {
         prMutexLock(&page->lock);
-        prDrawPictureRelease(page->recording);
+        prDrawListRelease(page->recording);
         page->recording = nullptr;
         prMutexUnlock(&page->lock);
     }
@@ -368,7 +366,7 @@ bool isCurrent(const HtmlPdfDocument* pdf, const HtmlPdfThumbnail& thumbnail) {
     if (textures == nullptr)
         return true;
     return thumbnail.generation == prTextureCacheGeneration(textures) &&
-        (prDrawPictureAwaitedCount(thumbnail.recording) == 0 || thumbnail.arrivals == prTextureCacheArrivals(textures));
+        (prDrawListAwaitedCount(thumbnail.recording) == 0 || thumbnail.arrivals == prTextureCacheArrivals(textures));
 }
 
 // Returns the viewer of the window, if its document is a PDF viewer's that shows a PDF.
@@ -734,16 +732,16 @@ const PrPdfDocument* prHtmlPdfDocument(const PrHtmlPdf* pdf) {
     return pdf->document;
 }
 
-const PrDrawPicture* PR_NULLABLE prHtmlPdfThumbnail(PrHtmlPdf* pdf, uint32_t index, bool* current) {
+const PrDrawList* PR_NULLABLE prHtmlPdfThumbnail(PrHtmlPdf* pdf, uint32_t index, bool* current) {
     PR_ASSERT(index < pdf->pageCount);
     prMutexLock(&pdf->thumbnailLock);
     HtmlPdfThumbnail* thumbnail = thumbnailOf(pdf, index);
-    const PrDrawPicture* recording = nullptr;
+    const PrDrawList* recording = nullptr;
     *current = false;
     if (thumbnail != nullptr) {
         thumbnail->used = ++pdf->thumbnailAsks;
         recording = thumbnail->recording;
-        prDrawPictureRetain(recording);
+        prDrawListRetain(recording);
         *current = isCurrent(pdf, *thumbnail);
     }
     prMutexUnlock(&pdf->thumbnailLock);
@@ -769,14 +767,14 @@ void prHtmlPdfThumbnailDraw(PrHtmlPdf* pdf, uint32_t index) {
     }
     HtmlPdfPage& page = pdf->pages[index];
     prMutexLock(&page.lock);
-    if (page.recording != nullptr && prDrawPictureAwaitedCount(page.recording) == 0) {
+    if (page.recording != nullptr && prDrawListAwaitedCount(page.recording) == 0) {
         made.recording = page.recording;
-        prDrawPictureRetain(made.recording);
+        prDrawListRetain(made.recording);
     }
     prMutexUnlock(&page.lock);
     if (made.recording == nullptr)
         made.recording = record(&page);
-    const PrDrawPicture* replaced = nullptr;
+    const PrDrawList* replaced = nullptr;
     prMutexLock(&pdf->thumbnailLock);
     made.used = ++pdf->thumbnailAsks;
     // Another thread may have drawn the page meanwhile, whose recording this one replaces. Otherwise the recording
@@ -796,7 +794,7 @@ void prHtmlPdfThumbnailDraw(PrHtmlPdf* pdf, uint32_t index) {
         *slot = made;
     }
     prMutexUnlock(&pdf->thumbnailLock);
-    prDrawPictureRelease(replaced);
+    prDrawListRelease(replaced);
 }
 
 PR_ASSUME_NONNULL_END

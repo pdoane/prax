@@ -911,7 +911,7 @@ TEST_CASE("draw gpu: an image of Y'CbCr draws as the picture's RGB, in its plane
         PrGpuTextureRegion chromaRegion = prGpuTextureRegion2d({0, 0}, {4, 4});
         chromaRegion.plane = 1;
         prGpuTextureUpload(device, picture, &chromaRegion, chroma, 8, 0);
-        // The same picture converted on the CPU, as opaque RGB texels.
+        // The same list converted on the CPU, as opaque RGB texels.
         float matrix[12];
         prColorYcbcrMatrix(&ycbcr, 8, matrix);
         uint8_t texels[8 * 8 * 4];
@@ -952,7 +952,7 @@ TEST_CASE("draw gpu: an image of Y'CbCr draws as the picture's RGB, in its plane
             CHECK(drawsOf(stats, "image") == 1);
             Array<uint8_t> expected = draw(planImage(rgb, {8, 8}, PrTextureAlpha_None), sampling);
             CHECK(maxDifference(drawn, expected) <= 2);
-            // The picture's color shows: luma alone would leave the pixels gray.
+            // The list's color shows: luma alone would leave the pixels gray.
             const uint8_t* middle = pixelAt(drawn, extent, 32, 16);
             CHECK(middle[0] != middle[2]);
         }

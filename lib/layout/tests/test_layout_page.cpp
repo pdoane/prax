@@ -2,7 +2,7 @@
 // 400 px, unless a case says otherwise.
 
 #include "pr/array.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/layout_page.h"
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
@@ -73,7 +73,7 @@ struct Book {
         prLayoutNodeSetNaturalSize(f.tree, node, natural(100, height));
         PrLayoutContent red = solid(PrColor{1, 0, 0, 1}, 100, height);
         prLayoutNodeSetContent(f.tree, node, &red);
-        prDrawPictureRelease(red.picture);
+        prDrawListRelease(red.list);
         return node;
     }
 
@@ -112,7 +112,7 @@ struct Book {
 };
 
 // Adds to `count` the items that a consumer walks of `items` in `space`, within `clip`, a rectangle in target pixels.
-// Like every consumer, it skips a picture that misses the clip (prDrawPictureMisses).
+// Like every consumer, it skips a list that misses the clip (prDrawListMisses).
 void countDrawn(PrDrawItems items, const PrDrawPlace& space, PrRect clip, uint32_t& count) {
     PrAffine2 affine = prAffine2FromDAffine2(space.transform);
     for (PrDrawItem item : items) {
@@ -138,8 +138,8 @@ void countDrawn(PrDrawItems items, const PrDrawPlace& space, PrRect clip, uint32
             case PrDrawItemKind_Embed: {
                 const PrDrawItemEmbedDraw& embed = *prDrawItemEmbed(item);
                 PrDrawPlace moved = prDrawPlaceMoved(&space, embed.offset);
-                if (!prDrawPictureMisses(embed.picture, prAffine2FromDAffine2(moved.transform), clip))
-                    countDrawn(prDrawPictureItems(embed.picture), moved, clip, count);
+                if (!prDrawListMisses(embed.list, prAffine2FromDAffine2(moved.transform), clip))
+                    countDrawn(prDrawListItems(embed.list), moved, clip, count);
                 break;
             }
             default:
@@ -150,11 +150,11 @@ void countDrawn(PrDrawItems items, const PrDrawPlace& space, PrRect clip, uint32
     }
 }
 
-// Returns the number of items that a consumer walks of a page's `picture`, through the pictures that it plays.
-uint32_t itemsDrawn(const PrDrawPicture* picture) {
+// Returns the number of items that a consumer walks of a page's `list`, through the lists that it plays.
+uint32_t itemsDrawn(const PrDrawList* list) {
     uint32_t count = 0;
     PrRect everywhere{-1e30f, -1e30f, 1e30f, 1e30f};
-    countDrawn(prDrawPictureItems(picture), prDrawPlaceFromDAffine2(PrDAffine2{1, 0, 0, 1, 0, 0}), everywhere, count);
+    countDrawn(prDrawListItems(list), prDrawPlaceFromDAffine2(PrDAffine2{1, 0, 0, 1, 0, 0}), everywhere, count);
     return count;
 }
 
@@ -379,7 +379,7 @@ TEST_CASE("the viewport stacks the sheets of pages, and a page paints its backgr
     prLayoutNodeSetNaturalSize(b.f.tree, wide, natural(100, 100));
     PrLayoutContent red = solid(PrColor{1, 0, 0, 1}, 100, 100);
     prLayoutNodeSetContent(b.f.tree, wide, &red);
-    prDrawPictureRelease(red.picture);
+    prDrawListRelease(red.list);
     b.box(350);
     b.f.layout(px(500, 600));
     REQUIRE(b.pages() == 2);
@@ -501,7 +501,7 @@ TEST_CASE("a long document lays out in work proportional to its content, and eac
     const uint32_t pages[] = {0u, b.pages() / 2, b.pages() - 1};
     for (uint32_t page : pages) {
         PrLayoutPlayer* player = prLayoutPlayerCreate();
-        uint32_t drawn = itemsDrawn(prLayoutTreePaintPage(b.f.tree, page, player).picture);
+        uint32_t drawn = itemsDrawn(prLayoutTreePaintPage(b.f.tree, page, player).list);
         prLayoutPlayerDestroy(player);
         if (page == 0)
             first = drawn;
@@ -586,7 +586,7 @@ TEST_CASE("a fixed box repeats on every page, at the same place in each page are
     prLayoutNodeSetNaturalSize(b.f.tree, fixed, natural(20, 20));
     PrLayoutContent green = solid(PrColor{0, 1, 0, 1}, 20, 20);
     prLayoutNodeSetContent(b.f.tree, fixed, &green);
-    prDrawPictureRelease(green.picture);
+    prDrawListRelease(green.list);
     for (int i = 0; i < 3; ++i)
         b.box(300);
     b.layout();
@@ -615,7 +615,7 @@ TEST_CASE("a fixed box that a later page holds repeats on the pages before it to
     prLayoutNodeSetNaturalSize(b.f.tree, fixed, natural(20, 20));
     PrLayoutContent green = solid(PrColor{0, 1, 0, 1}, 20, 20);
     prLayoutNodeSetContent(b.f.tree, fixed, &green);
-    prDrawPictureRelease(green.picture);
+    prDrawListRelease(green.list);
     b.layout();
     REQUIRE(b.pages() == 3);
     for (uint32_t index = 0; index < 3; ++index) {
@@ -776,7 +776,7 @@ TEST_CASE("a page paints the floats and the boxes out of flow on it") {
         prLayoutNodeSetNaturalSize(b.f.tree, node, natural(20, 20));
         PrLayoutContent content = solid(color, 20, 20);
         prLayoutNodeSetContent(b.f.tree, node, &content);
-        prDrawPictureRelease(content.picture);
+        prDrawListRelease(content.list);
         return node;
     };
     PrLayoutBoxStyle floating = block(20);
@@ -827,7 +827,7 @@ TEST_CASE("a box that clips and breaks across pages paints its content on each p
         prLayoutNodeSetNaturalSize(b.f.tree, node, natural(200, 100));
         PrLayoutContent red = solid(PrColor{1, 0, 0, 1}, 200, 100);
         prLayoutNodeSetContent(b.f.tree, node, &red);
-        prDrawPictureRelease(red.picture);
+        prDrawListRelease(red.list);
     }
     b.layout();
     REQUIRE(b.pages() == 2);

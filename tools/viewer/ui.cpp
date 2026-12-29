@@ -7,7 +7,7 @@
 #include "pr/app_application.h"
 #include "pr/app_display.h"
 #include "pr/draw_display.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_select.h"
 #include "pr/font_bundle.h"
 #include "pr/font_set.h"
@@ -85,8 +85,7 @@ struct Ui {
     PrDrawRenderer* renderer = nullptr;
     PrDrawFrame* frame = nullptr;
     PrDrawDisplay* display = nullptr;
-    PrDrawRecorder* recorder = nullptr;
-    const PrDrawPicture* PR_NULLABLE picture = nullptr;  // the picture that `frame` last prepared
+    const PrDrawList* PR_NULLABLE list = nullptr;        // the list that `frame` last prepared
     PrLayoutPlayer* player = nullptr;                    // plays the compositor's frames of the controls
     bool prepared = false;                               // `frame` holds the last prepare's plan
     std::vector<ShownImage> images;
@@ -866,7 +865,6 @@ Ui* uiCreate(const PrApp* app, PrGpuDevice* device, PrAppWindow* window) {
     ui->kit = prKitCreate(ui->ui, &theme);
     prDrawRendererCreateForDevice(device, nullptr, &ui->renderer);
     ui->frame = prDrawFrameCreate(ui->renderer);
-    ui->recorder = prDrawRecorderCreate();
     ui->player = prLayoutPlayerCreate();
     // The viewer is a Desktop application, whose panels and menus show in windows of their own, which present with the
     // controls' renderer.
@@ -883,8 +881,7 @@ void uiDestroy(Ui* ui) {
     prUiDestroy(ui->ui);
     prLayoutPlayerDestroy(ui->player);
     prDrawFrameDestroy(ui->frame);
-    prDrawPictureRelease(ui->picture);
-    prDrawRecorderDestroy(ui->recorder);
+    prDrawListRelease(ui->list);
     prDrawDisplayDestroy(ui->display);
     prDrawRendererDestroy(ui->renderer);
     prLayoutCompositorDestroy(ui->compositor);
@@ -993,51 +990,50 @@ void uiHighlight(Ui* ui, PrRect clip, PrRect rect) {
 }
 
 void uiPrepare(Ui* ui, PrGpuCommands* commands, PrUVec2 extent, PrPixelFormat format) {
-    PrDrawRecorder* recorder = ui->recorder;
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     double ratio = double(ui->pixelRatio);
-    prDrawPushTransform(recorder, PrDrawTransform{.affine = PrDAffine2{ratio, 0, 0, ratio, 0, 0}});
+    prDrawPushTransform(list, PrDrawTransform{.affine = PrDAffine2{ratio, 0, 0, ratio, 0, 0}});
     // The renders go first, so that a menu that opens over them covers them.
     for (const ShownImage& image : ui->images) {
         PrUVec2 size = prGpuTextureExtent(ui->device, image.texture);
         PrRect all{0, 0, float(size.x), float(size.y)};
-        // The picture holds the texture that wraps the render, which animates as the render is drawn again.
+        // The list holds the texture that wraps the render, which animates as the render is drawn again.
         PrTextureView view = prTextureViewWhole(ui->device, image.texture, PrTextureAlpha_Premultiplied);
         PrTexture* texture = prTextureCreate(ui->device, &view, PrTextureFlag_Animates);
         PrDrawSource source = prDrawSourceTexture(texture, all, 0);
         PrDrawSampling sampling = image.nearest ? PrDrawSampling_Nearest : PrDrawSampling_Linear;
-        prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(image.clip), .edges = PrDrawEdges_Aliased});
+        prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryRect(image.clip), .edges = PrDrawEdges_Aliased});
         PrDrawBrush brush = prDrawBrushImage(source, image.destination, sampling);
-        prDrawShape(recorder, prDrawGeometryRect(image.destination), PrDrawPaint{.brush = &brush});
-        prDrawPop(recorder);
+        prDrawShape(list, prDrawGeometryRect(image.destination), PrDrawPaint{.brush = &brush});
+        prDrawPop(list);
         prTextureRelease(texture);
     }
     // A highlight tints what it covers and outlines it, in the accent of the controls.
     for (const Highlight& highlight : ui->highlights) {
         PrDrawClip clip{.geometry = prDrawGeometryRect(highlight.clip), .edges = PrDrawEdges_Aliased};
-        prDrawPushClip(recorder, clip);
-        prDrawShape(recorder, prDrawGeometryRect(highlight.rect), PrDrawPaint{.color = PR_COLOR16(0.2f, 0.5f, 1, 0.18f)});
+        prDrawPushClip(list, clip);
+        prDrawShape(list, prDrawGeometryRect(highlight.rect), PrDrawPaint{.color = PR_COLOR16(0.2f, 0.5f, 1, 0.18f)});
         PrDrawStroke stroke = prDrawStrokeDefault();
         stroke.shape.width = 2 / ui->pixelRatio;
         stroke.align = PrDrawStrokeAlign_Inside;
-        prDrawShape(recorder, prDrawGeometryRect(highlight.rect),
+        prDrawShape(list, prDrawGeometryRect(highlight.rect),
             PrDrawPaint{.color = PR_COLOR16(0.2f, 0.5f, 1, 1), .stroke = &stroke});
-        prDrawPop(recorder);
+        prDrawPop(list);
     }
-    prDrawPop(recorder);
+    prDrawPop(list);
     // Draws the controls' scene, which the frame committed, over the renders at the display's pixel ratio.
     PrDrawPlay controls{};
     prLayoutCompositorPlay(ui->compositor, 0, prAffine2Scale(PrVec2{ui->pixelRatio, ui->pixelRatio}), ui->player,
         &controls);
-    if (controls.picture != nullptr)
-        prDrawEmbed(recorder, controls.picture, PrDVec2{0, 0});
-    // The frame names the picture that it last prepared until it prepares again.
-    const PrDrawPicture* last = ui->picture;
-    ui->picture = prDrawRecorderFinish(recorder);
+    if (controls.list != nullptr)
+        prDrawEmbed(list, controls.list, PrDVec2{0, 0});
+    // The frame names the list that it last prepared until it prepares again.
+    const PrDrawList* last = ui->list;
+    ui->list = prDrawListFreeze(list);
     PrDrawTarget target{.extent = extent, .format = format, .commands = commands};
-    PrDrawPlay play{.picture = ui->picture};
+    PrDrawPlay play{.list = ui->list};
     ui->prepared = prDrawFramePrepare(ui->frame, &play, &target) == PrStatus_Ok;
-    prDrawPictureRelease(last);
+    prDrawListRelease(last);
 }
 
 void uiEncode(Ui* ui, PrGpuPass* pass) {

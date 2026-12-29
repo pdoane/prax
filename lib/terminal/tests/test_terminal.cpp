@@ -6,7 +6,7 @@
 #include "pr/base64.h"
 #include "pr/count_of.h"
 #include "pr/draw_items.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/environment.h"
 #include "pr/file.h"
 #include "pr/file_path.h"
@@ -1657,24 +1657,23 @@ TEST_CASE("terminal: arcs, braille patterns and Powerline separators are drawn a
     drawer.metrics.underlineThickness = 1;
     PrRect rect{10, 20, 18, 36};
     PrColor color{1, 1, 1, 1};
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    // Records the shape of `codePoint` into a picture of its own, and returns whether it was drawn, the number of items
-    // in the picture and whether the picture draws within the cell. The check allows one pixel past each edge, for the
-    // pixel that antialiasing may touch past a shape's edge.
+    // Records the shape of `codePoint` into a list of its own, and returns whether it was drawn, the number of items in
+    // the list and whether the list draws within the cell. The check allows one pixel past each edge, for the pixel
+    // that antialiasing may touch past a shape's edge.
     struct Shape {
         bool drawn;
         uint32_t items;
         bool inCell;
     };
     auto shape = [&](uint32_t codePoint) {
-        prDrawRecorderBegin(recorder);
-        Shape out{.drawn = terminalDrawShape(&drawer, recorder, codePoint, rect, color)};
-        const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-        harnessWalkPicture(picture, [&](PrDrawItem, const PrDrawPlace&) { ++out.items; });
-        PrRect bounds = prDrawPictureFacts(picture).bounds;
+        PrDrawList* list = prDrawListCreate();
+        Shape out{.drawn = terminalDrawShape(&drawer, list, codePoint, rect, color)};
+        const PrDrawList* frozen = prDrawListFreeze(list);
+        harnessWalkList(frozen, [&](PrDrawItem, const PrDrawPlace&) { ++out.items; });
+        PrRect bounds = prDrawListFacts(frozen).bounds;
         out.inCell = bounds.left >= rect.left - 1 && bounds.top >= rect.top - 1 && bounds.right <= rect.right + 1 &&
             bounds.bottom <= rect.bottom + 1;
-        prDrawPictureRelease(picture);
+        prDrawListRelease(frozen);
         return out;
     };
     // The blank braille pattern draws nothing, and the full pattern draws its eight dots.
@@ -1700,7 +1699,6 @@ TEST_CASE("terminal: arcs, braille patterns and Powerline separators are drawn a
     // Other private-use characters, and letters, are left to the font.
     CHECK_FALSE(shape(0xe0c0).drawn);
     CHECK_FALSE(shape('A').drawn);
-    prDrawRecorderDestroy(recorder);
 }
 
 TEST_CASE("terminal: the icons of Nerd Fonts draw within their cells, centered in the line") {

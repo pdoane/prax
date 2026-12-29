@@ -27,9 +27,9 @@ PrDrawImageFill drawImageFillWithin(const PrDrawImageFill* image, PrAffine2 toPi
     PrDrawSampling kind = PrDrawSampling(image->sampling & PrDrawSamplingFlag_Kind);
     const PrRect& tile = image->tiles.tile;
     PrAffine2 inverse{};
-    if (image->source.kind != PrDrawSourceKind_Picture || prRectIsEmpty(tile) || !prAffine2Invert(toPixels, &inverse))
+    if (image->source.kind != PrDrawSourceKind_List || prRectIsEmpty(tile) || !prAffine2Invert(toPixels, &inverse))
         return out;
-    // A picture renders at the largest scale from brush space to the pixels, in texels of that size.
+    // A list renders at the largest scale from brush space to the pixels, in texels of that size.
     float scale = prAffine2MaxScale(toPixels);
     if (!(scale > 0) || !prF32IsFinite(scale))
         return out;

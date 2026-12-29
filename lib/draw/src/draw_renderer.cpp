@@ -69,13 +69,13 @@ void settleKept(DrawFrame& f) {
     f.ended = nullptr;
 }
 
-// Appends to `out` what names the play: its picture's id, its values, and the plays that fill its slots, so that two
-// plays with equal signatures draw the same.
+// Appends to `out` what names the play: its list's id, its values, and the plays that fill its slots, so that two plays
+// with equal signatures draw the same.
 void appendSignature(RawArray<uint8_t>& out, const PrDrawPlay& play) {
     auto append = [&](const void* bytes, size_t size) {
         out.append(static_cast<const uint8_t*>(bytes), uint32_t(size));
     };
-    uint64_t id = play.picture != nullptr ? prDrawPictureId(play.picture) : 0;
+    uint64_t id = play.list != nullptr ? prDrawListId(play.list) : 0;
     append(&id, sizeof(id));
     append(&play.valueCount, sizeof(play.valueCount));
     for (uint32_t i = 0; i < play.valueCount; ++i) {
@@ -200,13 +200,13 @@ PrStatus prepare(DrawFrame& f, const PrDrawPlay* PR_NULLABLE play, const DrawPar
 
 // Returns true if a layer of the play, or of a play that fills one of its slots, reads what lies beneath the render.
 bool readsBackdrop(const PrDrawPlay& play) {
-    return (drawPlayFlags(play) & PrDrawPictureFlag_ReadsBackdrop) != 0;
+    return (drawPlayFlags(play) & PrDrawListFlag_ReadsBackdrop) != 0;
 }
 
 // Returns true if an item of the part reads what lies beneath the render.
 bool readsBackdrop(const DrawPart& part) {
     for (PrDrawItem item : part.items) {
-        if ((prDrawItemFacts(item).flags & PrDrawPictureFlag_ReadsBackdrop) != 0)
+        if ((prDrawItemFacts(item).flags & PrDrawListFlag_ReadsBackdrop) != 0)
             return true;
     }
     return false;

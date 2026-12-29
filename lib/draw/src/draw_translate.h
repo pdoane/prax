@@ -18,7 +18,7 @@ enum {
 };
 typedef uint8_t DrawTranslation;
 
-// Returns how a format of `caps` draws `item`. Scopes other than layers, and embedded pictures, are native: the walk
+// Returns how a format of `caps` draws `item`. Scopes other than layers, and embedded lists, are native: the walk
 // enters them. A native or lowered leaf still rasterizes where what it draws is not at hand when it is drawn, as the
 // texels of a texture that the rasterizer's device does not hold in memory, or an image brush whose tile does not hold
 // the shape.

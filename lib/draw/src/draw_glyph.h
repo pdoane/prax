@@ -1,5 +1,5 @@
 // Glyphs as the planner draws them: where a glyph lands at a phase of a target pixel, as an atlas holds it, and the
-// pictures that a decoder records of glyphs that paint themselves.
+// lists that a decoder records of glyphs that paint themselves.
 
 #pragma once
 

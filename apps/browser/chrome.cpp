@@ -863,12 +863,12 @@ void buildThumbnails(Browser& b, PrLayoutNode panel, Tab& tab) {
         PrLayoutNode tile = prKitListTile(b.kit, view, {.index = i, .item = i, .selected = i == current, .name = label});
         PrPdfPage page = prPdfDocumentPage(document, i);
         bool fresh = false;
-        const PrDrawPicture* recording = prHtmlPdfThumbnail(pdf, i, &fresh);
+        const PrDrawList* recording = prHtmlPdfThumbnail(pdf, i, &fresh);
         if (!fresh)
             requestThumbnail(b, tab.info.pdf, i);
-        PrKitDrawing drawing{.picture = recording, .extent = prPdfPageExtent(&page), .background = PrColor{1, 1, 1, 1}};
+        PrKitDrawing drawing{.list = recording, .extent = prPdfPageExtent(&page), .background = PrColor{1, 1, 1, 1}};
         prKitDrawing(b.kit, tile, drawing, fitted);
-        prDrawPictureRelease(recording);
+        prDrawListRelease(recording);
         prKitLabel(b.kit, tile, {.text = format("{}", i + 1)}, number);
     }
     PrKitSelectionEdit edit{};

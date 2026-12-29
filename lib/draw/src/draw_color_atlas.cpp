@@ -17,10 +17,10 @@ namespace pr_impl {
 
 namespace {
 
-// An entry's identity: its glyph's picture, the scale that draws it, and its phase.
+// An entry's identity: its glyph's list, the scale that draws it, and its phase.
 PR_NO_PADDING_BEGIN
 struct ColorKey {
-    uint64_t picture;           // prDrawPictureId
+    uint64_t list;           // prDrawListId
     float scaleX;
     float scaleY;
     uint8_t phaseX;
@@ -131,10 +131,10 @@ void drawColorAtlasBegin(DrawColorAtlas* atlas, const DrawKeptTable& kept, bool 
     }
 }
 
-bool drawColorAtlasFind(DrawColorAtlas* atlas, const PrDrawPicture* picture, PrAffine2 linear, DrawPhase phase,
+bool drawColorAtlasFind(DrawColorAtlas* atlas, const PrDrawList* list, PrAffine2 linear, DrawPhase phase,
         DrawColorEntry* out) {
     ColorKey key{
-        .picture = prDrawPictureId(picture),
+        .list = prDrawListId(list),
         .scaleX = linear.a,
         .scaleY = linear.d,
         .phaseX = phase.x,
@@ -149,9 +149,9 @@ bool drawColorAtlasFind(DrawColorAtlas* atlas, const PrDrawPicture* picture, PrA
         atlas->pages.data[out->page].found = atlas->plan;
         return true;
     }
-    // The picture's bounds at the scale, from the pixel that holds the glyph's origin, a pixel larger on each side for
-    // the edges that its antialiasing reaches.
-    PrDrawPictureFacts facts = prDrawPictureFacts(picture);
+    // The list's bounds at the scale, from the pixel that holds the glyph's origin, a pixel larger on each side for the
+    // edges that its antialiasing reaches.
+    PrDrawListFacts facts = prDrawListFacts(list);
     if (facts.unbounded || prRectIsEmpty(facts.bounds))
         return false;
     PrAffine2 local = linear;

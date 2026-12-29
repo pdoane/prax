@@ -2854,12 +2854,12 @@ SvgNodeIndex svgBuildText(SvgBuilder& b, const PrDomElement* element, const CssC
 void svgDrawText(SvgDrawer& d, const SvgNode& node) {
     const SvgText* text = node.text;
     if (text->clipped)
-        svgPushClipRect(d.recorder, text->clip);
+        svgPushClipRect(d.list, text->clip);
     for (uint32_t i = 0; i < text->pieces.count; ++i) {
         const SvgTextPiece& piece = text->pieces.data[i];
         if (piece.path != nullptr) {
             svgPaintShape(d, piece.paints, true, text->bounds, -1,
-                [&](PrDrawPaint paint) { svgPath(d.recorder, piece.path, piece.rule, paint); },
+                [&](PrDrawPaint paint) { svgPath(d.list, piece.path, piece.rule, paint); },
                 [&](PrPath* out) { prPathAddPath(out, piece.path, prAffine2Identity()); }, [] {});
             continue;
         }
@@ -2870,13 +2870,13 @@ void svgDrawText(SvgDrawer& d, const SvgNode& node) {
         glyphs.glyphCount = piece.glyphCount;
         glyphs.transforms = piece.transformed ? text->transforms.data + piece.firstGlyph : nullptr;
         svgPaintShape(d, piece.paints, true, text->bounds, -1,
-            [&](PrDrawPaint paint) { prDrawGlyphs(d.recorder, &glyphs, PrVec2{}, paint); }, [&](PrPath* out) {
+            [&](PrDrawPaint paint) { prDrawGlyphs(d.list, &glyphs, PrVec2{}, paint); }, [&](PrPath* out) {
                 for (uint32_t k = 0; k < glyphs.glyphCount; ++k)
                     prDrawGlyphPath(&glyphs, k, nullptr, out);
             }, [] {});
     }
     if (text->clipped)
-        prDrawPop(d.recorder);
+        prDrawPop(d.list);
 }
 
 PrRect svgTextBounds(const SvgText* text) {

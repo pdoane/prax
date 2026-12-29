@@ -30,7 +30,7 @@
 #include "pr/draw_cpu.h"
 #include "pr/draw_glyph_bitmap.h"
 #include "pr/draw_glyph_svg.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_renderer_backend.h"
 #include "pr/file.h"
 #include "pr/font_hinter.h"
@@ -305,7 +305,7 @@ PrFontSet* lottieFonts() {
 // or a dotLottie archive's first animation.
 PrStatus recordLottie(const PrCompressCodecSet* compressCodec, const PrImageCodecSet* imageCodec, PrTextureCache* textures,
         const SuiteRender& suite, PrTextShaper* shaper, const std::string& path, float width, float height, double frame,
-        PrDrawRecorder* recorder) {
+        PrDrawList* list) {
     PrTextBuffer source = {};
     if (!harnessReadFile(&source, path.c_str()))
         return PrStatus_NotFound;
@@ -337,7 +337,7 @@ PrStatus recordLottie(const PrCompressCodecSet* compressCodec, const PrImageCode
         return status;
     PrLottieInfo info = prLottieAnimationInfo(animation);
     // Drawn over the background that the reference draws over, because blend modes blend with it.
-    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, width, height}),
+    prDrawShape(list, prDrawGeometryRect(PrRect{0, 0, width, height}),
         PrDrawPaint{.color = suite.background, .composite = PrDrawComposite_Copy});
     double scale = 1;
     if (info.extent.x > 0 && info.extent.y > 0)
@@ -346,9 +346,9 @@ PrStatus recordLottie(const PrCompressCodecSet* compressCodec, const PrImageCode
         scale, 0, 0, scale, (double(width) - double(info.extent.x) * scale) / 2,
         (double(height) - double(info.extent.y) * scale) / 2,
     };
-    prDrawPushTransform(recorder, PrDrawTransform{.affine = fit});
-    prLottieAnimationDraw(animation, info.inPoint + frame, recorder);
-    prDrawPop(recorder);
+    prDrawPushTransform(list, PrDrawTransform{.affine = fit});
+    prLottieAnimationDraw(animation, info.inPoint + frame, list);
+    prDrawPop(list);
     prLottieAnimationDestroy(animation);
     return PrStatus_Ok;
 }
@@ -357,7 +357,7 @@ PrStatus recordLottie(const PrCompressCodecSet* compressCodec, const PrImageCode
 // `width` by `height`, for `intent`.
 PrStatus recordPdf(const PrCompressCodecSet* compressCodec, const PrImageCodecSet* imageCodec, PrTextureCache* textures,
         const SuiteRender& suite, const std::string& path, PrStringView password, PrPdfIntent intent, float width,
-        float height, uint32_t page, PrDrawRecorder* recorder) {
+        float height, uint32_t page, PrDrawList* list) {
     PrTextBuffer source = {};
     if (!harnessReadFile(&source, path.c_str()))
         return PrStatus_NotFound;
@@ -379,9 +379,9 @@ PrStatus recordPdf(const PrCompressCodecSet* compressCodec, const PrImageCodecSe
     if (status == PrStatus_Ok) {
         PrPdfPage shown = prPdfDocumentPage(document, page);
         PrVec2 extent = prPdfPageExtent(&shown);
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, width, height}),
+        prDrawShape(list, prDrawGeometryRect(PrRect{0, 0, width, height}),
             PrDrawPaint{.color = suite.background, .composite = PrDrawComposite_Copy});
-        prDrawPushTransform(recorder, PrDrawTransform{
+        prDrawPushTransform(list, PrDrawTransform{
             .affine = PrDAffine2{
                 extent.x > 0 ? double(width) / double(extent.x) : 1, 0, 0,
                 extent.y > 0 ? double(height) / double(extent.y) : 1, 0, 0,
@@ -391,32 +391,28 @@ PrStatus recordPdf(const PrCompressCodecSet* compressCodec, const PrImageCodecSe
         options.codec = imageCodec;
         options.textures = textures;
         options.intent = intent;
-        prPdfPageDraw(document, page, &options, recorder);
-        prDrawPop(recorder);
+        prPdfPageDraw(document, page, &options, list);
+        prDrawPop(list);
     }
     prPdfDocumentDestroy(document);
     prPdfFileDestroy(file);
     return status;
 }
 
-// The renderer that renders the documents, and the recorder that records them.
-struct Renderer {
-    PrDrawRenderer* renderer;
-    PrDrawRecorder* recorder;
-};
-
-// Renders the picture that the renderer's recorder recorded over `pixels`.
-PrStatus renderRecorded(const Renderer& r, PrPixels pixels) {
-    PrDrawPlay play{.picture = prDrawRecorderFinish(r.recorder)};
-    PrStatus status = prDrawRendererRenderPixels(r.renderer, &play, pixels, PrPixelFormat_Bgra8);
-    prDrawPictureRelease(play.picture);
+// Freezes the list that a document recorded, renders it over `pixels` if the document recorded it whole (`status`), and
+// releases it.
+PrStatus renderRecorded(PrDrawRenderer* renderer, PrDrawList* list, PrStatus status, PrPixels pixels) {
+    PrDrawPlay play{.list = prDrawListFreeze(list)};
+    if (status == PrStatus_Ok)
+        status = prDrawRendererRenderPixels(renderer, &play, pixels, PrPixelFormat_Bgra8);
+    prDrawListRelease(play.list);
     return status;
 }
 
 // Renders the document onto transparent pixels of the given size, as straight RGBA. `time` is a time in seconds for an
 // SVG document, a frame for a Lottie animation, and a page for a PDF file, which `password` opens and which is drawn
 // for `intent`.
-PrStatus render(const Renderer& renderer, const PrCompressCodecSet* compressCodec, const PrImageCodecSet* imageCodec,
+PrStatus render(PrDrawRenderer* renderer, const PrCompressCodecSet* compressCodec, const PrImageCodecSet* imageCodec,
         PrTextureCache* textures, const SuiteRender& suite, PrTextShaper* shaper, const std::string& path,
         uint32_t width, uint32_t height, double time, PrStringView password, PrPdfIntent intent, std::vector<uint8_t>* rgba) {
     rgba->assign(size_t(width) * height * 4, 0);
@@ -430,17 +426,16 @@ PrStatus render(const Renderer& renderer, const PrCompressCodecSet* compressCode
         return PrStatus_Ok;
     }
     if (path.ends_with(".json") || path.ends_with(".lottie") || path.ends_with(".pdf")) {
-        prDrawRecorderBegin(renderer.recorder);
+        PrDrawList* list = prDrawListCreate();
         PrStatus status = PrStatus_Ok;
         if (path.ends_with(".pdf"))
             status = recordPdf(compressCodec, imageCodec, textures, suite, path, password, intent, float(width),
-                float(height), uint32_t(time), renderer.recorder);
+                float(height), uint32_t(time), list);
         else
             status = recordLottie(compressCodec, imageCodec, textures, suite, shaper, path, float(width),
-                float(height), time, renderer.recorder);
+                float(height), time, list);
         PrPixels pixels{rgba->data(), size_t(width) * 4, {width, height}};
-        if (status == PrStatus_Ok)
-            status = renderRecorded(renderer, pixels);
+        status = renderRecorded(renderer, list, status, pixels);
         straightenBgra(rgba->data(), width, height, size_t(width) * 4);
         return status;
     }
@@ -453,7 +448,7 @@ PrStatus render(const Renderer& renderer, const PrCompressCodecSet* compressCode
     PrDomElement* root = prDomDocumentElement(document);
     PrSvgElement* svg = root != nullptr ? prSvgElementQuery(prDomElementAsEventTarget(root)) : nullptr;
     PrStatus status = PrStatus_NotSupported;
-    prDrawRecorderBegin(renderer.recorder);
+    PrDrawList* list = prDrawListCreate();
     Images images{compressCodec, imageCodec, &documents, textures, suite.fonts, shaper};
     PrSvgDrawOptions options{};
     options.textures = textures;
@@ -466,16 +461,15 @@ PrStatus render(const Renderer& renderer, const PrCompressCodecSet* compressCode
         // The image loads the files beside the document too, which secure static mode would not, because the suite's
         // cases show their images as a standalone document does.
         const PrSvgImage* image = prSvgImageCreate(svg, {}, &options);
-        prSvgImageDraw(image, PrVec2{float(width), float(height)}, renderer.recorder);
+        prSvgImageDraw(image, PrVec2{float(width), float(height)}, list);
         prSvgImageRelease(image);
         status = PrStatus_Ok;
     } else if (svg != nullptr) {
-        prSvgElementDraw(svg, PrVec2{float(width), float(height)}, &options, renderer.recorder);
+        prSvgElementDraw(svg, PrVec2{float(width), float(height)}, &options, list);
         status = PrStatus_Ok;
     }
     PrPixels pixels{rgba->data(), size_t(width) * 4, {width, height}};
-    if (status == PrStatus_Ok)
-        status = renderRecorded(renderer, pixels);
+    status = renderRecorded(renderer, list, status, pixels);
     straightenBgra(rgba->data(), width, height, size_t(width) * 4);
     return status;
 }
@@ -531,10 +525,9 @@ int main(int argc, char** argv) {
     PrDrawRendererOptions options = prDrawRendererOptionsDefault();
     options.glyphDecoders = glyphDecoder;
     PrDrawExecutor* executor = nullptr;
-    Renderer renderer{};
+    PrDrawRenderer* renderer = nullptr;
     if (prDrawCpuCreate(memory, nullptr, &executor) == PrStatus_Ok)
-        prDrawRendererCreate(executor, &options, &renderer.renderer);
-    renderer.recorder = prDrawRecorderCreate();
+        prDrawRendererCreate(executor, &options, &renderer);
     HarnessCase test = {};
     while (harnessReadCase(&test)) {
         // Each case is a frame of the cache. The trim may evict what earlier cases drew and nothing holds now.
@@ -612,8 +605,7 @@ int main(int argc, char** argv) {
         prTextBufferReset(&out);
     }
     harnessCaseReset(&test);
-    prDrawRecorderDestroy(renderer.recorder);
-    prDrawRendererDestroy(renderer.renderer);
+    prDrawRendererDestroy(renderer);
     prDrawGlyphDecoderSetDestroy(glyphDecoder);
     prTextureCacheDestroy(textures);
     prGpuDeviceDestroy(memory);

@@ -455,7 +455,7 @@ void htmlRun(HtmlSource& html) {
     prDomAgentRun(html.agent, kTaskBudget);
 }
 
-void drawHtml(HtmlSource& html, PrDrawRecorder* recorder, float width, float height, const PrAppDisplay& display,
+void drawHtml(HtmlSource& html, PrDrawList* list, float width, float height, const PrAppDisplay& display,
         const PrAppUserPreferences& preferences) {
     prHtmlViewSetViewport(html.view, PrVec2{width, height});
     prHtmlViewSetDisplay(html.view, &display);
@@ -467,7 +467,7 @@ void drawHtml(HtmlSource& html, PrDrawRecorder* recorder, float width, float hei
     prHtmlViewFlush(html.view);
     PrDrawPlay play{};
     prLayoutCompositorPlay(html.compositor, 0, prAffine2Identity(), html.player, &play);
-    prDrawPlayRecord(recorder, &play);
+    prDrawPlayRecord(list, &play);
     // A draw of the loaded document counts once nothing of it is left to show.
     PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(html.page));
     bool complete = !prHtmlPageIsNavigating(html.page) &&

@@ -1,5 +1,5 @@
-// Projected layers (PrDrawLayer::projection): where a layer, drawn flat in its plane, lands on the target. Pictures
-// bound projected layers with these, and the planner places their surfaces and composites them.
+// Projected layers (PrDrawLayer::projection): where a layer, drawn flat in its plane, lands on the target. Lists bound
+// projected layers with these, and the planner places their surfaces and composites them.
 
 #pragma once
 

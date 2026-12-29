@@ -4,8 +4,8 @@
 
 #include "pr/alloc.h"
 #include "pr/draw_glyph.h"
+#include "pr/draw_list.h"
 #include "pr/draw_lower.h"
-#include "pr/draw_picture.h"
 #include "pr/draw_play.h"
 #include "pr/float.h"
 #include "pr/hash.h"
@@ -29,21 +29,21 @@ namespace {
 constexpr float kTolerance = 0.05f;
 
 // The draws after which a part that the walk rendered for a format that keeps it, and that no draw drew since, is
-// forgotten: a part belongs to the pictures of a frame, which a frame that draws without it has moved on from.
+// forgotten: a part belongs to the lists of a frame, which a frame that draws without it has moved on from.
 constexpr uint32_t kPartAge = 2;
 
 // The most pixels that an image which the walk renders or reads from a texture holds: past it, the image holds fewer at
 // a lower density, so that what one draw costs a format is bounded whatever the play asks for.
 constexpr double kImageMaxPixels = 4096.0 * 4096.0;
 
-// The most scopes and embedded pictures that the walk enters one within another. A scope deeper than this is rasterized
+// The most scopes and embedded lists that the walk enters one within another. A scope deeper than this is rasterized
 // whole, so that the format's nesting, and the walk's own, is bounded whatever the play nests.
 constexpr uint32_t kMaxDepth = 64;
 
 // The most pieces of a nine-slice that the walk draws as images of their own: one of more rasterizes.
 constexpr uint32_t kTranslateMaxPieces = 4096;
 
-// A transform of the walk from the root, or the offset of an embedded picture, innermost first.
+// A transform of the walk from the root, or the offset of an embedded list, innermost first.
 struct Step {
     const Step* PR_NULLABLE parent;
     const PrDrawTransform* PR_NULLABLE transform;
@@ -51,13 +51,13 @@ struct Step {
 };
 
 // Where the walk is: the space it draws in, the area of the root's space that the clips let through, the steps that
-// made the space, and the picture that holds the items.
+// made the space, and the list that holds the items.
 struct View {
     DrawSpace space;
     PrRect clip;
     const Step* PR_NULLABLE step;
-    const PrDrawPicture* picture;
-    uint32_t depth;                         // the scopes and embedded pictures that the walk is inside
+    const PrDrawList* list;
+    uint32_t depth;                         // the scopes and embedded lists that the walk is inside
 };
 
 bool supports(uint32_t mask, uint32_t bit) {
@@ -159,12 +159,12 @@ PrDrawGeometry polylineGeometry(const PrPathPolyline* polyline, PrPathFillRule r
     return g;
 }
 
-// What decides the pixels of a part that the walk renders: the picture and the items, the space that they are drawn in,
+// What decides the pixels of a part that the walk renders: the list and the items, the space that they are drawn in,
 // which places them in the image's pixels, and the image's extent. Padding-free, to compare and hash as bytes.
 PR_NO_PADDING_BEGIN
 struct PartSignature {
-    uint64_t picture;
-    uint64_t first;                 // the items' offsets in the picture's records
+    uint64_t list;
+    uint64_t first;                 // the items' offsets in the list's records
     uint64_t end;
     PrDAffine2 space;
     PrDAffine2 snap;
@@ -205,18 +205,17 @@ struct Translator {
     PrTextBuffer text{};
     PrPath* path;
     PrPathPolyline outline;
-    PrDrawBrush brush;              // a snapped image brush, for the leaf being drawn
-    PrDrawRecorder* PR_NULLABLE recorder;
-    const PrDrawPicture* PR_NULLABLE mask;   // the picture of the mask being drawn, which the walk recorded
+    PrDrawBrush brush;                  // a snapped image brush, for the leaf being drawn
+    const PrDrawList* PR_NULLABLE mask; // the list of the mask being drawn, which the walk recorded
 };
 
 bool anyReadsBeneath(const PrDrawTranslateCaps& caps, PrDrawItems items, bool blends);
 
 // Returns true if facts with `flags` say that what they cover may read what lies beneath it.
 bool mayReadBeneath(uint32_t flags) {
-    const uint32_t reading = PrDrawPictureFlag_ReadsDestination | PrDrawPictureFlag_Adds;
-    return (flags & reading) != 0 || (flags & PrDrawPictureFlag_ReadsBackdrop) != 0 ||
-        (flags & PrDrawPictureFlag_WritesPixels) != 0;
+    const uint32_t reading = PrDrawListFlag_ReadsDestination | PrDrawListFlag_Adds;
+    return (flags & reading) != 0 || (flags & PrDrawListFlag_ReadsBackdrop) != 0 ||
+        (flags & PrDrawListFlag_WritesPixels) != 0;
 }
 
 // Returns true if the item reads what lies beneath it where the format does not draw it: a raster of it alone would not
@@ -228,8 +227,8 @@ bool readsBeneath(const PrDrawTranslateCaps& caps, PrDrawItem item, bool blends)
     if (kind == PrDrawItemKind_Pixels)
         return true;
     if (kind == PrDrawItemKind_Embed) {
-        const PrDrawPicture* picture = prDrawItemEmbed(item)->picture;
-        return mayReadBeneath(prDrawPictureFacts(picture).flags) && anyReadsBeneath(caps, prDrawPictureItems(picture), blends);
+        const PrDrawList* list = prDrawItemEmbed(item)->list;
+        return mayReadBeneath(prDrawListFacts(list).flags) && anyReadsBeneath(caps, prDrawListItems(list), blends);
     }
     if (!prDrawItemIsScope(item)) {
         if (!blends || (prDrawItemComposite(item) == PrDrawComposite_SourceOver &&
@@ -247,7 +246,7 @@ bool readsBeneath(const PrDrawTranslateCaps& caps, PrDrawItem item, bool blends)
     // backdrop root.
     const PrDrawLayer& layer = *prDrawItemLayer(item);
     if (decideLayer(caps, layer) != DrawTranslation_Native)
-        return blends || (flags & PrDrawPictureFlag_ReadsBackdrop) != 0;
+        return blends || (flags & PrDrawListFlag_ReadsBackdrop) != 0;
     return !prDrawLayerIsBackdropRoot(&layer) &&
         anyReadsBeneath(caps, prDrawItemChildren(item), blends && !layer.isolated);
 }
@@ -268,10 +267,10 @@ uint64_t firstMark(PrDrawItems items) {
             return prDrawItemMark(item);
         uint64_t key = 0;
         if (kind == PrDrawItemKind_Embed) {
-            const PrDrawPicture* picture = prDrawItemEmbed(item)->picture;
-            if ((prDrawPictureFacts(picture).flags & PrDrawPictureFlag_Marks) != 0)
-                key = firstMark(prDrawPictureItems(picture));
-        } else if (prDrawItemIsScope(item) && (prDrawItemFacts(item).flags & PrDrawPictureFlag_Marks) != 0) {
+            const PrDrawList* list = prDrawItemEmbed(item)->list;
+            if ((prDrawListFacts(list).flags & PrDrawListFlag_Marks) != 0)
+                key = firstMark(prDrawListItems(list));
+        } else if (prDrawItemIsScope(item) && (prDrawItemFacts(item).flags & PrDrawListFlag_Marks) != 0) {
             key = firstMark(prDrawItemChildren(item));
         }
         if (key != 0)
@@ -329,7 +328,7 @@ void gatherText(Gathered& g, PrDrawItems items, const DrawSpace& space) {
             case PrDrawItemKind_Embed: {
                 const PrDrawItemEmbedDraw* embed = prDrawItemEmbed(item);
                 DrawSpace inner = drawSpaceMoved(&space, embed->offset);
-                gatherText(g, prDrawPictureItems(embed->picture), inner);
+                gatherText(g, prDrawListItems(embed->list), inner);
                 break;
             }
             default:
@@ -341,7 +340,7 @@ void gatherText(Gathered& g, PrDrawItems items, const DrawSpace& space) {
 }
 
 // Returns the area of the root's space that facts in `space` may cover, or the area that shows if they are unbounded.
-PrRect reachOf(const Translator& t, const DrawSpace& space, const PrDrawPictureFacts& facts) {
+PrRect reachOf(const Translator& t, const DrawSpace& space, const PrDrawListFacts& facts) {
     if (facts.unbounded || !prRectIsFinite(facts.bounds))
         return t.area;
     if (prRectIsEmpty(facts.bounds))
@@ -421,10 +420,10 @@ PrRect rasterize(Translator& t, const View& view, PrDrawItems items) {
     PrRect bounds{};
     bool pixels = false;
     for (PrDrawItem item : items) {
-        PrDrawPictureFacts facts = prDrawItemFacts(item);
+        PrDrawListFacts facts = prDrawItemFacts(item);
         // A pixel more for antialiased and snapped edges.
         bounds = prRectUnion(bounds, prRectOutset(reachOf(t, view.space, facts), 1));
-        pixels = pixels || (facts.flags & PrDrawPictureFlag_WritesPixels) != 0;
+        pixels = pixels || (facts.flags & PrDrawListFlag_WritesPixels) != 0;
     }
     // Written pixels land in the root's units, from its origin.
     PrRect area = pixels ? t.area : prRectIntersect(view.clip, bounds);
@@ -448,7 +447,7 @@ PrRect rasterize(Translator& t, const View& view, PrDrawItems items) {
         return PrRect{};
     PrDAffine2 placement{scale, 0, 0, scale, -left, -top};
     DrawPart part{
-        .picture = view.picture,
+        .list = view.list,
         .items = items,
         .space = replay(view.step, prDAffine2Concat(t.root, placement)),
         .target = prAffine2FromDAffine2(placement),
@@ -459,17 +458,17 @@ PrRect rasterize(Translator& t, const View& view, PrDrawItems items) {
         .pixels = PrPixelView{nullptr, 0, extent},
         .format = PrPixelFormat_Rgba8,
     };
-    // A format that keeps what the walk rendered draws a part again from what it kept, while the part's pictures and
-    // textures hold still. The walk's own mask picture is recorded again each time, so its parts are never the same.
+    // A format that keeps what the walk rendered draws a part again from what it kept, while the part's lists and
+    // textures hold still. The walk's own mask list is recorded again each time, so its parts are never the same.
     KeptPart* kept = nullptr;
     bool held = false;
-    if (f.held != nullptr && view.picture != t.mask) {
+    if (f.held != nullptr && view.list != t.mask) {
         PartSignature signature{
-            .picture = prDrawPictureId(view.picture),
+            .list = prDrawListId(view.list),
             .first = uint64_t(reinterpret_cast<const uint8_t*>(items.first) -
-                reinterpret_cast<const uint8_t*>(prDrawPictureItems(view.picture).first)),
+                reinterpret_cast<const uint8_t*>(prDrawListItems(view.list).first)),
             .end = uint64_t(reinterpret_cast<const uint8_t*>(items.last) -
-                reinterpret_cast<const uint8_t*>(prDrawPictureItems(view.picture).first)),
+                reinterpret_cast<const uint8_t*>(prDrawListItems(view.list).first)),
             .space = part.space.daffine,
             .snap = part.space.snap,
             .extent = extent,
@@ -922,8 +921,8 @@ PrDrawTranslateScope clipScope(View& view, const PrDrawClip& clip) {
 }
 
 // Draws a layer's mask: its brush over `area`, the layer's result area in the layer's space, or over what shows of the
-// layer if that is empty. The fill is a picture of its own, so that a brush that the format does not paint rasterizes
-// as any item does.
+// layer if that is empty. The fill is a list of its own, so that a brush that the format does not paint rasterizes as
+// any item does.
 void walkMask(Translator& t, const View& view, const PrDrawLayer& layer, PrRect area) {
     PrAffine2 fromRoot;
     if (prRectIsEmpty(area)) {
@@ -931,19 +930,16 @@ void walkMask(Translator& t, const View& view, const PrDrawLayer& layer, PrRect 
             return;
         area = prAffine2MapRect(fromRoot, view.clip);
     }
-    // The recorder is the walk's own, which records nothing else.
-    if (t.recorder == nullptr)
-        t.recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(t.recorder);
+    PrDrawList* fill = prDrawListCreate();
     PrDrawGeometry rect = prDrawGeometryRect(area);
-    prDrawShape(t.recorder, rect, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1), .brush = &layer.mask->brush});
-    const PrDrawPicture* picture = prDrawRecorderFinish(t.recorder);
-    const PrDrawPicture* outer = t.mask;
-    t.mask = picture;
-    View inner{view.space, view.clip, view.step, picture, view.depth + 1};
-    walkItems(t, inner, prDrawPictureItems(picture), true);
+    prDrawShape(fill, rect, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1), .brush = &layer.mask->brush});
+    const PrDrawList* list = prDrawListFreeze(fill);
+    const PrDrawList* outer = t.mask;
+    t.mask = list;
+    View inner{view.space, view.clip, view.step, list, view.depth + 1};
+    walkItems(t, inner, prDrawListItems(list), true);
     t.mask = outer;
-    prDrawPictureRelease(picture);
+    prDrawListRelease(list);
 }
 
 // Draws a native layer as a layer of the format, cut by its clip, and returns the area that it covers.
@@ -1000,7 +996,7 @@ PrRect walkItem(Translator& t, const View& view, PrDrawItem item) {
         case PrDrawItemKind_Transform: {
             const PrDrawTransform* transform = prDrawItemTransform(item);
             Step step{view.step, transform, {}};
-            View inner{drawSpacePush(&view.space, transform), view.clip, &step, view.picture, view.depth + 1};
+            View inner{drawSpacePush(&view.space, transform), view.clip, &step, view.list, view.depth + 1};
             if (inner.space.degenerate)
                 return PrRect{};
             return walkItems(t, inner, prDrawItemChildren(item), false);
@@ -1033,8 +1029,8 @@ PrRect walkItem(Translator& t, const View& view, PrDrawItem item) {
         case PrDrawItemKind_Embed: {
             const PrDrawItemEmbedDraw* embed = prDrawItemEmbed(item);
             Step step{view.step, nullptr, embed->offset};
-            View inner{drawSpaceMoved(&view.space, embed->offset), view.clip, &step, embed->picture, view.depth + 1};
-            return walkItems(t, inner, prDrawPictureItems(embed->picture), false);
+            View inner{drawSpaceMoved(&view.space, embed->offset), view.clip, &step, embed->list, view.depth + 1};
+            return walkItems(t, inner, prDrawListItems(embed->list), false);
         }
         default:
             if (decideLeaf(f.caps, item) == DrawTranslation_Rasterized || !drawLeaf(t, view, item))
@@ -1063,11 +1059,11 @@ PrRect walkItems(Translator& t, const View& view, PrDrawItems items, bool surfac
     return covered;
 }
 
-void walkPicture(Translator& t, const PrDrawPicture* picture) {
-    View root{drawSpaceFromDAffine2(t.root), t.area, nullptr, picture, 0};
-    if (root.space.degenerate || prDrawPictureMisses(picture, root.space.affine, t.area))
+void walkList(Translator& t, const PrDrawList* list) {
+    View root{drawSpaceFromDAffine2(t.root), t.area, nullptr, list, 0};
+    if (root.space.degenerate || prDrawListMisses(list, root.space.affine, t.area))
         return;
-    walkItems(t, root, prDrawPictureItems(picture), true);
+    walkItems(t, root, prDrawListItems(list), true);
 }
 
 } // namespace
@@ -1124,7 +1120,6 @@ void prDrawTranslatorDestroy(PrDrawTranslator* PR_NULLABLE translator) {
     prTextBufferReset(&t.text);
     prPathDestroy(t.path);
     prPathPolylineReset(&t.outline);
-    prDrawRecorderDestroy(t.recorder);
     prMemoryFree(translator);
 }
 
@@ -1135,10 +1130,10 @@ void prDrawTranslatorDraw(PrDrawTranslator* translator, const PrDrawPlay* play, 
     ++t.serial;
     if (t.parts.count != 0)
         forgetParts(t);
-    if (play->picture == nullptr)
+    if (play->list == nullptr)
         return;
-    // A play with keyed scopes or slots is walked as the picture that flattens it.
-    const PrDrawPicture* picture = prDrawPlayPicture(play);
-    walkPicture(t, picture);
-    prDrawPictureRelease(picture);
+    // A play with keyed scopes or slots is walked as the list that flattens it.
+    const PrDrawList* list = prDrawPlayList(play);
+    walkList(t, list);
+    prDrawListRelease(list);
 }

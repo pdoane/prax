@@ -119,9 +119,9 @@ struct Structured {
         return format("\"{}\"", text);
     }
 
-    // Returns the keys of the marks that the paint recorded, through the pictures that it plays.
-    static void markKeys(const PrDrawPicture* picture, Set<uint64_t>& out) {
-        harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace&) {
+    // Returns the keys of the marks that the paint recorded, through the lists that it plays.
+    static void markKeys(const PrDrawList* list, Set<uint64_t>& out) {
+        harnessWalkList(list, [&](PrDrawItem item, const PrDrawPlace&) {
             if (prDrawItemKind(item) == PrDrawItemKind_Mark)
                 out.add(prDrawItemMark(item));
         });
@@ -180,9 +180,9 @@ TEST_CASE("a document's structure follows its roles in reading order, and leaves
         "      \"HTML\"\n");
     // Every key that the structure names was painted with a mark.
     Set<uint64_t> painted;
-    const PrDrawPicture* picture = prDrawPlayPicture(&s.play);
-    Structured::markKeys(picture, painted);
-    prDrawPictureRelease(picture);
+    const PrDrawList* list = prDrawPlayList(&s.play);
+    Structured::markKeys(list, painted);
+    prDrawListRelease(list);
     Set<uint64_t> named;
     s.structureKeys(kPrSemanticRoot, named);
     for (uint64_t key : named)

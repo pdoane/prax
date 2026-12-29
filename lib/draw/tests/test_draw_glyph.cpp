@@ -144,14 +144,14 @@ TEST_CASE("a glyph decoder is called through its functions") {
     CountingDecoder decoder{};
     decoder.destroyFn = [](PrDrawGlyphDecoder* d) { static_cast<CountingDecoder*>(d)->destroyed = true; };
     decoder.decodeFn = [](PrDrawGlyphDecoder* d, const PrFont*, uint16_t glyph, float, const PrFontPalette*, PrColor,
-            PrDrawRecorder*) {
+            PrDrawList*) {
         ++static_cast<CountingDecoder*>(d)->decoded;
         return glyph == 7;
     };
     const PrFont* font = load("NotoSans[wdth,wght].ttf");
-    PrDrawRecorder* recorder = reinterpret_cast<PrDrawRecorder*>(&decoder);
-    CHECK(prDrawGlyphDecoderDecode(&decoder, font, 7, 16, nullptr, PrColor{0, 0, 0, 1}, recorder));
-    CHECK(!prDrawGlyphDecoderDecode(&decoder, font, 8, 16, nullptr, PrColor{0, 0, 0, 1}, recorder));
+    PrDrawList* list = reinterpret_cast<PrDrawList*>(&decoder);
+    CHECK(prDrawGlyphDecoderDecode(&decoder, font, 7, 16, nullptr, PrColor{0, 0, 0, 1}, list));
+    CHECK(!prDrawGlyphDecoderDecode(&decoder, font, 8, 16, nullptr, PrColor{0, 0, 0, 1}, list));
     CHECK(decoder.decoded == 2);
     prDrawGlyphDecoderDestroy(&decoder);
     CHECK(decoder.destroyed);
@@ -167,25 +167,25 @@ TEST_CASE("a set of glyph decoders records a glyph with the first that draws it,
     first.destroyFn = destroy;
     second.destroyFn = destroy;
     first.decodeFn = [](PrDrawGlyphDecoder* d, const PrFont*, uint16_t glyph, float, const PrFontPalette*, PrColor,
-            PrDrawRecorder*) {
+            PrDrawList*) {
         ++static_cast<CountingDecoder*>(d)->decoded;
         return glyph == 7;
     };
     second.decodeFn = [](PrDrawGlyphDecoder* d, const PrFont*, uint16_t glyph, float, const PrFontPalette*, PrColor,
-            PrDrawRecorder*) {
+            PrDrawList*) {
         ++static_cast<CountingDecoder*>(d)->decoded;
         return glyph == 7 || glyph == 8;
     };
     PrDrawGlyphDecoder* decoders[] = {&first, &second};
     PrDrawGlyphDecoderSet* set = prDrawGlyphDecoderSetCreate(decoders, 2);
     const PrFont* font = load("NotoSans[wdth,wght].ttf");
-    PrDrawRecorder* recorder = reinterpret_cast<PrDrawRecorder*>(&first);
+    PrDrawList* list = reinterpret_cast<PrDrawList*>(&first);
     const PrColor black{0, 0, 0, 1};
-    CHECK(prDrawGlyphDecoderSetDecode(set, font, 7, 16, nullptr, black, recorder));
+    CHECK(prDrawGlyphDecoderSetDecode(set, font, 7, 16, nullptr, black, list));
     CHECK(first.decoded == 1);
     CHECK(second.decoded == 0);
-    CHECK(prDrawGlyphDecoderSetDecode(set, font, 8, 16, nullptr, black, recorder));
-    CHECK(!prDrawGlyphDecoderSetDecode(set, font, 9, 16, nullptr, black, recorder));
+    CHECK(prDrawGlyphDecoderSetDecode(set, font, 8, 16, nullptr, black, list));
+    CHECK(!prDrawGlyphDecoderSetDecode(set, font, 9, 16, nullptr, black, list));
     CHECK(first.decoded == 3);
     CHECK(second.decoded == 2);
     prDrawGlyphDecoderSetDestroy(set);
@@ -193,7 +193,7 @@ TEST_CASE("a set of glyph decoders records a glyph with the first that draws it,
     CHECK(second.destroyed);
     // An empty set draws no glyph.
     PrDrawGlyphDecoderSet* empty = prDrawGlyphDecoderSetCreate(nullptr, 0);
-    CHECK(!prDrawGlyphDecoderSetDecode(empty, font, 7, 16, nullptr, black, recorder));
+    CHECK(!prDrawGlyphDecoderSetDecode(empty, font, 7, 16, nullptr, black, list));
     prDrawGlyphDecoderSetDestroy(empty);
     prDrawGlyphDecoderSetDestroy(nullptr);
     prFontRelease(font);

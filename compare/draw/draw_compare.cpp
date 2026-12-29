@@ -1,10 +1,10 @@
 // draw_compare: lib/draw's renderers beside Blend2D and CoreGraphics, on draw_features' drawings and workloads,
 // draw_gallery's scenes, and captured pages. ./dev.sh compare draw runs it (compare/draw.py).
 //
-// Each drawing is recorded into a lib/draw picture as draw_bench records it, at its collection's size times the pixel
+// Each drawing is recorded into a lib/draw list as draw_bench records it, at its collection's size times the pixel
 // ratio. Each page that --page names (an HTML file beside its capture's JSON) is loaded without its scripts, laid out
 // in kPageViewport and played, as draw_bench's Pages collection does. The images are textures of a memory device, and
-// the picture or the play draws over the canvas's color. The engines render the picture onto premultiplied BGRA pixels:
+// the list or the play draws over the canvas's color. The engines render the list onto premultiplied BGRA pixels:
 //
 // - prax: lib/draw's CPU renderer, on the memory device, rendering steady frames of one frame object.
 // - prax-gpu: lib/draw's GPU renderer, on the platform's device, where the build has it and a device exists. Its
@@ -34,8 +34,8 @@
 #include "pr/draw_cpu.h"
 #include "pr/draw_glyph_bitmap.h"
 #include "pr/draw_glyph_svg.h"
+#include "pr/draw_list.h"
 #include "pr/draw_lower.h"
-#include "pr/draw_picture.h"
 #include "pr/gpu.h"
 #include "pr/gpu_memory.h"
 #include "pr/html_page.h"
@@ -136,17 +136,17 @@ constexpr uint32_t kGalleryMaxScenes = 16;
 // Draws the gallery's scene `index` as draw_bench draws it: with the drawing's shaper and cache, at time zero, with the
 // pointer away from the scene.
 template <uint32_t index>
-void drawScene(PrDrawRecorder* recorder, float width, float height, double time) {
+void drawScene(PrDrawList* list, float width, float height, double time) {
     scenes::scenesOpen(drawingShaper(), drawingResources());
     scenes::scenesSetTextures(drawingTextures());
     uint32_t count = 0;
     const scenes::Scene* all = scenes::allScenes(&count);
-    all[index].draw(recorder, width, height, time, scenes::SceneInput{});
+    all[index].draw(list, width, height, time, scenes::SceneInput{});
 }
 
 const Array<Drawing>& galleryDrawings() {
     static const Array<Drawing> drawings = [] {
-        constexpr void (*draws[kGalleryMaxScenes])(PrDrawRecorder*, float, float, double) = {
+        constexpr void (*draws[kGalleryMaxScenes])(PrDrawList*, float, float, double) = {
             drawScene<0>, drawScene<1>, drawScene<2>, drawScene<3>, drawScene<4>, drawScene<5>, drawScene<6>,
             drawScene<7>, drawScene<8>, drawScene<9>, drawScene<10>, drawScene<11>, drawScene<12>, drawScene<13>,
             drawScene<14>, drawScene<15>,
@@ -289,15 +289,13 @@ private:
     PrLayoutPlayer* player_ = prLayoutPlayerCreate();
 };
 
-// A device's texture cache, and the pictures that draw its textures. The cache realizes an image inside the call that
-// asks for it, so a drawing has its images once it is recorded.
+// A device's texture cache, and the lists that draw its textures. The cache realizes an image inside the call that asks
+// for it, so a drawing has its images once it is recorded.
 struct Recording {
     PrTextureCache* textures = nullptr;
     PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    PrDrawRecorder* drawing = prDrawRecorderCreate();
-    const PrDrawPicture* PR_NULLABLE drawn = nullptr;      // the drawing's own picture, if the case is a drawing
-    const PrDrawPicture* PR_NULLABLE framed = nullptr;
+    const PrDrawList* PR_NULLABLE drawn = nullptr;      // the drawing's own list, if the case is a drawing
+    const PrDrawList* PR_NULLABLE framed = nullptr;
 
     explicit Recording(PrGpuDevice* device) {
         PrTextureCacheDesc desc = prTextureCacheDescDefault(device);
@@ -305,10 +303,8 @@ struct Recording {
     }
 
     ~Recording() {
-        prDrawPictureRelease(framed);
-        prDrawPictureRelease(drawn);
-        prDrawRecorderDestroy(recorder);
-        prDrawRecorderDestroy(drawing);
+        prDrawListRelease(framed);
+        prDrawListRelease(drawn);
         prTextShaperDestroy(shaper);
         prTextureCacheDestroy(textures);
     }
@@ -316,16 +312,16 @@ struct Recording {
     Recording(const Recording&) = delete;
     Recording& operator=(const Recording&) = delete;
 
-    // Records the case at the pixel ratio over its canvas, which it writes to `canvas`, and writes the play of its
-    // picture to `play`. Returns false if a page did not load. The canvas is part of the picture, as what lies beneath
-    // the drawing, because the translator walk renders what it rasterizes over transparent pixels: drawing that reads
-    // what lies beneath reads the canvas only if the picture holds it.
+    // Records the case at the pixel ratio over its canvas, which it writes to `canvas`, and writes the play of its list
+    // to `play`. Returns false if a page did not load. The canvas is part of the list, as what lies beneath the
+    // drawing, because the translator walk renders what it rasterizes over transparent pixels: drawing that reads what
+    // lies beneath reads the canvas only if the list holds it.
     bool record(const Case& c, float pixelRatio, Pages& pages, PrDrawPlay* play, PrColor* canvas) {
         PrDrawPlay played{};
-        prDrawPictureRelease(drawn);
+        prDrawListRelease(drawn);
         drawn = nullptr;
         if (c.drawing != nullptr) {
-            prDrawRecorderBegin(drawing);
+            PrDrawList* drawing = prDrawListCreate();
             double ratio = double(pixelRatio);
             prDrawPushTransform(drawing, PrDrawTransform{.affine = PrDAffine2{ratio, 0, 0, ratio, 0, 0}});
             PrAppDisplay display = prAppDisplayDefault();
@@ -333,8 +329,8 @@ struct Recording {
             drawDrawing(*c.drawing, drawing, shaper, nullptr, display, textures, kWidth, kHeight, 0);
             prDrawPop(drawing);
             *canvas = drawingCanvas(*c.drawing);
-            drawn = prDrawRecorderFinish(drawing);
-            played.picture = drawn;
+            drawn = prDrawListFreeze(drawing);
+            played.list = drawn;
         } else {
             if (!pages.load(c.page, textures, pixelRatio))
                 return false;
@@ -342,13 +338,13 @@ struct Recording {
             *canvas = pages.canvas();
         }
         PrUVec2 extent = c.extent(pixelRatio);
-        prDrawPictureRelease(framed);
-        prDrawRecorderBegin(recorder);
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, float(extent.x), float(extent.y)}),
+        prDrawListRelease(framed);
+        PrDrawList* list = prDrawListCreate();
+        prDrawShape(list, prDrawGeometryRect(PrRect{0, 0, float(extent.x), float(extent.y)}),
             PrDrawPaint{.color = prColor16FromColor(*canvas)});
-        prDrawPlayRecord(recorder, &played);
-        framed = prDrawRecorderFinish(recorder);
-        *play = PrDrawPlay{.picture = framed};
+        prDrawPlayRecord(list, &played);
+        framed = prDrawListFreeze(list);
+        *play = PrDrawPlay{.list = framed};
         return true;
     }
 

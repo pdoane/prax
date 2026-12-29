@@ -5,7 +5,7 @@
 #include "pr/draw_glyph.h"
 #include "pr/draw_glyph_svg.h"
 #include "pr/draw_items.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/float.h"
 #include "pr/string.h"
 #include "pr/vec.h"
@@ -102,18 +102,16 @@ Array<uint8_t> withSvgDocument(Array<uint8_t> font, uint16_t glyph, const Array<
 
 constexpr uint32_t kSize = 100;
 
-// Renders what `record` records, and releases the picture.
+// Renders what `record` records, and releases the list.
 template <typename Record>
 Array<uint8_t> render(Record record) {
     Array<uint8_t> bytes(kSize * kSize * 4);
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    record(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
+    PrDrawList* list = prDrawListCreate();
+    record(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     PrPixels into{bytes.data(), size_t(kSize) * 4, {kSize, kSize}};
-    REQUIRE(harnessRenderPicture(picture, into) == PrStatus_Ok);
-    prDrawPictureRelease(picture);
+    REQUIRE(harnessRenderList(frozen, into) == PrStatus_Ok);
+    prDrawListRelease(frozen);
     return bytes;
 }
 
@@ -178,15 +176,15 @@ TEST_CASE("an SVG glyph draws as the same glyph's color layers do, in the same p
         run.glyphs = &placed;
         run.glyphCount = 1;
         run.palette = palette;
-        Ink expected = inkOf(render([&](PrDrawRecorder* recorder) {
-            prDrawGlyphs(recorder, &run, PrVec2{}, {.color = PrColor{0, 0, 0, 1}});
+        Ink expected = inkOf(render([&](PrDrawList* list) {
+            prDrawGlyphs(list, &run, PrVec2{}, {.color = PrColor{0, 0, 0, 1}});
         }));
         REQUIRE(expected.coverage > 100);
 
-        Ink drawn = inkOf(render([&](PrDrawRecorder* recorder) {
-            prDrawPushTransform(recorder, PrDrawTransform{.affine = prDAffine2FromAffine2(prDrawGlyphTransform(&run, 0))});
-            REQUIRE(prDrawGlyphDecoderDecode(decoder, font, glyph, 70, &palette, PrColor{0, 0, 0, 1}, recorder));
-            prDrawPop(recorder);
+        Ink drawn = inkOf(render([&](PrDrawList* list) {
+            prDrawPushTransform(list, PrDrawTransform{.affine = prDAffine2FromAffine2(prDrawGlyphTransform(&run, 0))});
+            REQUIRE(prDrawGlyphDecoderDecode(decoder, font, glyph, 70, &palette, PrColor{0, 0, 0, 1}, list));
+            prDrawPop(list);
         }));
         CHECK(drawn.coverage == doctest::Approx(expected.coverage).epsilon(0.05));
         CHECK(prF64Abs(drawn.r - expected.r) < 20);
@@ -203,7 +201,6 @@ TEST_CASE("a glyph with no document is not the decoder's") {
     const PrFont* sans = load("NotoSans[wdth,wght].ttf");
     const PrFont* smiley = load("TwemojiSmileySbix.ttf");
     PrDrawGlyphDecoder* decoder = prDrawGlyphSvgCreate(nullptr, nullptr);
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
     // An outline, or an image of a bitmap strike, which the renderer draws itself.
     struct Glyph {
         const PrFont* font;
@@ -211,13 +208,12 @@ TEST_CASE("a glyph with no document is not the decoder's") {
     };
     const Glyph glyphs[] = {{sans, prFontCodePointGlyph(sans, 'A')}, {smiley, 2}};
     for (const Glyph& g : glyphs) {
-        prDrawRecorderBegin(recorder);
-        CHECK_FALSE(prDrawGlyphDecoderDecode(decoder, g.font, g.glyph, 70, nullptr, PrColor{0, 0, 0, 1}, recorder));
-        const PrDrawPicture* none = prDrawRecorderFinish(recorder);
-        CHECK(prRectIsEmpty(prDrawPictureFacts(none).bounds));
-        prDrawPictureRelease(none);
+        PrDrawList* list = prDrawListCreate();
+        CHECK_FALSE(prDrawGlyphDecoderDecode(decoder, g.font, g.glyph, 70, nullptr, PrColor{0, 0, 0, 1}, list));
+        const PrDrawList* none = prDrawListFreeze(list);
+        CHECK(prRectIsEmpty(prDrawListFacts(none).bounds));
+        prDrawListRelease(none);
     }
-    prDrawRecorderDestroy(recorder);
     prDrawGlyphDecoderDestroy(decoder);
     prFontRelease(smiley);
     prFontRelease(sans);
@@ -244,10 +240,10 @@ TEST_CASE("a gzip-compressed document draws as it does uncompressed, and not wit
     PrDrawGlyphDecoder* plain = prDrawGlyphSvgCreate(nullptr, nullptr);
     PrDrawTransform place{.affine = PrDAffine2{70, 0, 0, 70, 10, 85}};
     auto draw = [&](PrDrawGlyphDecoder* with, const PrFont* from, bool* decoded) {
-        return inkOf(render([&](PrDrawRecorder* recorder) {
-            prDrawPushTransform(recorder, place);
-            *decoded = prDrawGlyphDecoderDecode(with, from, glyph, 70, nullptr, PrColor{0, 0, 0, 1}, recorder);
-            prDrawPop(recorder);
+        return inkOf(render([&](PrDrawList* list) {
+            prDrawPushTransform(list, place);
+            *decoded = prDrawGlyphDecoderDecode(with, from, glyph, 70, nullptr, PrColor{0, 0, 0, 1}, list);
+            prDrawPop(list);
         }));
     };
     bool decoded = false;

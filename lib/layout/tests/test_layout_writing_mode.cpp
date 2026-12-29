@@ -123,11 +123,11 @@ struct Painted {
     bool turned;                    // true if drawn under a quarter turn
 };
 
-// Returns the glyphs that the tree paints, in the order it paints them, through the pictures that it plays.
+// Returns the glyphs that the tree paints, in the order it paints them, through the lists that it plays.
 Array<Painted> painted(PrLayoutTree* tree) {
     Painting painting = paintTree(tree);
     Array<Painted> out;
-    harnessWalkPicture(painting.picture, [&](PrDrawItem item, const PrDrawPlace& space) {
+    harnessWalkList(painting.list, [&](PrDrawItem item, const PrDrawPlace& space) {
         if (prDrawItemKind(item) != PrDrawItemKind_Glyphs)
             return;
         const PrFontGlyphRun& run = prDrawItemGlyphs(item)->run;

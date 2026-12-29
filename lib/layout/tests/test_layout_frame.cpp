@@ -1,4 +1,4 @@
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/layout_frame.h"
 #include "pr/layout_query.h"
 #include "pr/layout_scene.h"
@@ -710,11 +710,11 @@ TEST_CASE("a replaced node that a frame continues keeps its content until the fr
     root = prLayoutTreeFrameElement(f.tree, kPrLayoutNodeNone, 0, box);
     PrLayoutNode again = prLayoutTreeFrameReplaced(f.tree, root, 0, box);
     CHECK(again == pane);
-    CHECK(prLayoutNodeContent(f.tree, again).kind == PrLayoutContentKind_Picture);
+    CHECK(prLayoutNodeContent(f.tree, again).kind == PrLayoutContentKind_DrawList);
     // Setting no content clears it.
     PrLayoutContent none{};
     prLayoutTreeFrameSetContent(f.tree, again, &none);
     CHECK(prLayoutNodeContent(f.tree, again).kind == PrLayoutContentKind_None);
     layOut(f);
-    prDrawPictureRelease(content.picture);
+    prDrawListRelease(content.list);
 }

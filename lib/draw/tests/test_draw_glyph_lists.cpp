@@ -1,5 +1,5 @@
-// Glyphs that paint themselves: color layers recorded as pictures, a decoder's pictures, and the planner playing them
-// at their glyphs' positions, rendered by the CPU executor.
+// Glyphs that paint themselves: color layers recorded as lists, a decoder's lists, and the planner playing them at
+// their glyphs' positions, rendered by the CPU executor.
 
 #include "pr/array.h"
 #include "pr/blob_ref.h"
@@ -9,7 +9,7 @@
 #include "pr/draw_glyph.h"
 #include "pr/draw_glyph_backend.h"
 #include "pr/draw_items.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_plan.h"
 #include "pr/draw_renderer.h"
 #include "pr/format.h"
@@ -41,11 +41,13 @@ const PrFont* load(const char* name) {
     return font;
 }
 
-PrDrawPicture* recordLayers(PrDrawRecorder* recorder, const PrFont* font, uint16_t glyph) {
-    prDrawRecorderBegin(recorder);
-    if (!drawGlyphLayers(font, glyph, nullptr, kBlack, recorder))
+const PrDrawList* PR_NULLABLE recordLayers(const PrFont* font, uint16_t glyph) {
+    PrDrawList* list = prDrawListCreate();
+    if (!drawGlyphLayers(font, glyph, nullptr, kBlack, list)) {
+        prDrawListRelease(list);
         return nullptr;
-    return prDrawRecorderFinish(recorder);
+    }
+    return prDrawListFreeze(list);
 }
 
 // Calls `visit` with each leaf of the items and the transform from its space to the items' space.
@@ -72,7 +74,7 @@ struct ImageDecoder : PrDrawGlyphDecoder {
 };
 
 bool decodeImage(PrDrawGlyphDecoder* decoder, const PrFont* font, uint16_t glyph, float pixelsPerEm,
-        const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawRecorder* recorder) {
+        const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawList* list) {
     (void)palette;
     (void)foreground;
     ImageDecoder& d = *static_cast<ImageDecoder*>(decoder);
@@ -98,10 +100,10 @@ bool decodeImage(PrDrawGlyphDecoder* decoder, const PrFont* font, uint16_t glyph
     // A mirrored image reflects about the vertical line through the middle of its bounds.
     PrDrawTransform mirror{.affine = {-1, 0, 0, 1, double(image.bounds.left + image.bounds.right), 0}};
     if (image.mirrored)
-        prDrawPushTransform(recorder, mirror);
-    prDrawImage(recorder, &draw, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
+        prDrawPushTransform(list, mirror);
+    prDrawImage(list, &draw, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
     if (image.mirrored)
-        prDrawPop(recorder);
+        prDrawPop(list);
     prTextureRelease(texture);
     return true;
 }
@@ -142,25 +144,25 @@ struct Renderer {
         prCompressCodecSetDestroy(compress);
     }
 
-    // Renders the picture onto `size` by `size` transparent RGBA pixels.
-    Array<uint8_t> render(const PrDrawPicture* picture, uint32_t size) {
+    // Renders the list onto `size` by `size` transparent RGBA pixels.
+    Array<uint8_t> render(const PrDrawList* list, uint32_t size) {
         Array<uint8_t> bytes(size_t(size) * size * 4);
         for (uint8_t& byte : bytes)
             byte = 0;
         PrPixels pixels{bytes.data(), size_t(size) * 4, {size, size}};
-        PrDrawPlay play{.picture = picture};
+        PrDrawPlay play{.list = list};
         REQUIRE(prDrawRendererRenderPixels(renderer, &play, pixels, PrPixelFormat_Rgba8) == PrStatus_Ok);
         return bytes;
     }
 
-    // Returns the number of surfaces besides the target that the picture's plan draws into, those of `cause` alone if
-    // it is given, and those of any other cause than the color atlas's pages otherwise.
-    uint32_t surfaces(const PrDrawPicture* picture, uint32_t size, PrDrawSurfaceCause cause = PrDrawSurfaceCause_Count) {
+    // Returns the number of surfaces besides the target that the list's plan draws into, those of `cause` alone if it
+    // is given, and those of any other cause than the color atlas's pages otherwise.
+    uint32_t surfaces(const PrDrawList* list, uint32_t size, PrDrawSurfaceCause cause = PrDrawSurfaceCause_Count) {
         PrDrawFrame* frame = prDrawFrameCreate(renderer);
         PrGpuCommands* commands = nullptr;
         REQUIRE(prGpuCommandsBegin(device, nullptr, &commands));
         PrDrawTarget target{.extent = {size, size}, .format = PrPixelFormat_Rgba8, .commands = commands};
-        PrDrawPlay play{.picture = picture};
+        PrDrawPlay play{.list = list};
         REQUIRE(prDrawFramePrepare(frame, &play, &target) == PrStatus_Ok);
         const PrDrawPlan* plan = prDrawFramePlan(frame);
         uint32_t count = 0;
@@ -175,15 +177,13 @@ struct Renderer {
 };
 
 // Records a run of one glyph of `size` at `at`.
-const PrDrawPicture* recordGlyph(const PrFont* font, uint16_t id, float size, PrVec2 at, PrDrawPaint paint) {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+const PrDrawList* recordGlyph(const PrFont* font, uint16_t id, float size, PrVec2 at, PrDrawPaint paint) {
+    PrDrawList* list = prDrawListCreate();
     PrFontGlyph glyph{id, at};
     PrFontGlyphRun run{.font = font, .size = size, .glyphs = &glyph, .glyphCount = 1};
-    prDrawGlyphs(recorder, &run, PrVec2{0, 0}, paint);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
-    return picture;
+    prDrawGlyphs(list, &run, PrVec2{0, 0}, paint);
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    return frozen;
 }
 
 String pixel(const Array<uint8_t>& bytes, uint32_t size, uint32_t x, uint32_t y) {
@@ -283,11 +283,10 @@ TEST_CASE("a sweep turns counterclockwise from +x over the whole turn") {
     // The test font's sweep from 0 to 360 degrees, padded outside its stops at a quarter and three quarters of the
     // turn: linen, blue, red, dark slate gray.
     const PrFont* font = load("ColrTestGlyphs.ttf");
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    PrDrawPicture* drawn = recordLayers(recorder, font, 12);
+    const PrDrawList* drawn = recordLayers(font, 12);
     REQUIRE(drawn != nullptr);
     const PrDrawBrush* brush = nullptr;
-    eachLeaf(prDrawPictureItems(drawn), prAffine2Identity(), [&](PrDrawItem item, PrAffine2) {
+    eachLeaf(prDrawListItems(drawn), prAffine2Identity(), [&](PrDrawItem item, PrAffine2) {
         brush = brush != nullptr ? brush : prDrawItemBrush(item);
     });
     REQUIRE(brush != nullptr);
@@ -301,22 +300,20 @@ TEST_CASE("a sweep turns counterclockwise from +x over the whole turn") {
         CHECK(brush->stops[i].offset == doctest::Approx(offsets[i]).epsilon(1e-3));
     CHECK(prColorFromColor16(brush->stops[2].color).b == 1.0f);
     CHECK(prColorFromColor16(brush->stops[3].color).r == 1.0f);
-    prDrawPictureRelease(drawn);
+    prDrawListRelease(drawn);
     // A glyph with no color layers has none.
-    CHECK(recordLayers(recorder, font, 0) == nullptr);
-    prDrawRecorderDestroy(recorder);
+    CHECK(recordLayers(font, 0) == nullptr);
     prFontRelease(font);
 }
 
 TEST_CASE("a color glyph's fill under a transform covers the em box, mapped through the transform") {
     const PrFont* font = load("ColrTestGlyphs.ttf");
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
     uint32_t checked = 0;
     for (uint32_t g = 200; g < 230; ++g) {
-        PrDrawPicture* drawn = recordLayers(recorder, font, uint16_t(g));
+        const PrDrawList* drawn = recordLayers(font, uint16_t(g));
         if (drawn == nullptr)
             continue;
-        eachLeaf(prDrawPictureItems(drawn), prAffine2Identity(), [&](PrDrawItem item, PrAffine2 toEms) {
+        eachLeaf(prDrawListItems(drawn), prAffine2Identity(), [&](PrDrawItem item, PrAffine2 toEms) {
             if (prDrawItemKind(item) != PrDrawItemKind_Shape || prAffine2IsIdentity(toEms))
                 return;
             PrDrawGeometry geometry = prDrawItemGeometry(item);
@@ -329,26 +326,25 @@ TEST_CASE("a color glyph's fill under a transform covers the em box, mapped thro
             CHECK(ems.bottom >= 15.99f);
             ++checked;
         });
-        prDrawPictureRelease(drawn);
+        prDrawListRelease(drawn);
     }
     CHECK(checked > 0);
-    prDrawRecorderDestroy(recorder);
     prFontRelease(font);
 }
 
-TEST_CASE("a glyph without a picture fills its outline") {
+TEST_CASE("a glyph without a list fills its outline") {
     const PrFont* font = load("NotoSans[wdth,wght].ttf");
     uint16_t h = prFontCodePointGlyph(font, 'H');
     PrRect bounds = prFontGlyphBounds(font, h);
-    const PrDrawPicture* picture = recordGlyph(font, h, 100, PrVec2{10, 90}, PrDrawPaint{.color = PrColor{0, 0, 1, 1}});
+    const PrDrawList* list = recordGlyph(font, h, 100, PrVec2{10, 90}, PrDrawPaint{.color = PrColor{0, 0, 1, 1}});
     Renderer r(true);
-    Array<uint8_t> pixels = r.render(picture, 100);
+    Array<uint8_t> pixels = r.render(list, 100);
     // A pixel inside the left stem, and a pixel in the counter between the stems above the bar.
     uint32_t stem = uint32_t(10 + bounds.left * 100 + 4);
     CHECK(pixel(pixels, 100, stem, 40) == "0 0 255 255");
     CHECK(pixel(pixels, 100, uint32_t(10 + (bounds.left + bounds.right) * 50), 40) == "0 0 0 0");
     CHECK(r.decoder.decodes == 0);
-    prDrawPictureRelease(picture);
+    prDrawListRelease(list);
     prFontRelease(font);
 }
 
@@ -357,27 +353,27 @@ TEST_CASE("a color glyph paints its own colors, times the paint's alpha, from a 
     // (0.5, -0.6) ems.
     const PrFont* font = load("ColrTestGlyphs.ttf");
     Renderer r(false);
-    const PrDrawPicture* opaque = recordGlyph(font, 12, 100, PrVec2{0, 100}, PrDrawPaint{.color = kBlack});
+    const PrDrawList* opaque = recordGlyph(font, 12, 100, PrVec2{0, 100}, PrDrawPaint{.color = kBlack});
     Array<uint8_t> pixels = r.render(opaque, 100);
     CHECK(pixel(pixels, 100, 70, 20) == "250 240 230 255");
     CHECK(pixel(pixels, 100, 70, 60) == "47 79 79 255");
     // The glyph's layers draw once into a page, which the plan reads.
     CHECK(r.surfaces(opaque, 100) == 0);
     CHECK(r.surfaces(opaque, 100, PrDrawSurfaceCause_Glyphs) == 1);
-    const PrDrawPicture* faded = recordGlyph(font, 12, 100, PrVec2{0, 100}, PrDrawPaint{.color = PrColor{0, 0, 0, 0.5f}});
+    const PrDrawList* faded = recordGlyph(font, 12, 100, PrVec2{0, 100}, PrDrawPaint{.color = PrColor{0, 0, 0, 0.5f}});
     pixels = r.render(faded, 100);
     CHECK(pixel(pixels, 100, 70, 60) == "24 40 40 128");
     // The page's texels composite at half their alpha, with no surface of their own.
     CHECK(r.surfaces(faded, 100) == 0);
     // A blend mode composites the glyph as one, over what lies beneath.
-    const PrDrawPicture* blended = recordGlyph(font, 12, 100, PrVec2{0, 100},
+    const PrDrawList* blended = recordGlyph(font, 12, 100, PrVec2{0, 100},
         PrDrawPaint{.color = kBlack, .blendMode = PrDrawBlendMode_Multiply});
     CHECK(r.surfaces(blended, 100) == 0);
     pixels = r.render(blended, 100);
     CHECK(pixel(pixels, 100, 70, 60) == "47 79 79 255");
-    prDrawPictureRelease(blended);
-    prDrawPictureRelease(faded);
-    prDrawPictureRelease(opaque);
+    prDrawListRelease(blended);
+    prDrawListRelease(faded);
+    prDrawListRelease(opaque);
     prFontRelease(font);
 }
 
@@ -385,22 +381,20 @@ TEST_CASE("glyphs that paint themselves draw from pages that a frame draws once 
     const PrFont* colr = load("ColrTestGlyphs.ttf");
     const PrFont* sbix = load("TwemojiSmileySbix.ttf");
     // Runs of color layers and of an image at quarter pixels, some at the same phase as others, and a glyph too large
-    // for a page, which plays its picture.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    // for a page, which plays its list.
+    PrDrawList* list = prDrawListCreate();
     PrFontGlyph layered[6];
     for (uint32_t i = 0; i < 6; ++i)
         layered[i] = PrFontGlyph{uint16_t(10 + i % 3), {4.25f * float(i) + 20 * float(i), 30.5f}};
     PrFontGlyphRun colrRun{.font = colr, .size = 18, .glyphs = layered, .glyphCount = 6};
-    prDrawGlyphs(recorder, &colrRun, PrVec2{0, 0}, PrDrawPaint{.color = kBlack});
+    prDrawGlyphs(list, &colrRun, PrVec2{0, 0}, PrDrawPaint{.color = kBlack});
     PrFontGlyph smiley[2] = {{2, {10.1f, 70}}, {2, {60.6f, 70}}};
     PrFontGlyphRun sbixRun{.font = sbix, .size = 32, .glyphs = smiley, .glyphCount = 2};
-    prDrawGlyphs(recorder, &sbixRun, PrVec2{0, 0}, PrDrawPaint{.color = PrColor{0, 0, 0, 0.75f}});
+    prDrawGlyphs(list, &sbixRun, PrVec2{0, 0}, PrDrawPaint{.color = PrColor{0, 0, 0, 0.75f}});
     PrFontGlyph large{12, {0, 300}};
     PrFontGlyphRun largeRun{.font = colr, .size = 600, .glyphs = &large, .glyphCount = 1};
-    prDrawGlyphs(recorder, &largeRun, PrVec2{0, 0}, PrDrawPaint{.color = kBlack});
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
+    prDrawGlyphs(list, &largeRun, PrVec2{0, 0}, PrDrawPaint{.color = kBlack});
+    const PrDrawList* frozen = prDrawListFreeze(list);
     Renderer r(true);
     const PrUVec2 extent{160, 160};
     // The first prepare draws the pages, and the next reads them without drawing.
@@ -409,7 +403,7 @@ TEST_CASE("glyphs that paint themselves draw from pages that a frame draws once 
         PrGpuCommands* commands = nullptr;
         REQUIRE(prGpuCommandsBegin(r.device, nullptr, &commands));
         PrDrawTarget target{.extent = extent, .format = PrPixelFormat_Rgba8, .commands = commands};
-        PrDrawPlay play{.picture = picture};
+        PrDrawPlay play{.list = frozen};
         REQUIRE(prDrawFramePrepare(frame, &play, &target) == PrStatus_Ok);
         prGpuCommandsSubmit(commands);
         return prDrawFrameStats(frame).plan;
@@ -423,20 +417,20 @@ TEST_CASE("glyphs that paint themselves draw from pages that a frame draws once 
     CHECK(second.keptSurfaces >= 1);
     prDrawRendererSetReference(r.renderer, 0);
     prDrawFrameDestroy(frame);
-    // The atlas draws what each glyph's picture draws where the glyph lands.
-    Array<uint8_t> atlas = r.render(picture, extent.x);
+    // The atlas draws what each glyph's list draws where the glyph lands.
+    Array<uint8_t> atlas = r.render(frozen, extent.x);
     prDrawRendererSetReference(r.renderer, PrDrawPlanReferenceFlag_Paths);
-    Array<uint8_t> pictures = r.render(picture, extent.x);
+    Array<uint8_t> paths = r.render(frozen, extent.x);
     uint32_t worst = 0;
     uint32_t inked = 0;
     for (uint32_t i = 0; i < atlas.count(); ++i) {
-        uint32_t difference = atlas[i] > pictures[i] ? atlas[i] - pictures[i] : pictures[i] - atlas[i];
+        uint32_t difference = atlas[i] > paths[i] ? atlas[i] - paths[i] : paths[i] - atlas[i];
         worst = difference > worst ? difference : worst;
         inked += atlas[i] != 0 ? 1 : 0;
     }
     CHECK(inked > 1000);
     CHECK(worst <= 2);
-    prDrawPictureRelease(picture);
+    prDrawListRelease(frozen);
     prFontRelease(sbix);
     prFontRelease(colr);
 }
@@ -454,45 +448,43 @@ TEST_CASE("a bitmap glyph draws its strike's image, and nothing without a decode
         REQUIRE(prFontGlyphImage(font, id, 64, &image));
         // The glyph at 64 pixels per em, with its image's center at the target's center.
         PrVec2 at{40 - (image.bounds.left + image.bounds.right) * 32, 40 - (image.bounds.top + image.bounds.bottom) * 32};
-        const PrDrawPicture* picture = recordGlyph(font, id, 64, at, PrDrawPaint{.color = kBlack});
+        const PrDrawList* list = recordGlyph(font, id, 64, at, PrDrawPaint{.color = kBlack});
         // The glyph is opaque somewhere, and is drawn in its own colors instead of the black paint.
         Renderer decoding(true);
-        Array<uint8_t> drawn = decoding.render(picture, 80);
+        Array<uint8_t> drawn = decoding.render(list, 80);
         CHECK(most(drawn, 3) == 255);
         CHECK(most(drawn, 0) > 200);
         Renderer plain(false);
-        Array<uint8_t> none = plain.render(picture, 80);
+        Array<uint8_t> none = plain.render(list, 80);
         CHECK(most(none, 3) == 0);
-        prDrawPictureRelease(picture);
+        prDrawListRelease(list);
         prFontRelease(font);
     }
 }
 
-TEST_CASE("a glyph's picture is decoded once for the plans that draw it alike") {
+TEST_CASE("a glyph's list is decoded once for the plans that draw it alike") {
     const PrFont* font = load("TwemojiSmileySbix.ttf");
     PrFontGlyphImage image{};
     REQUIRE(prFontGlyphImage(font, 2, 64, &image));
     // Two glyphs of a run, and sizes whose strike is the same.
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrFontGlyph glyphs[] = {{2, {0, 60}}, {2, {60, 60}}};
     PrFontGlyphRun run{.font = font, .size = 60, .glyphs = glyphs, .glyphCount = 2};
-    prDrawGlyphs(recorder, &run, PrVec2{0, 0}, PrDrawPaint{.color = kBlack});
+    prDrawGlyphs(list, &run, PrVec2{0, 0}, PrDrawPaint{.color = kBlack});
     run.size = 61;
-    prDrawGlyphs(recorder, &run, PrVec2{0, 70}, PrDrawPaint{.color = kBlack});
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
+    prDrawGlyphs(list, &run, PrVec2{0, 70}, PrDrawPaint{.color = kBlack});
+    const PrDrawList* frozen = prDrawListFreeze(list);
     Renderer r(true);
-    Array<uint8_t> first = r.render(picture, 128);
+    Array<uint8_t> first = r.render(frozen, 128);
     CHECK(r.decoder.decodes == 1);
-    Array<uint8_t> second = r.render(picture, 128);
+    Array<uint8_t> second = r.render(frozen, 128);
     CHECK(r.decoder.decodes == 1);
     CHECK(prMemEquals(first.data(), second.data(), first.count()));
-    prDrawPictureRelease(picture);
+    prDrawListRelease(frozen);
     prFontRelease(font);
 }
 
-TEST_CASE("a color glyph's picture is kept by the text color only if its layers take it") {
+TEST_CASE("a color glyph's list is kept by the text color only if its layers take it") {
     const PrFont* font = load("ColrTestGlyphs.ttf");
     DrawGlyphCache* cache = drawGlyphCacheCreate(nullptr);
     drawGlyphCacheBegin(cache);
@@ -502,14 +494,14 @@ TEST_CASE("a color glyph's picture is kept by the text color only if its layers 
     for (uint16_t g = 0; g < prFontGlyphCount(font); ++g) {
         if (!prFontGlyphHasColor(font, g))
             continue;
-        const PrDrawPicture* red = drawGlyphCachePicture(cache, font, g, 20, palette, PrColor{1, 0, 0, 1});
-        const PrDrawPicture* blue = drawGlyphCachePicture(cache, font, g, 20, palette, PrColor{0, 0, 1, 1});
+        const PrDrawList* red = drawGlyphCacheList(cache, font, g, 20, palette, PrColor{1, 0, 0, 1});
+        const PrDrawList* blue = drawGlyphCacheList(cache, font, g, 20, palette, PrColor{0, 0, 1, 1});
         if (red == nullptr)
             continue;
         CAPTURE(g);
         bool takes = prFontGlyphUsesForeground(font, g);
         CHECK((red == blue) == !takes);
-        CHECK(drawGlyphCachePicture(cache, font, g, 20, palette, PrColor{1, 0, 0, 1}) == red);
+        CHECK(drawGlyphCacheList(cache, font, g, 20, palette, PrColor{1, 0, 0, 1}) == red);
         ++(takes ? taking : other);
     }
     CHECK(taking > 0);
@@ -528,11 +520,11 @@ TEST_CASE("a TIFF image in an sbix strike draws at its glyph's position") {
     const PrFont* font = nullptr;
     REQUIRE(prFontCreate(BlobRef::adopt(prBlobCopy(bytes)), 0, nullptr, &font) == PrStatus_Ok);
     // The image's 32 pixels at 32 pixels per em fill an em above the baseline: 40 to 72 across, 8 to 40 down.
-    const PrDrawPicture* picture = recordGlyph(font, 2, 32, PrVec2{40, 40}, PrDrawPaint{.color = kBlack});
+    const PrDrawList* list = recordGlyph(font, 2, 32, PrVec2{40, 40}, PrDrawPaint{.color = kBlack});
     Renderer r(true);
-    Array<uint8_t> pixels = r.render(picture, 80);
+    Array<uint8_t> pixels = r.render(list, 80);
     CHECK(pixel(pixels, 80, 56, 24) == "0 0 255 255");
     CHECK(pixel(pixels, 80, 20, 60) == "0 0 0 0");
-    prDrawPictureRelease(picture);
+    prDrawListRelease(list);
     prFontRelease(font);
 }

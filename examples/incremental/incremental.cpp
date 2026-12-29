@@ -542,7 +542,7 @@ struct Stream {
     bool follow = true;
     double scrollBy = 0;
 
-    const PrDrawPicture* recorded = nullptr; // the page as the last frame played it
+    const PrDrawList* recorded = nullptr; // the page as the last frame played it
     PrAppDisplay display = prAppDisplayDefault();
     PrAppUserPreferences preferences = prAppUserPreferencesDefault();
 };
@@ -723,7 +723,7 @@ void closeStream(Stream& s) {
     s.page = nullptr;
     prMarkdownDestroy(s.mirror);
     s.mirror = nullptr;
-    prDrawPictureRelease(s.recorded);
+    prDrawListRelease(s.recorded);
     s.recorded = nullptr;
 }
 
@@ -1025,30 +1025,30 @@ void advance(Stream& s, double delta) {
     PrLayoutPlayer* player = prLayoutPlayerCreate();
     PrDrawPlay play{};
     prLayoutCompositorPlay(s.compositor, 0, prAffine2Identity(), player, &play);
-    prDrawPictureRelease(s.recorded);
-    s.recorded = play.picture;
+    prDrawListRelease(s.recorded);
+    s.recorded = play.list;
     if (s.recorded != nullptr)
-        prDrawPictureRetain(s.recorded);
+        prDrawListRetain(s.recorded);
     prLayoutPlayerDestroy(player);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The controls
 
-// Draws the page that the context, a picture, holds, clipped to the pane.
-void paintPage(void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
+// Draws the page that the context, a list, holds, clipped to the pane.
+void paintPage(void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
     PrDrawClip clip{.geometry = prDrawGeometryRect(PrRect{0, 0, extent.x, extent.y}), .edges = PrDrawEdges_Aliased};
-    prDrawPushClip(recorder, clip);
-    prDrawEmbed(recorder, static_cast<const PrDrawPicture*>(context), PrDVec2{0, 0});
-    prDrawPop(recorder);
+    prDrawPushClip(list, clip);
+    prDrawEmbed(list, static_cast<const PrDrawList*>(context), PrDVec2{0, 0});
+    prDrawPop(list);
 }
 
 void retainPage(void* PR_NULLABLE context) {
-    prDrawPictureRetain(static_cast<const PrDrawPicture*>(context));
+    prDrawListRetain(static_cast<const PrDrawList*>(context));
 }
 
 void releasePage(void* PR_NULLABLE context) {
-    prDrawPictureRelease(static_cast<const PrDrawPicture*>(context));
+    prDrawListRelease(static_cast<const PrDrawList*>(context));
 }
 
 // Returns the status line: what has been delivered, and what the last piece changed.
@@ -1175,7 +1175,7 @@ void buildApp(void* context, PrKit* kit, PrLayoutNode root) {
         if (s.recorded != nullptr && !isImage(s.sample)) {
             content.kind = PrLayoutContentKind_Painter;
             content.painter = PrLayoutPainter{
-                .context = const_cast<PrDrawPicture*>(s.recorded),
+                .context = const_cast<PrDrawList*>(s.recorded),
                 .paint = paintPage,
                 .retain = retainPage,
                 .release = releasePage,

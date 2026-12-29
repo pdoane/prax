@@ -1,11 +1,11 @@
-// lib/draw in tests: renders on the memory device that the tests share, what a picture draws as text, and a walk of
-// what a picture draws, with the place that each item draws in.
+// lib/draw in tests: renders on the memory device that the tests share, what a list draws as text, and a walk of what a
+// list draws, with the place that each item draws in.
 
 #pragma once
 
 #include "pr/draw_cpu.h"
 #include "pr/draw_items.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_place.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_renderer_backend.h"
@@ -40,8 +40,7 @@ inline PrDrawRenderer* harnessRasterizer() {
 
 // Returns a Texture source of `rect` of the image's texels, realized in the cache of the shared memory device, with
 // every mip level if `flags` has PrTextureCacheFlag_Levels. Returns a source that draws nothing if the image does not
-// realize. The cache holds the texture until its next trim, and a picture that records the source holds it from then
-// on.
+// realize. The cache holds the texture until its next trim, and a list that records the source holds it from then on.
 inline PrDrawSource harnessMemoryTexture(const PrTextureSource* image, PrRect rect, PrTextureCacheFlags flags = 0) {
     PrTextureView view{};
     PrTextureCacheAsk ask = prTextureCacheAskEncoded(flags);
@@ -65,19 +64,18 @@ inline PrStatus harnessRenderPlay(const PrDrawPlay& play, PrPixels pixels, PrPix
     return status;
 }
 
-// Renders `picture` over `pixels`, as harnessRenderPlay renders a play.
-inline PrStatus harnessRenderPicture(const PrDrawPicture* picture, PrPixels pixels,
-        PrPixelFormat format = PrPixelFormat_Rgba8) {
-    PrDrawPlay play{.picture = picture};
+// Renders `list` over `pixels`, as harnessRenderPlay renders a play.
+inline PrStatus harnessRenderList(const PrDrawList* list, PrPixels pixels, PrPixelFormat format = PrPixelFormat_Rgba8) {
+    PrDrawPlay play{.list = list};
     return harnessRenderPlay(play, pixels, format);
 }
 
-// Returns what `picture` draws as text (prDrawPictureDump).
-inline String harnessPictureDump(const PrDrawPicture* picture) {
-    return String::adopt(prDrawPictureDump(picture));
+// Returns what `list` draws as text (prDrawListDump).
+inline String harnessListDump(const PrDrawList* list) {
+    return String::adopt(prDrawListDump(list));
 }
 
-// Calls `visit(item, place)` with each item of `items` and, in their place, the items of each scope and of each picture
+// Calls `visit(item, place)` with each item of `items` and, in their place, the items of each scope and of each list
 // that an Embed item plays, a scope before what it holds. `place` is where the item draws (PrDrawPlace). A Transform
 // item is reported in the place around it.
 template <typename Visit>
@@ -88,7 +86,7 @@ void harnessWalkItems(PrDrawItems items, const PrDrawPlace& place, Visit&& visit
             case PrDrawItemKind_Embed: {
                 const PrDrawItemEmbedDraw& embed = *prDrawItemEmbed(item);
                 PrDrawPlace moved = prDrawPlaceMoved(&place, embed.offset);
-                harnessWalkItems(prDrawPictureItems(embed.picture), moved, visit);
+                harnessWalkItems(prDrawListItems(embed.list), moved, visit);
                 break;
             }
             case PrDrawItemKind_Transform: {
@@ -104,11 +102,11 @@ void harnessWalkItems(PrDrawItems items, const PrDrawPlace& place, Visit&& visit
     }
 }
 
-// Calls `visit(item, place)` with each item that `picture` draws at the root (harnessWalkItems).
+// Calls `visit(item, place)` with each item that `list` draws at the root (harnessWalkItems).
 template <typename Visit>
-void harnessWalkPicture(const PrDrawPicture* picture, Visit&& visit) {
+void harnessWalkList(const PrDrawList* list, Visit&& visit) {
     PrDrawPlace root = prDrawPlaceFromDAffine2(PrDAffine2{1, 0, 0, 1, 0, 0});
-    harnessWalkItems(prDrawPictureItems(picture), root, visit);
+    harnessWalkItems(prDrawListItems(list), root, visit);
 }
 
 } // namespace harness

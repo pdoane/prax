@@ -64,8 +64,8 @@ struct Block {
     }
 };
 
-// What a picture paints, through the pictures it plays, ignoring transforms: its rectangles, the colors of its glyph
-// runs, and the clips pushed around them.
+// What a list paints, through the lists it plays, ignoring transforms: its rectangles, the colors of its glyph runs,
+// and the clips pushed around them.
 struct Painted {
     struct Fill {
         PrRect rect;
@@ -75,8 +75,8 @@ struct Painted {
     Array<PrColor16> glyphColors;
     uint32_t clips = 0;
 
-    void read(const PrDrawPicture* picture) {
-        harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace&) {
+    void read(const PrDrawList* list) {
+        harnessWalkList(list, [&](PrDrawItem item, const PrDrawPlace&) {
             switch (prDrawItemKind(item)) {
                 case PrDrawItemKind_Shape: {
                     PrDrawGeometry geometry = prDrawItemGeometry(item);
@@ -97,7 +97,7 @@ struct Painted {
 Painted paintOf(PrLayoutTree* tree) {
     Painting painting = paintTree(tree);
     Painted painted;
-    painted.read(painting.picture);
+    painted.read(painting.list);
     return painted;
 }
 

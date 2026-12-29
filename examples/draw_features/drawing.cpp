@@ -47,13 +47,7 @@ const PrTextureSource* cachedCard = nullptr;
 const PrTextureSource* cachedFrame = nullptr;
 const PrTextureSource* cachedTile = nullptr;
 const PrTextureSource* cachedDecoded = nullptr;
-const PrDrawPicture* cachedMotif = nullptr;
-
-// The recorders of the pictures that drawings record apart from their own (pictureBegin), idle.
-Array<PrDrawRecorder*>& idleRecorders() {
-    static Array<PrDrawRecorder*> recorders;
-    return recorders;
-}
+const PrDrawList* cachedMotif = nullptr;
 
 // Returns an image that holds a copy of the pixels. The library makes the image once and keeps it for every drawing
 // that shows the pixels.
@@ -133,7 +127,7 @@ String keyOf(const char* file, const PrFontDerivation& d) {
 }
 
 // Records the captions that the drawing made, then forgets them.
-void drawCaptions(PrDrawRecorder* recorder) {
+void drawCaptions(PrDrawList* list) {
     TextStyle style;
     style.font = fontNamed("NotoSans.ttf");
     style.paint.color = kGray;
@@ -150,22 +144,22 @@ void drawCaptions(PrDrawRecorder* recorder) {
         // A chip of paper behind the caption keeps it legible over what the drawing drew there.
         float y = c.band.bottom - 4;
         PrRect chip{x - 4, y - style.size, x + width + 4, y + style.size * 0.35f};
-        prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(chip, 3)), {.color = withAlpha(kPaper, 0.85f)});
-        drawText(recorder, style, c.text, PrVec2{x, y});
+        prDrawShape(list, prDrawGeometryCornerRect(prCornerRectRound(chip, 3)), {.color = withAlpha(kPaper, 0.85f)});
+        drawText(list, style, c.text, PrVec2{x, y});
     }
     pendingCaptions().clear();
 }
 
 } // namespace
 
-void drawDrawing(const Drawing& drawing, PrDrawRecorder* recorder, PrTextShaper* shaper, PrFontHinter* PR_NULLABLE hinter,
+void drawDrawing(const Drawing& drawing, PrDrawList* list, PrTextShaper* shaper, PrFontHinter* PR_NULLABLE hinter,
         const PrAppDisplay& display, PrTextureCache* PR_NULLABLE textures, float width, float height, double time) {
     currentShaper = shaper;
     currentHinter = hinter;
     currentDisplay = display;
     currentTextures = textures;
-    drawing.draw(recorder, width, height, time);
-    drawCaptions(recorder);
+    drawing.draw(list, width, height, time);
+    drawCaptions(list);
     currentShaper = nullptr;
     currentHinter = nullptr;
     currentDisplay = prAppDisplayDefault();
@@ -209,7 +203,7 @@ PrDrawSource imageSource(const PrTextureSource* image, PrRect rect, PrDrawSampli
     // The window's cache has no pool, so an image of pixels in memory realizes in the ask.
     if (currentTextures == nullptr)
         return PrDrawSource{};
-    // The cache holds the texture until the picture that records the source does.
+    // The cache holds the texture until the list that records the source does.
     const PrTexture* texture = nullptr;
     PrTextureCacheState state = prTextureCacheRealize(currentTextures, image, prTextureCacheAskEncoded(flags), &texture);
     prTextureRelease(texture);
@@ -220,25 +214,6 @@ PrDrawSource imageSource(const PrTextureSource* image, PrRect rect, PrDrawSampli
 
 void caption(PrRect band, PrStringView text) {
     pendingCaptions().push(Caption{band, text, true, 11, kGray});
-}
-
-PrDrawRecorder* pictureBegin() {
-    Array<PrDrawRecorder*>& idle = idleRecorders();
-    PrDrawRecorder* recorder = nullptr;
-    if (idle.count() != 0) {
-        recorder = idle.last();
-        idle.pop();
-    } else {
-        recorder = prDrawRecorderCreate();
-    }
-    prDrawRecorderBegin(recorder);
-    return recorder;
-}
-
-const PrDrawPicture* pictureEnd(PrDrawRecorder* recorder) {
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    idleRecorders().push(recorder);
-    return picture;
 }
 
 const PrTextureSource* testCard() {
@@ -320,19 +295,19 @@ const PrTextureSource* PR_NULLABLE decodedCard() {
     return cachedDecoded;
 }
 
-const PrDrawPicture* motif() {
+const PrDrawList* motif() {
     if (cachedMotif != nullptr)
         return cachedMotif;
-    PrDrawRecorder* recorder = pictureBegin();
+    PrDrawList* list = prDrawListCreate();
     for (uint32_t i = 0; i < 6; ++i) {
         float angle = 2 * kPi * float(i) / 6;
         PrVec2 c{20 + 10 * prF32Cos(angle), 20 + 10 * prF32Sin(angle)};
-        prDrawShape(recorder, prDrawGeometryEllipse(c, PrVec2{8, 8}), {.color = withAlpha(i % 2 == 0 ? kRed : kGold, 0.85f)});
+        prDrawShape(list, prDrawGeometryEllipse(c, PrVec2{8, 8}), {.color = withAlpha(i % 2 == 0 ? kRed : kGold, 0.85f)});
     }
-    prDrawShape(recorder, prDrawGeometryEllipse(PrVec2{20, 20}, PrVec2{6, 6}), {.color = kPurple});
+    prDrawShape(list, prDrawGeometryEllipse(PrVec2{20, 20}, PrVec2{6, 6}), {.color = kPurple});
     PrDrawStroke ring = strokeOf(1.5f);
-    prDrawShape(recorder, prDrawGeometryEllipse(PrVec2{20, 20}, PrVec2{19, 19}), {.color = kInk, .stroke = &ring});
-    cachedMotif = pictureEnd(recorder);
+    prDrawShape(list, prDrawGeometryEllipse(PrVec2{20, 20}, PrVec2{19, 19}), {.color = kInk, .stroke = &ring});
+    cachedMotif = prDrawListFreeze(list);
     return cachedMotif;
 }
 
@@ -341,12 +316,9 @@ void releaseDrawingImages() {
     prTextureSourceRelease(cachedFrame);
     prTextureSourceRelease(cachedTile);
     prTextureSourceRelease(cachedDecoded);
-    prDrawPictureRelease(cachedMotif);
+    prDrawListRelease(cachedMotif);
     cachedCard = cachedFrame = cachedTile = cachedDecoded = nullptr;
     cachedMotif = nullptr;
-    for (PrDrawRecorder* recorder : idleRecorders())
-        prDrawRecorderDestroy(recorder);
-    idleRecorders().clear();
 }
 
 const PrFont* fontNamed(const char* file) {
@@ -428,7 +400,7 @@ float textAdvance(const TextStyle& style, PrStringView text) {
     return shapeText(style, text, PrVec2{0, 0}, shaped);
 }
 
-void drawGlyphs(PrDrawRecorder* recorder, const TextStyle& style, const ShapedText& shaped) {
+void drawGlyphs(PrDrawList* list, const TextStyle& style, const ShapedText& shaped) {
     PrFontGlyphRun run{};
     run.font = style.font;
     run.size = style.size;
@@ -436,13 +408,13 @@ void drawGlyphs(PrDrawRecorder* recorder, const TextStyle& style, const ShapedTe
     run.glyphCount = shaped.glyphs.count();
     run.transforms = shaped.transforms.isEmpty() ? nullptr : shaped.transforms.data();
     run.palette.index = style.palette;
-    prDrawGlyphs(recorder, &run, PrVec2{}, style.paint);
+    prDrawGlyphs(list, &run, PrVec2{}, style.paint);
 }
 
-float drawText(PrDrawRecorder* recorder, const TextStyle& style, PrStringView text, PrVec2 origin) {
+float drawText(PrDrawList* list, const TextStyle& style, PrStringView text, PrVec2 origin) {
     ShapedText shaped;
     float advance = shapeText(style, text, origin, shaped);
-    drawGlyphs(recorder, style, shaped);
+    drawGlyphs(list, style, shaped);
     return advance;
 }
 

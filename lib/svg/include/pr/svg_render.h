@@ -1,4 +1,4 @@
-// Rendering SVG: an svg element's content recorded into a picture (pr/draw_picture.h).
+// Rendering SVG: an svg element's content recorded into a list (pr/draw_list.h).
 //
 // SVG2 - https://svgwg.org/svg2-draft/render.html
 
@@ -6,7 +6,7 @@
 
 #include "pr/base.h"
 #include "pr/color.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/font_set.h"
 #include "pr/layout_tree.h"
 #include "pr/status.h"
@@ -80,10 +80,9 @@ typedef struct PrSvgDrawOptions {
 
     // The texture cache that raster images are drawn from, or null. The cache must be on the device of the renderer
     // that draws the tree's drawings, and it must outlive the drawings. Without a cache, raster images draw nothing. A
-    // raster draws its texture whether or not it has arrived, and the picture that receives the drawing awaits a
-    // texture that has not (prDrawPictureAwaited): a caller that keeps the picture asks for what it awaits until it
-    // arrives. A caller that keeps the picture must draw the tree again after the cache moves to another device
-    // (prTextureCacheGeneration).
+    // raster draws its texture whether or not it has arrived, and the list that receives the drawing awaits a texture
+    // that has not (prDrawListAwaited): a caller that keeps the list asks for what it awaits until it arrives. A caller
+    // that keeps the list must draw the tree again after the cache moves to another device (prTextureCacheGeneration).
     PrTextureCache* PR_NULLABLE textures;
 
     // The document prefers a dark color scheme, and a light one otherwise. Its media queries and the colors that depend
@@ -99,19 +98,19 @@ typedef struct PrSvgDrawOptions {
 // Returns options with no services, no custom properties, and the initial value of the color property.
 PrSvgDrawOptions prSvgDrawOptionsDefault(void);
 
-// Records the content of the svg element `svg` into `recorder`, which has begun a picture, in a viewport whose width
-// and height are `viewport` in CSS pixels. The top left of the viewport is the origin of the recorder's current space.
-// The element's own width, height, viewBox and preserveAspectRatio place the content in the viewport
-// (SVG2/coords.html). Both axes of `viewport` are zero or more. The recorder's open scopes are the same after the call
-// as before. Null options mean the defaults.
-void prSvgElementDraw(PrSvgElement* svg, PrVec2 viewport, const PrSvgDrawOptions* PR_NULLABLE options, PrDrawRecorder* recorder);
+// Records the content of the svg element `svg` into `list`, which has begun a list, in a viewport whose width and
+// height are `viewport` in CSS pixels. The top left of the viewport is the origin of the list's current space. The
+// element's own width, height, viewBox and preserveAspectRatio place the content in the viewport (SVG2/coords.html).
+// Both axes of `viewport` are zero or more. The list's open scopes are the same after the call as before. Null options
+// mean the defaults.
+void prSvgElementDraw(PrSvgElement* svg, PrVec2 viewport, const PrSvgDrawOptions* PR_NULLABLE options, PrDrawList* list);
 
-// Records the content of the outermost svg element `svg` into `recorder`, as CSS lays it out: its width and height are
-// the CSS width and height of its box, so the content box, whose width and height are `extent` in CSS pixels, is its
-// viewport (SVG2/geometry.html#Sizing). The box's top left is the origin of the recorder's current space. The element's
+// Records the content of the outermost svg element `svg` into `list`, as CSS lays it out: its width and height are the
+// CSS width and height of its box, so the content box, whose width and height are `extent` in CSS pixels, is its
+// viewport (SVG2/geometry.html#Sizing). The box's top left is the origin of the list's current space. The element's
 // viewBox and preserveAspectRatio place the content in the viewport. The box applies the element's own opacity, display
 // and overflow, so the drawing leaves them out and does not clip. Null options mean the defaults.
-void prSvgElementDrawBox(PrSvgElement* svg, PrVec2 extent, const PrSvgDrawOptions* PR_NULLABLE options, PrDrawRecorder* recorder);
+void prSvgElementDrawBox(PrSvgElement* svg, PrVec2 extent, const PrSvgDrawOptions* PR_NULLABLE options, PrDrawList* list);
 
 // The natural dimensions of an outermost svg element in CSS (css-images-3/#natural-dimensions), in CSS pixels. A width
 // or height is negative if the element has none, and a ratio of width over height is zero if it has none.
@@ -158,15 +157,15 @@ PrSvgNaturalSize prSvgImageNaturalSize(const PrSvgImage* image);
 // Returns a painter that draws the image. The painter's retain and release add and release references to the image.
 PrLayoutPainter prSvgImagePainter(const PrSvgImage* image);
 
-// Records the image into `recorder` over the rectangle from the origin to `extent`, in CSS pixels.
-void prSvgImageDraw(const PrSvgImage* image, PrVec2 extent, PrDrawRecorder* recorder);
+// Records the image into `list` over the rectangle from the origin to `extent`, in CSS pixels.
+void prSvgImageDraw(const PrSvgImage* image, PrVec2 extent, PrDrawList* list);
 
-// Records `element` and its descendants into `recorder`, without the rest of the document. They are drawn in the user
-// space of the element's parent, whose origin is the origin of the recorder's current space. The element is styled as
-// it is in its document, and its references resolve in its document. Percentages resolve against a viewport whose width
-// and height are `viewport`. An OpenType SVG glyph is drawn this way. Null options mean the defaults.
+// Records `element` and its descendants into `list`, without the rest of the document. They are drawn in the user space
+// of the element's parent, whose origin is the origin of the list's current space. The element is styled as it is in
+// its document, and its references resolve in its document. Percentages resolve against a viewport whose width and
+// height are `viewport`. An OpenType SVG glyph is drawn this way. Null options mean the defaults.
 void prSvgElementDrawInPlace(PrSvgElement* element, PrVec2 viewport,
-    const PrSvgDrawOptions* PR_NULLABLE options, PrDrawRecorder* recorder);
+    const PrSvgDrawOptions* PR_NULLABLE options, PrDrawList* list);
 
 #if defined(__cplusplus)
 }

@@ -4,7 +4,7 @@
 #include "pr/draw.h"
 #include "pr/draw_cpu.h"
 #include "pr/draw_filter.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_play.h"
 #include "pr/draw_translate.h"
 #include "pr/format.h"
@@ -188,16 +188,15 @@ String translate(const PrDrawPlay& play, PrDrawRenderer* PR_NULLABLE rasterizer 
     return log.text;
 }
 
-String translate(const PrDrawPicture* picture, PrDrawRenderer* PR_NULLABLE rasterizer = nullptr,
-        PrDrawTranslateFlags flags = 0) {
-    return translate(PrDrawPlay{.picture = picture}, rasterizer, flags);
+String translate(const PrDrawList* list, PrDrawRenderer* PR_NULLABLE rasterizer = nullptr, PrDrawTranslateFlags flags = 0) {
+    return translate(PrDrawPlay{.list = list}, rasterizer, flags);
 }
 
 constexpr PrColor16 kRed = PR_COLOR16(1, 0, 0, 1);
 
-void rect(PrDrawRecorder* recorder, PrRect r, PrDrawPaint paint = PrDrawPaint{.color = kRed}) {
+void rect(PrDrawList* list, PrRect r, PrDrawPaint paint = PrDrawPaint{.color = kRed}) {
     PrDrawGeometry g = prDrawGeometryRect(r);
-    prDrawShape(recorder, g, paint);
+    prDrawShape(list, g, paint);
 }
 
 } // namespace
@@ -207,100 +206,91 @@ void rect(PrDrawRecorder* recorder, PrRect r, PrDrawPaint paint = PrDrawPaint{.c
 using namespace pr_impl;
 
 TEST_CASE("a translator draws shapes, clips and marks natively, in nesting order") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrDrawTransform moved{.affine = prDAffine2Translate(5, 0)};
-    prDrawPushTransform(recorder, moved);
+    prDrawPushTransform(list, moved);
     PrDrawClip clip{.geometry = prDrawGeometryRect(PrRect{0, 0, 50, 50})};
-    prDrawPushClip(recorder, clip);
-    prDrawPushMark(recorder, 7);
-    rect(recorder, PrRect{10, 10, 30, 20});
+    prDrawPushClip(list, clip);
+    prDrawPushMark(list, 7);
+    rect(list, PrRect{10, 10, 30, 20});
     PrDrawStroke stroke = prDrawStrokeDefault();
     stroke.shape.width = 2;
-    rect(recorder, PrRect{10, 30, 30, 40}, PrDrawPaint{.color = kRed, .stroke = &stroke});
-    prDrawPop(recorder);
-    prDrawPop(recorder);
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    CHECK(translate(picture) == "push clip rect 0 0 50 50 at 1 1 5 0\n"
+    rect(list, PrRect{10, 30, 30, 40}, PrDrawPaint{.color = kRed, .stroke = &stroke});
+    prDrawPop(list);
+    prDrawPop(list);
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    CHECK(translate(frozen) == "push clip rect 0 0 50 50 at 1 1 5 0\n"
         "push mark 7\n"
         "fill rect 10 10 30 20 at 1 1 5 0 color 1 0 0 1\n"
         "stroke rect 10 30 30 40 at 1 1 5 0 width 2 color 1 0 0 1\n"
         "pop mark 7 on 11 10 39 44\n"
         "pop clip\n");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a translator lowers what the format has no form of, and skips what cannot show") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     // A border of one solid area is one fill; a triangle cap fills its outline in the root's space.
     PrDrawBorder border{.shape = {{10, 10, 40, 40}, {}}};
     for (PrDrawBorderSide& side : border.sides)
         side = PrDrawBorderSide{.width = 2, .style = PrDrawBorderStyle_Solid, .color = kRed};
-    prDrawBorder(recorder, &border, PrDrawPaint{});
+    prDrawBorder(list, &border, PrDrawPaint{});
     PrDrawStroke stroke = prDrawStrokeDefault();
     stroke.shape.width = 2;
     stroke.shape.startCap = stroke.shape.endCap = PrPathCap_Triangle;
     PrDrawGeometry line{.kind = PrDrawGeometryKind_Line};
     line.line.start = PrVec2{50, 50};
     line.line.end = PrVec2{60, 50};
-    prDrawShape(recorder, line, PrDrawPaint{.color = kRed, .stroke = &stroke});
+    prDrawShape(list, line, PrDrawPaint{.color = kRed, .stroke = &stroke});
     // A transform that collapses the plane, and a rect past the area, draw nothing.
     PrDrawTransform flat{.affine = PrDAffine2{1, 0, 0, 0, 0, 0}};
-    prDrawPushTransform(recorder, flat);
-    rect(recorder, PrRect{0, 0, 10, 10});
-    prDrawPop(recorder);
-    rect(recorder, PrRect{200, 200, 210, 210});
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    CHECK(translate(picture) == "fill polyline color 1 0 0 1\n"
+    prDrawPushTransform(list, flat);
+    rect(list, PrRect{0, 0, 10, 10});
+    prDrawPop(list);
+    rect(list, PrRect{200, 200, 210, 210});
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    CHECK(translate(frozen) == "fill polyline color 1 0 0 1\n"
         "fill polyline color 1 0 0 1\n");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a translator snaps snapped edges in the root's space") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    rect(recorder, PrRect{1.3f, 1.6f, 10.4f, 10.5f}, PrDrawPaint{.color = kRed, .edges = PrDrawEdges_Snapped});
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    CHECK(translate(picture) == "fill rect 1 2 10 11 color 1 0 0 1\n");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    PrDrawList* list = prDrawListCreate();
+    rect(list, PrRect{1.3f, 1.6f, 10.4f, 10.5f}, PrDrawPaint{.color = kRed, .edges = PrDrawEdges_Snapped});
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    CHECK(translate(frozen) == "fill rect 1 2 10 11 color 1 0 0 1\n");
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a translator rasterizes what it cannot draw, as an image in its first mark") {
     Rasterizer rasterizer;
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrDrawShadow shadow{.shape = {.rect = PrRect{4, 4, 12, 12}}, .sigma = 2};
-    prDrawShadow(recorder, &shadow, PrDrawPaint{.color = kRed});
+    prDrawShadow(list, &shadow, PrDrawPaint{.color = kRed});
     // A projected layer, which no format draws.
     PrMatrix4 identity = prMatrix4Identity();
     PrDrawLayer layer = prDrawLayerDefault();
     layer.projection = &identity;
     layer.bounds = PrRect{20, 20, 30, 30};
-    prDrawPushLayer(recorder, &layer);
-    prDrawPushMark(recorder, 3);
-    rect(recorder, PrRect{20, 20, 30, 30});
-    prDrawPop(recorder);
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    String log = translate(picture, rasterizer.renderer);
+    prDrawPushLayer(list, &layer);
+    prDrawPushMark(list, 3);
+    rect(list, PrRect{20, 20, 30, 30});
+    prDrawPop(list);
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    String log = translate(frozen, rasterizer.renderer);
     CHECK(prStringStartsWith(log, "image "));
     CHECK(prStringContains(log, "rendered\npush mark 3\nimage 24x24 on 19 19 31 31 opacity 1 rendered\npop mark 3 on"));
     CHECK(!prStringContains(log, "fill"));
     // Without a rasterizer, it draws nothing.
-    CHECK(translate(picture) == "");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    CHECK(translate(frozen) == "");
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a translator rasterizes a target-space brush in the root's space, wherever the image lies") {
     Rasterizer rasterizer;
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     // A radial brush, which the format does not paint, about the root's origin: the rect's center lies near the middle
     // of its range in the root's units, but near its start in the image's pixels and past its end at the raster's
     // scale.
@@ -311,67 +301,63 @@ TEST_CASE("a translator rasterizes a target-space brush in the root's space, whe
     PrDrawBrush brush = prDrawBrushRadial(PrVec2{0, 0}, 0, PrVec2{0, 0}, 200, stops, 2);
     brush.space = PrDrawBrushSpace_Target;
     PrDrawTransform turned{.affine = prDAffine2FromAffine2(prAffine2Rotate(0.3f))};
-    prDrawPushTransform(recorder, turned);
+    prDrawPushTransform(list, turned);
     PrVec2 at = prAffine2MapPoint(prAffine2Rotate(-0.3f), PrVec2{65, 65});
-    rect(recorder, PrRect{at.x - 5, at.y - 5, at.x + 5, at.y + 5}, PrDrawPaint{.brush = &brush});
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    rect(list, PrRect{at.x - 5, at.y - 5, at.x + 5, at.y + 5}, PrDrawPaint{.brush = &brush});
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     Log log;
     PrDrawTranslateFormat hooks = log.hooks();
     PrDrawTranslator* translator = prDrawTranslatorCreate(&hooks, rasterizer.renderer, 2);
-    PrDrawPlay play{.picture = picture};
+    PrDrawPlay play{.list = frozen};
     prDrawTranslatorDraw(translator, &play, prDAffine2Identity(), PrRect{0, 0, 100, 100});
     prDrawTranslatorDestroy(translator);
     CHECK(prStringStartsWith(log.text, "image 30x30 on 57.5 57.5 72.5 72.5"));
     // About 92 units from the origin, 0.46 of the way from red to blue.
     CHECK(log.centerTexel[0] == doctest::Approx(138).epsilon(0.05));
     CHECK(log.centerTexel[2] == doctest::Approx(117).epsilon(0.05));
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("what reads beneath it where the format cannot draw it rasterizes with what lies beneath") {
     Rasterizer rasterizer;
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    rect(recorder, PrRect{0, 0, 20, 20});
-    rect(recorder, PrRect{10, 10, 30, 30}, PrDrawPaint{.color = kRed, .blendMode = PrDrawBlendMode_HardMix});
-    rect(recorder, PrRect{40, 40, 50, 50}, PrDrawPaint{.color = kRed, .blendMode = PrDrawBlendMode_Multiply});
+    PrDrawList* list = prDrawListCreate();
+    rect(list, PrRect{0, 0, 20, 20});
+    rect(list, PrRect{10, 10, 30, 30}, PrDrawPaint{.color = kRed, .blendMode = PrDrawBlendMode_HardMix});
+    rect(list, PrRect{40, 40, 50, 50}, PrDrawPaint{.color = kRed, .blendMode = PrDrawBlendMode_Multiply});
     // An isolated layer keeps what it holds from reading beneath it.
     PrDrawLayer layer = prDrawLayerDefault();
     layer.isolated = true;
-    prDrawPushLayer(recorder, &layer);
-    rect(recorder, PrRect{60, 60, 70, 70}, PrDrawPaint{.color = kRed, .blendMode = PrDrawBlendMode_HardMix});
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    CHECK(translate(picture, rasterizer.renderer) == "image 62x62 on 0 0 31 31 opacity 1 rendered\n"
+    prDrawPushLayer(list, &layer);
+    rect(list, PrRect{60, 60, 70, 70}, PrDrawPaint{.color = kRed, .blendMode = PrDrawBlendMode_HardMix});
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    CHECK(translate(frozen, rasterizer.renderer) == "image 62x62 on 0 0 31 31 opacity 1 rendered\n"
         "fill rect 40 40 50 50 color 1 0 0 1\n"
         "push layer 1 on 59 59 71 71\n"
         "image 24x24 on 59 59 71 71 opacity 1 rendered\n"
         "pop layer\n");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a translator decides by the format's capabilities") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrDrawColorStop stops[2] = {{.offset = 0, .color = kRed}, {.offset = 1, .color = PR_COLOR16(0, 0, 1, 1)}};
     PrDrawBrush linear = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{10, 0}, stops, 2);
     PrDrawBrush conic = prDrawBrushConic(PrVec2{5, 5}, 0, stops, 2);
-    rect(recorder, PrRect{0, 0, 10, 10}, PrDrawPaint{.brush = &linear});
-    rect(recorder, PrRect{0, 0, 10, 10}, PrDrawPaint{.brush = &conic});
+    rect(list, PrRect{0, 0, 10, 10}, PrDrawPaint{.brush = &linear});
+    rect(list, PrRect{0, 0, 10, 10}, PrDrawPaint{.brush = &conic});
     PrDrawDecoration decoration{.origin = {0, 5}, .length = 10, .thickness = 1};
-    prDrawDecoration(recorder, &decoration, PrDrawPaint{.color = kRed});
+    prDrawDecoration(list, &decoration, PrDrawPaint{.color = kRed});
     PrDrawLayer layer = prDrawLayerDefault();
     layer.knockout = true;
-    prDrawPushLayer(recorder, &layer);
-    rect(recorder, PrRect{0, 0, 10, 10});
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawPushLayer(list, &layer);
+    rect(list, PrRect{0, 0, 10, 10});
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     Log log;
     PrDrawTranslateCaps caps = log.hooks().caps;
-    PrDrawItems items = prDrawPictureItems(picture);
+    PrDrawItems items = prDrawListItems(frozen);
     PrDrawItem item{items.first};
     CHECK(drawTranslateDecide(caps, item) == DrawTranslation_Native);
     item = prDrawItemNext(item);
@@ -382,45 +368,41 @@ TEST_CASE("a translator decides by the format's capabilities") {
     CHECK(drawTranslateDecide(caps, item) == DrawTranslation_Rasterized);
     caps.flags = PrDrawTranslateFlag_Knockout;
     CHECK(drawTranslateDecide(caps, item) == DrawTranslation_Native);
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a translator draws a play's keyed scopes with their values, and its slots' fills") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    rect(recorder, PrRect{0, 0, 10, 10});
-    const PrDrawPicture* filled = prDrawRecorderFinish(recorder);
-    prDrawRecorderBegin(recorder);
-    prDrawPushScroll(recorder, 4, PrRect{0, 0, 100, 100});
-    prDrawPushMark(recorder, 9);
-    prDrawEmbed(recorder, filled, PrDVec2{0, 0});
-    prDrawPop(recorder);
-    prDrawPop(recorder);
-    prDrawRegion(recorder, 3, prDrawGeometryRect(PrRect{0, 0, 50, 50}));
-    prDrawSlot(recorder, 6, PrRect{0, 0, 5, 5});
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    PrDrawList* list = prDrawListCreate();
+    rect(list, PrRect{0, 0, 10, 10});
+    const PrDrawList* filled = prDrawListFreeze(list);
+    list = prDrawListCreate();
+    prDrawPushScroll(list, 4, PrRect{0, 0, 100, 100});
+    prDrawPushMark(list, 9);
+    prDrawEmbed(list, filled, PrDVec2{0, 0});
+    prDrawPop(list);
+    prDrawPop(list);
+    prDrawRegion(list, 3, prDrawGeometryRect(PrRect{0, 0, 50, 50}));
+    prDrawSlot(list, 6, PrRect{0, 0, 5, 5});
+    const PrDrawList* frozen = prDrawListFreeze(list);
     PrDrawValue scrolled{.key = 4, .flags = PrDrawValueFlag_Scroll, .scroll = PrDVec2{-30, -5}};
-    PrDrawSlotFill fill{.key = 6, .play = {.picture = filled}};
-    PrDrawPlay play{.picture = picture, .values = &scrolled, .valueCount = 1, .slotCount = 1, .slots = &fill};
+    PrDrawSlotFill fill{.key = 6, .play = {.list = filled}};
+    PrDrawPlay play{.list = frozen, .values = &scrolled, .valueCount = 1, .slotCount = 1, .slots = &fill};
     CHECK(translate(play) == "push mark 9\n"
         "fill rect 0 0 10 10 at 1 1 30 5 color 1 0 0 1\n"
         "pop mark 9 on 30 5 40 15\n"
         "push clip rect 0 0 5 5\n"
         "fill rect 0 0 10 10 color 1 0 0 1\n"
         "pop clip\n");
-    prDrawPictureRelease(picture);
-    prDrawPictureRelease(filled);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
+    prDrawListRelease(filled);
 }
 
 TEST_CASE("a translator draws shadows through a format that has them, in the space their offset moves them to") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrDrawTransform scaled{.affine = PrDAffine2{2, 0, 0, 2, 0, 0}};
-    prDrawPushTransform(recorder, scaled);
+    prDrawPushTransform(list, scaled);
     PrDrawShadow drop{.shape = {.rect = PrRect{4, 4, 12, 12}}, .offset = PrVec2{1, 1}, .sigma = 2, .spread = 1};
-    prDrawShadow(recorder, &drop, PrDrawPaint{.color = kRed});
+    prDrawShadow(list, &drop, PrDrawPaint{.color = kRed});
     // A non-scaling shadow's offset and blur are in target pixels.
     PrDrawShadow fixed{
         .kind = PrDrawShadowKind_Inner,
@@ -429,34 +411,30 @@ TEST_CASE("a translator draws shadows through a format that has them, in the spa
         .offset = PrVec2{3, 0},
         .sigma = 4,
     };
-    prDrawShadow(recorder, &fixed, PrDrawPaint{.color = kRed});
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    CHECK(translate(picture, nullptr, PrDrawTranslateFlag_Shadows) == "shadow drop 4 4 14 14 sigma 2 color 1 0 0 1\n"
+    prDrawShadow(list, &fixed, PrDrawPaint{.color = kRed});
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    CHECK(translate(frozen, nullptr, PrDrawTranslateFlag_Shadows) == "shadow drop 4 4 14 14 sigma 2 color 1 0 0 1\n"
         "shadow inner 20 20 30 30 sigma 2 color 1 0 0 1\n");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a translator lowers a stroke painted with a brush, unless the format strokes with brushes") {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrDrawColorStop stops[2] = {{.offset = 0, .color = kRed}, {.offset = 1, .color = PR_COLOR16(0, 0, 1, 1)}};
     PrDrawBrush linear = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{10, 0}, stops, 2);
     PrDrawStroke stroke = prDrawStrokeDefault();
     stroke.shape.width = 2;
-    rect(recorder, PrRect{10, 10, 30, 20}, PrDrawPaint{.brush = &linear, .stroke = &stroke});
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    CHECK(translate(picture) == "fill polyline brush\n");
-    CHECK(translate(picture, nullptr, PrDrawTranslateFlag_BrushedStrokes) == "stroke rect 10 10 30 20 width 2 brush\n");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    rect(list, PrRect{10, 10, 30, 20}, PrDrawPaint{.brush = &linear, .stroke = &stroke});
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    CHECK(translate(frozen) == "fill polyline brush\n");
+    CHECK(translate(frozen, nullptr, PrDrawTranslateFlag_BrushedStrokes) == "stroke rect 10 10 30 20 width 2 brush\n");
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a translator draws a layer's filters, backdrop and mask through a format that applies them") {
     Rasterizer rasterizer;
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrDrawFilterNode blur{.kind = PrDrawFilterKind_Blur, .inputs = {PrDrawFilterInput_Backdrop, 0}};
     blur.blur.sigma = PrVec2{2, 2};
     PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
@@ -465,17 +443,17 @@ TEST_CASE("a translator draws a layer's filters, backdrop and mask through a for
     prDrawFilterBuilderDestroy(builder);
     PrDrawColorStop stops[2] = {{.offset = 0, .color = kRed}, {.offset = 1, .color = PR_COLOR16(0, 0, 1, 0)}};
     PrDrawMask mask{.brush = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{50, 0}, stops, 2), .invert = true};
-    rect(recorder, PrRect{0, 0, 50, 50});
+    rect(list, PrRect{0, 0, 50, 50});
     PrDrawLayer layer = prDrawLayerDefault();
     layer.bounds = PrRect{10, 10, 40, 40};
     layer.backdrop = filter;
     layer.mask = &mask;
-    prDrawPushLayer(recorder, &layer);
-    rect(recorder, PrRect{10, 10, 40, 40});
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawPushLayer(list, &layer);
+    rect(list, PrRect{10, 10, 40, 40});
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     // The backdrop reads what the format drew beneath it, which stays drawn natively.
-    CHECK(translate(picture, rasterizer.renderer, PrDrawTranslateFlag_Masks) == "fill rect 0 0 50 50 color 1 0 0 1\n"
+    CHECK(translate(frozen, rasterizer.renderer, PrDrawTranslateFlag_Masks) == "fill rect 0 0 50 50 color 1 0 0 1\n"
         "push layer 1 on 9 9 41 41 backdrop\n"
         "fill rect 10 10 40 40 color 1 0 0 1\n"
         "push mask inverted\n"
@@ -483,10 +461,9 @@ TEST_CASE("a translator draws a layer's filters, backdrop and mask through a for
         "pop mask\n"
         "pop layer\n");
     // A format without them rasterizes the layer with what lies beneath it.
-    CHECK(translate(picture, rasterizer.renderer) == "image 102x102 on 0 0 51 51 opacity 1 rendered\n");
-    prDrawPictureRelease(picture);
+    CHECK(translate(frozen, rasterizer.renderer) == "image 102x102 on 0 0 51 51 opacity 1 rendered\n");
+    prDrawListRelease(frozen);
     prDrawFilterRelease(filter);
-    prDrawRecorderDestroy(recorder);
 }
 
 TEST_CASE("a format that reads textures itself gets their images without texels") {
@@ -496,18 +473,16 @@ TEST_CASE("a format that reads textures itself gets their images without texels"
     REQUIRE(prGpuTextureCreate(rasterizer.device, &desc, &texture) == PrStatus_Ok);
     PrTextureView view = prTextureViewWhole(rasterizer.device, texture, PrTextureAlpha_Premultiplied);
     PrTexture* handle = prTextureCreate(rasterizer.device, &view, 0);
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrDrawImageDraw image{
         .source = prDrawSourceTexture(handle, PrRect{1, 1, 3, 3}, 0),
         .destination = PrRect{10, 10, 20, 20},
     };
-    prDrawImage(recorder, &image, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 0.5f)});
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    CHECK(translate(picture, rasterizer.renderer) == "image 2x2 on 10 10 20 20 opacity 0.5\n");
-    CHECK(translate(picture, nullptr, PrDrawTranslateFlag_Textures) == "image 2x2 on 10 10 20 20 opacity 0.5 in place\n");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawImage(list, &image, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 0.5f)});
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    CHECK(translate(frozen, rasterizer.renderer) == "image 2x2 on 10 10 20 20 opacity 0.5\n");
+    CHECK(translate(frozen, nullptr, PrDrawTranslateFlag_Textures) == "image 2x2 on 10 10 20 20 opacity 0.5 in place\n");
+    prDrawListRelease(frozen);
     prTextureRelease(handle);
     prGpuTextureRelease(rasterizer.device, texture);
 }
@@ -519,7 +494,6 @@ TEST_CASE("a translator draws a nine-slice's pieces that show, and rasterizes on
     REQUIRE(prGpuTextureCreate(rasterizer.device, &desc, &texture) == PrStatus_Ok);
     PrTextureView view = prTextureViewWhole(rasterizer.device, texture, PrTextureAlpha_Premultiplied);
     PrTexture* handle = prTextureCreate(rasterizer.device, &view, 0);
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
     auto lines = [](const String& text, const char* of) {
         uint32_t count = 0;
         for (size_t at = prStringFind(text, of); at != text.count(); at = prStringFindFrom(text, of, at + 1))
@@ -539,38 +513,36 @@ TEST_CASE("a translator draws a nine-slice's pieces that show, and rasterizes on
         .destination = PrRect{0, 0, 10000, 100},
         .slices = &slices,
     };
-    prDrawRecorderBegin(recorder);
-    prDrawImage(recorder, &image, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    String log = translate(picture, rasterizer.renderer);
+    PrDrawList* list = prDrawListCreate();
+    prDrawImage(list, &image, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    String log = translate(frozen, rasterizer.renderer);
     CHECK(!prStringContains(log, "rendered"));
     CHECK(lines(log, "image ") == 3 * (1 + 50));
-    prDrawPictureRelease(picture);
+    prDrawListRelease(frozen);
     // Copies a fiftieth wide fill what shows with 25 million pieces: the nine-slice rasterizes, and loses nothing.
     for (float& width : slices.widths)
         width = 0.01f;
     slices.vertical = PrDrawSliceMode_Repeat;
     image.destination = PrRect{0, 0, 100, 100};
-    prDrawRecorderBegin(recorder);
-    prDrawImage(recorder, &image, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
-    picture = prDrawRecorderFinish(recorder);
-    log = translate(picture, rasterizer.renderer);
+    list = prDrawListCreate();
+    prDrawImage(list, &image, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
+    frozen = prDrawListFreeze(list);
+    log = translate(frozen, rasterizer.renderer);
     CHECK(prStringStartsWith(log, "image "));
     CHECK(prStringContains(log, "rendered"));
     CHECK(lines(log, "image ") == 1);
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
     prTextureRelease(handle);
     prGpuTextureRelease(rasterizer.device, texture);
 }
 
 TEST_CASE("a format that keeps what the walk rendered draws an unchanged part again without its texels") {
     Rasterizer rasterizer;
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrDrawShadow shadow{.shape = {.rect = PrRect{4, 4, 12, 12}}, .sigma = 2};
-    prDrawShadow(recorder, &shadow, PrDrawPaint{.color = kRed});
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawShadow(list, &shadow, PrDrawPaint{.color = kRed});
+    const PrDrawList* frozen = prDrawListFreeze(list);
     // The format holds every part that it was given texels of.
     struct Keeper {
         Log log;
@@ -597,7 +569,7 @@ TEST_CASE("a format that keeps what the walk rendered draws an unchanged part ag
         return false;
     };
     PrDrawTranslator* translator = prDrawTranslatorCreate(&hooks, rasterizer.renderer, 1);
-    PrDrawPlay play{.picture = picture};
+    PrDrawPlay play{.list = frozen};
     for (uint32_t i = 0; i < 3; ++i)
         prDrawTranslatorDraw(translator, &play, prDAffine2Identity(), PrRect{0, 0, 100, 100});
     CHECK(keeper.rendered == 1);
@@ -607,8 +579,7 @@ TEST_CASE("a format that keeps what the walk rendered draws an unchanged part ag
     CHECK(keeper.rendered == 2);
     CHECK(keeper.parts[1] != keeper.parts[0]);
     prDrawTranslatorDestroy(translator);
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }
 
 TEST_CASE("a rasterized image carries the text of the runs that it holds") {
@@ -618,18 +589,17 @@ TEST_CASE("a rasterized image carries the text of the runs that it holds") {
     uint16_t a = prFontCodePointGlyph(font, 'a');
     PrFontGlyph glyphs[2] = {{a, PrVec2{0, 0}}, {a, PrVec2{6, 0}}};
     PrFontGlyphRun run{.font = font, .size = 10, .glyphs = glyphs, .glyphCount = 2, .text = "aa"};
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     PrDrawLayer layer = prDrawLayerDefault();
     layer.blendMode = PrDrawBlendMode_HardMix;
-    prDrawPushLayer(recorder, &layer);
+    prDrawPushLayer(list, &layer);
     // A run that continues the line where the last ended joins it; one on the next line is apart from it.
-    prDrawGlyphs(recorder, &run, PrVec2{10, 20}, PrDrawPaint{.color = kRed});
+    prDrawGlyphs(list, &run, PrVec2{10, 20}, PrDrawPaint{.color = kRed});
     float end = 6 + prFontGlyphAdvance(font, a, 0) * 10;
-    prDrawGlyphs(recorder, &run, PrVec2{10 + end, 20}, PrDrawPaint{.color = kRed});
-    prDrawGlyphs(recorder, &run, PrVec2{10, 40}, PrDrawPaint{.color = kRed});
-    prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawGlyphs(list, &run, PrVec2{10 + end, 20}, PrDrawPaint{.color = kRed});
+    prDrawGlyphs(list, &run, PrVec2{10, 40}, PrDrawPaint{.color = kRed});
+    prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
     struct Text {
         String text;
     } seen;
@@ -641,32 +611,29 @@ TEST_CASE("a rasterized image carries the text of the runs that it holds") {
         static_cast<Text*>(context)->text = String(image->text);
     };
     PrDrawTranslator* translator = prDrawTranslatorCreate(&hooks, rasterizer.renderer, 1);
-    PrDrawPlay play{.picture = picture};
+    PrDrawPlay play{.list = frozen};
     prDrawTranslatorDraw(translator, &play, prDAffine2Identity(), PrRect{0, 0, 100, 100});
     prDrawTranslatorDestroy(translator);
     CHECK(seen.text == "aaaa aa");
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
     prFontRelease(font);
 }
 
 TEST_CASE("a translator rasterizes what nests past its deepest scope as one image") {
     Rasterizer rasterizer;
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
+    PrDrawList* list = prDrawListCreate();
     for (uint32_t i = 0; i < 100; ++i)
-        prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, 50, 50})});
-    rect(recorder, PrRect{10, 10, 20, 20});
+        prDrawPushClip(list, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, 50, 50})});
+    rect(list, PrRect{10, 10, 20, 20});
     for (uint32_t i = 0; i < 100; ++i)
-        prDrawPop(recorder);
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    String log = translate(picture, rasterizer.renderer);
+        prDrawPop(list);
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    String log = translate(frozen, rasterizer.renderer);
     uint32_t clips = 0;
     for (size_t at = prStringFind(log, "push clip"); at != log.count(); at = prStringFindFrom(log, "push clip", at + 1))
         ++clips;
     CHECK(clips == 64);
     CHECK(prStringContains(log, "rendered"));
     CHECK(!prStringContains(log, "fill"));
-    prDrawPictureRelease(picture);
-    prDrawRecorderDestroy(recorder);
+    prDrawListRelease(frozen);
 }

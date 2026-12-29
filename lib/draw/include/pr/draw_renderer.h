@@ -130,7 +130,7 @@ typedef struct PrDrawStats {
     PrDrawPlanCounts plan;
 
     // This prepare.
-    uint32_t fragmentsTaken;        // the pictures' fragments of the stream that it took, and those that it planned and
+    uint32_t fragmentsTaken;        // the lists' fragments of the stream that it took, and those that it planned and
     uint32_t fragmentsPlanned;      // kept
     uint32_t atlasRasterized;       // atlas entries that it rasterized
     uint32_t colorGlyphsDrawn;      // glyphs that it drew into the pages of the frame's color atlas

@@ -4,7 +4,7 @@
 
 #include "pr/assert.h"
 #include "pr/count_of.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/hash.h"
 #include "pr/string_ops.h"
 #include "pr/utf8.h"
@@ -180,25 +180,25 @@ PrLayoutNode prKitTexture(PrKit* kit, PrLayoutNode parent, PrKitTexture texture,
     prTextureView(texture.texture, &view);
     PrUVec2 extent = view.source.x != 0 ? view.source : view.extent;
     PrLayoutNode node = imageNode(kit, parent, texture.key, PrVec2{float(extent.x), float(extent.y)}, style);
-    // The picture draws the texture over the content's natural space, and painting maps that space onto the box. A node
+    // The list draws the texture over the content's natural space, and painting maps that space onto the box. A node
     // that persists from the previous frame may have shown another texture. The content's revision therefore combines
-    // the texture and the extent, and the picture is recorded again when either changes. The picture samples what the
-    // texture holds when it renders, so the texels that the application renders show without a new picture.
+    // the texture and the extent, and the list is recorded again when either changes. The list samples what the texture
+    // holds when it renders, so the texels that the application renders show without a new list.
     uint64_t revision = prHashMixKeys(uint64_t(reinterpret_cast<uintptr_t>(texture.texture)),
         (uint64_t(extent.x) << 32) | extent.y);
     PrLayoutContent current = prLayoutNodeContent(tree, node);
-    if (current.kind != PrLayoutContentKind_Picture || current.revision != revision) {
-        PrDrawRecorder* recorder = kitRecorderBegin(*kit);
+    if (current.kind != PrLayoutContentKind_DrawList || current.revision != revision) {
+        PrDrawList* list = prDrawListCreate();
         PrRect texels{0, 0, float(extent.x), float(extent.y)};
         PrDrawSource source = prDrawSourceTexture(texture.texture, texels, 0);
         PrDrawBrush brush = prDrawBrushImage(source, texels, PrDrawSampling_Linear);
-        prDrawShape(recorder, prDrawGeometryRect(texels), {.brush = &brush});
+        prDrawShape(list, prDrawGeometryRect(texels), {.brush = &brush});
         PrLayoutContent content{};
-        content.kind = PrLayoutContentKind_Picture;
-        content.picture = prDrawRecorderFinish(recorder);
+        content.kind = PrLayoutContentKind_DrawList;
+        content.list = prDrawListFreeze(list);
         content.revision = revision;
         prLayoutTreeFrameSetContent(tree, node, &content);
-        prDrawPictureRelease(content.picture);
+        prDrawListRelease(content.list);
     }
     prKitPlace(kit, node, style.place);
     return node;
@@ -207,30 +207,29 @@ PrLayoutNode prKitTexture(PrKit* kit, PrLayoutNode parent, PrKitTexture texture,
 PrLayoutNode prKitDrawing(PrKit* kit, PrLayoutNode parent, PrKitDrawing drawing, PrKitImageStyle style) {
     PrLayoutTree* tree = kit->tree;
     PrLayoutNode node = imageNode(kit, parent, drawing.key, drawing.extent, style);
-    // The content's picture fills the content's natural space with the drawing, as a picture source, and is made again
-    // when the node, which may persist from the previous frame, shows another picture or extent.
+    // The content's list fills the content's natural space with the drawing, as a list source, and is made again when
+    // the node, which may persist from the previous frame, shows another list or extent.
     PrColor16 background = prColor16FromColor(drawing.background);
-    uint64_t id = drawing.picture != nullptr ? prDrawPictureId(drawing.picture) : 0;
+    uint64_t id = drawing.list != nullptr ? prDrawListId(drawing.list) : 0;
     uint64_t revision = prHashBytes(&drawing.extent, sizeof(drawing.extent), id);
     revision = prHashBytes(&background, sizeof(background), revision);
     PrLayoutContent current = prLayoutNodeContent(tree, node);
-    if (current.kind != PrLayoutContentKind_Picture || current.revision != revision) {
-        PrDrawRecorder* recorder = kitRecorderBegin(*kit);
+    if (current.kind != PrLayoutContentKind_DrawList || current.revision != revision) {
+        PrDrawList* list = prDrawListCreate();
         PrRect area{0, 0, drawing.extent.x, drawing.extent.y};
         PrDrawGeometry rect = prDrawGeometryRect(area);
         if (drawing.background.a > 0)
-            prDrawShape(recorder, rect, {.color = background});
-        if (drawing.picture != nullptr) {
-            PrDrawBrush brush =
-                prDrawBrushImage(prDrawSourcePicture(drawing.picture, area), area, PrDrawSampling_Linear);
-            prDrawShape(recorder, rect, {.brush = &brush});
+            prDrawShape(list, rect, {.color = background});
+        if (drawing.list != nullptr) {
+            PrDrawBrush brush = prDrawBrushImage(prDrawSourceList(drawing.list, area), area, PrDrawSampling_Linear);
+            prDrawShape(list, rect, {.brush = &brush});
         }
         PrLayoutContent content{};
-        content.kind = PrLayoutContentKind_Picture;
-        content.picture = prDrawRecorderFinish(recorder);
+        content.kind = PrLayoutContentKind_DrawList;
+        content.list = prDrawListFreeze(list);
         content.revision = revision;
         prLayoutTreeFrameSetContent(tree, node, &content);
-        prDrawPictureRelease(content.picture);
+        prDrawListRelease(content.list);
     }
     prKitPlace(kit, node, style.place);
     return node;

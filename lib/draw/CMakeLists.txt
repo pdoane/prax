@@ -1,12 +1,12 @@
-# Drawing: pictures recorded once and played with keyed values, one planner whose plans the CPU and GPU executors run,
+# Drawing: lists recorded once and played with keyed values, one planner whose plans the CPU and GPU executors run,
 # and translators that write other APIs' calls and documents (docs/draw.md).
 pr_library(draw INCLUDE include
-    # The vocabulary, its bounds, filters and projections, and pictures.
+    # The vocabulary, its bounds, filters and projections, and lists.
     src/draw.cpp
     src/draw_bounds.cpp
     src/draw_filter.cpp
     src/draw_items.cpp
-    src/draw_picture.cpp
+    src/draw_list.cpp
     src/draw_play.cpp
     src/draw_projection.cpp
     # Algorithms over the values: lowering, spaces and snapping, glyph placement.
@@ -16,7 +16,7 @@ pr_library(draw INCLUDE include
     src/draw_place.cpp
     src/draw_space.cpp
     src/draw_stream.cpp
-    # The planner's caches: glyph and path coverage, the pictures of glyphs that paint themselves, and gradients' ramps.
+    # The planner's caches: glyph and path coverage, the lists of glyphs that paint themselves, and gradients' ramps.
     src/draw_atlas.cpp
     src/draw_color_atlas.cpp
     src/draw_glyph_cache.cpp
@@ -116,7 +116,7 @@ if (PR_DEVELOP)
         tests/test_draw_filter.cpp
         tests/test_draw_glyph.cpp
         tests/test_draw_lower.cpp
-        tests/test_draw_picture.cpp
+        tests/test_draw_list.cpp
         tests/test_draw_place.cpp
         tests/test_draw_plan.cpp
         tests/test_draw_projection.cpp
@@ -129,7 +129,7 @@ if (PR_DEVELOP)
         prax::texture test_files)
     if (TARGET pr_draw_cpu)
         target_sources(draw_tests PRIVATE backends/cpu/tests/test_draw_cpu.cpp backends/cpu/tests/test_draw_cpu_c.c
-            tests/test_draw_glyph_pictures.cpp tests/test_draw_planned.cpp tests/test_draw_translate.cpp)
+            tests/test_draw_glyph_lists.cpp tests/test_draw_planned.cpp tests/test_draw_translate.cpp)
         target_link_libraries(draw_tests PRIVATE prax::compress_select prax::draw_cpu prax::image_select prax::simd_cpp
             prax::task_select)
     endif()

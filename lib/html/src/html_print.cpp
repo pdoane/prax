@@ -49,9 +49,9 @@ bool pagesComplete(HtmlPrintJob* job) {
     bool complete = true;
     for (uint32_t i = 0; i < count && complete; ++i) {
         PrDrawPlay play = prHtmlViewPaintPage(job->view, i, player);
-        const PrDrawPicture* picture = prDrawPlayPicture(&play);
-        complete = picture == nullptr || prDrawPictureAwaitedCount(picture) == 0;
-        prDrawPictureRelease(picture);
+        const PrDrawList* list = prDrawPlayList(&play);
+        complete = list == nullptr || prDrawListAwaitedCount(list) == 0;
+        prDrawListRelease(list);
     }
     prLayoutPlayerDestroy(player);
     return complete;

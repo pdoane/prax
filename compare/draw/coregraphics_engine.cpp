@@ -221,12 +221,12 @@ public:
     }
 
     void render(const PrDrawPlay& play, PrPixels pixels) override {
-        uint64_t picture = play.picture != nullptr ? prDrawPictureId(play.picture) : 0;
-        if (picture != picture_) {
+        uint64_t list = play.list != nullptr ? prDrawListId(play.list) : 0;
+        if (list != list_) {
             for (auto& [key, path] : paths_)
                 CGPathRelease(path);
             paths_.clear();
-            picture_ = picture;
+            list_ = list;
         }
         auto root = std::make_unique<Surface>();
         root->box = PrIRect{0, 0, int32_t(pixels.extent.x), int32_t(pixels.extent.y)};
@@ -773,7 +773,7 @@ private:
     std::vector<std::unique_ptr<Surface>> surfaces_;
     std::vector<bool> pushed_;      // for each open scope, whether it drew into a surface of its own
     std::unordered_map<const PrPath*, CGPathRef> paths_;
-    uint64_t picture_ = 0;
+    uint64_t list_ = 0;
     std::map<std::pair<uint64_t, uint16_t>, CGPathRef> glyphs_;
     std::map<uint64_t, CGFontRef> fonts_;
     std::map<std::pair<uint64_t, float>, CTFontRef> sized_;

@@ -3,17 +3,17 @@
 // html - https://html.spec.whatwg.org/
 //
 // A context draws into a bitmap: a texture (PrTexture, pr/texture.h) that the context owns and keeps current, which a
-// page draws as it draws any texture. The context records its drawing into pictures of lib/draw (pr/draw_picture.h),
-// and draws each picture into the bitmap once, when the bitmap is presented (prCanvasPresent) or its pixels are read
+// page draws as it draws any texture. The context records its drawing into lists of lib/draw (pr/draw_list.h), and
+// draws each list into the bitmap once, when the bitmap is presented (prCanvasPresent) or its pixels are read
 // (prCanvasGetImageData, prCanvasSnapshot).
 //
-// Pixels are never read back from a GPU device. A context whose bitmap is drawn on a GPU device keeps the pictures that
+// Pixels are never read back from a GPU device. A context whose bitmap is drawn on a GPU device keeps the lists that
 // recreate its pixels, from the last one that covers the bitmap whole, and a read replays them into pixels in memory on
-// a CPU renderer (PrCanvasDesc::rasterizer). A context that keeps more pictures than a replay should cost, or that is
-// to be read frequently (PrCanvasSettings::willReadFrequently), draws on the CPU instead and uploads the pixels that it
+// a CPU renderer (PrCanvasDesc::rasterizer). A context that keeps more lists than a replay should cost, or that is to
+// be read frequently (PrCanvasSettings::willReadFrequently), draws on the CPU instead and uploads the pixels that it
 // presents, as a context on a memory device does from the start.
 //
-// An image is drawn as the texture cache realizes it. The bitmap on a GPU device draws the pictures in order, each once
+// An image is drawn as the texture cache realizes it. The bitmap on a GPU device draws the lists in order, each once
 // the images that it draws have arrived or failed; pixels in memory are drawn with the images decoded on the CPU, in
 // the call that draws them. A context and the objects that it draws are used by one thread at a time, which is also the
 // thread that uses the renderer that presents it.

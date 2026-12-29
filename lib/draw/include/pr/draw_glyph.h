@@ -1,11 +1,11 @@
 // Glyphs as a consumer draws them: the position at which a run places each glyph, the glyph's outline, and the decoders
-// that record the glyphs that a font holds as pictures.
+// that record the glyphs that a font holds as lists.
 
 #pragma once
 
 #include "pr/base.h"
 #include "pr/color.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/font.h"
 #include "pr/geom.h"
 #include "pr/path.h"
@@ -29,26 +29,26 @@ bool prDrawGlyphPath(const PrFontGlyphRun* run, uint32_t index, const PrAffine2*
 // ---------------------------------------------------------------------------------------------------------------------
 // Glyph decoders
 
-// A glyph decoder records the glyphs of one format that a font holds as pictures, other than its outlines and its color
+// A glyph decoder records the glyphs of one format that a font holds as lists, other than its outlines and its color
 // layers, which lib/draw draws itself: the images of bitmap strikes (prFontGlyphImage, lib/draw_glyph_bitmap's decoder)
 // or SVG documents (prFontGlyphSvg, lib/svg's). Each decoder is created by the library of its format, and a program
 // composes the decoders that it creates into a set (prDrawGlyphDecoderSetCreate), so that only the formats that it
 // draws are linked into it. Decoders are implemented through pr/draw_glyph_backend.h.
 //
-// An image that a decoder records is a texture that its owner keeps current (PrTexture), so a picture that it records
+// An image that a decoder records is a texture that its owner keeps current (PrTexture), so a list that it records
 // stays valid while the image arrives. A decoder and a set may be used from any number of threads at once.
 typedef struct PrDrawGlyphDecoder PrDrawGlyphDecoder;
 
 // Decoders in priority order (prDrawGlyphDecoderSetCreate).
 typedef struct PrDrawGlyphDecoderSet PrDrawGlyphDecoderSet;
 
-// Records the glyph's picture into `recorder`, which has begun a picture, in ems with y down from the glyph's origin,
-// for drawing at a size at which an em covers `pixelsPerEm` target pixels. An SVG document takes its colors from the
-// palette's entries, and its text color from `foreground`, straight alpha. An image is the strike's for that size, so a
-// picture depends on the size only through the strike that it picks. Returns false, having recorded nothing, for a
-// glyph that the decoder does not draw.
+// Records the glyph's list into `list`, which has begun a list, in ems with y down from the glyph's origin, for drawing
+// at a size at which an em covers `pixelsPerEm` target pixels. An SVG document takes its colors from the palette's
+// entries, and its text color from `foreground`, straight alpha. An image is the strike's for that size, so a list
+// depends on the size only through the strike that it picks. Returns false, having recorded nothing, for a glyph that
+// the decoder does not draw.
 bool prDrawGlyphDecoderDecode(PrDrawGlyphDecoder* decoder, const PrFont* font, uint16_t glyph, float pixelsPerEm,
-    const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawRecorder* recorder);
+    const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawList* list);
 
 // Frees a decoder that no set owns.
 void prDrawGlyphDecoderDestroy(PrDrawGlyphDecoder* PR_NULLABLE decoder);
@@ -61,10 +61,10 @@ PrDrawGlyphDecoderSet* prDrawGlyphDecoderSetCreate(PrDrawGlyphDecoder* PR_NONNUL
 // Frees the set and its decoders.
 void prDrawGlyphDecoderSetDestroy(PrDrawGlyphDecoderSet* PR_NULLABLE set);
 
-// Records the glyph's picture with the first decoder of the set that draws it (prDrawGlyphDecoderDecode). Returns
-// false, having recorded nothing, if none does.
+// Records the glyph's list with the first decoder of the set that draws it (prDrawGlyphDecoderDecode). Returns false,
+// having recorded nothing, if none does.
 bool prDrawGlyphDecoderSetDecode(const PrDrawGlyphDecoderSet* set, const PrFont* font, uint16_t glyph,
-    float pixelsPerEm, const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawRecorder* recorder);
+    float pixelsPerEm, const PrFontPalette* PR_NULLABLE palette, PrColor foreground, PrDrawList* list);
 
 #if defined(__cplusplus)
 }

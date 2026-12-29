@@ -160,11 +160,11 @@ void layOut(Fixture& f, const char* text, const char* PR_NULLABLE locale = nullp
     CHECK(verified(f.tree));
 }
 
-// Returns the fonts of the glyph runs that the tree paints, in order, including through the pictures it plays.
+// Returns the fonts of the glyph runs that the tree paints, in order, including through the lists it plays.
 Array<const PrFont*> paintedFonts(Fixture& f) {
     Painting painted = paintTree(f.tree);
     Array<const PrFont*> fonts;
-    harnessWalkPicture(painted.picture, [&](PrDrawItem item, const PrDrawPlace&) {
+    harnessWalkList(painted.list, [&](PrDrawItem item, const PrDrawPlace&) {
         if (prDrawItemKind(item) == PrDrawItemKind_Glyphs)
             fonts.push(prDrawItemGlyphs(item)->run.font);
     });

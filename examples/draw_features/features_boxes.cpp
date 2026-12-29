@@ -21,7 +21,7 @@ PrDrawBorder borderOf(float width, PrDrawBorderStyle style, PrColor color, float
     return border;
 }
 
-void borderStyles(PrDrawRecorder* recorder, float width, float height, double) {
+void borderStyles(PrDrawList* list, float width, float height, double) {
     Grid grid{width, height, 4, 2};
     PrDrawBorderStyle styles[] = {
         PrDrawBorderStyle_Solid,  PrDrawBorderStyle_Double,
@@ -33,13 +33,13 @@ void borderStyles(PrDrawRecorder* recorder, float width, float height, double) {
         PrRect c = grid.at(i, 30);
         PrDrawBorder border = borderOf(18, styles[i], i < 4 ? kBlue : PrColor{0.4f, 0.6f, 0.9f, 1}, i % 2 == 0 ? 0 : 36);
         border.shape.rect = c;
-        prDrawBorder(recorder, &border, {});
+        prDrawBorder(list, &border, {});
         const char* names[] = {"solid", "double", "dashed", "dotted", "groove", "ridge", "inset",  "outset"};
         grid.captionAt(i, names[i], 30);
     }
 }
 
-void borderSides(PrDrawRecorder* recorder, float width, float height, double) {
+void borderSides(PrDrawList* list, float width, float height, double) {
     Grid grid{width, height, 4, 2};
     // Sides of different widths and colors, square and round.
     PrColor colors[] = {kRed, kGreen, kBlue, kGold};
@@ -51,7 +51,7 @@ void borderSides(PrDrawRecorder* recorder, float width, float height, double) {
             border.sides[i] = PrDrawBorderSide{widthsOf[i], PrDrawBorderStyle_Solid, colors[i], nullptr, 0};
         }
         border.shape.rect = grid.at(k, 30);
-        prDrawBorder(recorder, &border, {});
+        prDrawBorder(list, &border, {});
     }
     // Shaped corners: squircle, bevel, scoop, notch.
     PrDrawBorder shaped = borderOf(12, PrDrawBorderStyle_Solid, kPurple, 0);
@@ -60,7 +60,7 @@ void borderSides(PrDrawRecorder* recorder, float width, float height, double) {
     shaped.shape.corners[2] = cornerOf(40, -1);
     shaped.shape.corners[3] = cornerOf(30, -kPrF32Infinity);
     shaped.shape.rect = grid.at(2, 30);
-    prDrawBorder(recorder, &shaped, {});
+    prDrawBorder(list, &shaped, {});
     // Styles mixed around one box.
     PrDrawBorder mixed = borderOf(16, PrDrawBorderStyle_Solid, kTeal, 30);
     mixed.sides[1].style = PrDrawBorderStyle_Dashed;
@@ -68,19 +68,19 @@ void borderSides(PrDrawRecorder* recorder, float width, float height, double) {
     mixed.sides[3].style = PrDrawBorderStyle_Dotted;
     mixed.sides[3].color = kRed;
     mixed.shape.rect = grid.at(3, 30);
-    prDrawBorder(recorder, &mixed, {});
+    prDrawBorder(list, &mixed, {});
     // Dashes and dots around rounded corners, a fixed count, and elliptical radii.
     PrDrawBorder dashed = borderOf(10, PrDrawBorderStyle_Dashed, kInk, 50);
     dashed.shape.rect = grid.at(4, 30);
-    prDrawBorder(recorder, &dashed, {});
+    prDrawBorder(list, &dashed, {});
     PrDrawBorder dotted = borderOf(12, PrDrawBorderStyle_Dotted, kRed, 60);
     dotted.shape.rect = grid.at(5, 30);
-    prDrawBorder(recorder, &dotted, {});
+    prDrawBorder(list, &dotted, {});
     PrDrawBorder counted = borderOf(8, PrDrawBorderStyle_Dashed, kBlue, 0);
     for (PrDrawBorderSide& side : counted.sides)
         side.patternPeriods = 3;
     counted.shape.rect = grid.at(6, 30);
-    prDrawBorder(recorder, &counted, {});
+    prDrawBorder(list, &counted, {});
     // A gradient brush on each side, and a border thicker than its box.
     PrRect c = grid.at(7, 30);
     const PrDrawColorStop stops[] = {{.offset = 0, .color = kGold}, {.offset = 1, .color = kPurple}};
@@ -91,7 +91,7 @@ void borderSides(PrDrawRecorder* recorder, float width, float height, double) {
         side.brush = &brush;
     brushed.sides[2].width = 70;
     brushed.shape.rect = c;
-    prDrawBorder(recorder, &brushed, {});
+    prDrawBorder(list, &brushed, {});
     const char* captions[] = {
         "sides 10 30 20 4, square",
         "the same, round",
@@ -117,7 +117,7 @@ PrDrawShadow shadowOf(PrRect rect, float radius, PrVec2 offset, float blur, floa
     return shadow;
 }
 
-void shadows(PrDrawRecorder* recorder, float width, float height, double) {
+void shadows(PrDrawList* list, float width, float height, double) {
     Grid grid{width, height, 4, 2};
     PrColor shade = withAlpha(kInk, 0.6f);
     struct Case {
@@ -130,42 +130,41 @@ void shadows(PrDrawRecorder* recorder, float width, float height, double) {
     for (uint32_t i = 0; i < 4; ++i) {
         PrRect c = inset(grid.at(i, 20), 50);
         PrDrawShadow shadow = shadowOf(c, drops[i].radius, drops[i].offset, drops[i].blur, drops[i].spread);
-        prDrawShadow(recorder, &shadow, {.color = shade});
-        prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(c, drops[i].radius)), {.color = kWhite});
+        prDrawShadow(list, &shadow, {.color = shade});
+        prDrawShape(list, prDrawGeometryCornerRect(prCornerRectRound(c, drops[i].radius)), {.color = kWhite});
     }
     // A translucent caster shows what lies behind it, not its shadow.
     PrRect c = inset(grid.at(4, 20), 50);
     for (float x = c.left - 40; x < c.right + 40; x += 20)
-        prDrawShape(recorder, prDrawGeometryRect(PrRect{x, c.top - 40, x + 10, c.bottom + 40}),
-            {.color = withAlpha(kGold, 0.6f)});
+        prDrawShape(list, prDrawGeometryRect(PrRect{x, c.top - 40, x + 10, c.bottom + 40}), {.color = withAlpha(kGold, 0.6f)});
     PrDrawShadow shadow = shadowOf(c, 20, PrVec2{10, 10}, 24, 0);
-    prDrawShadow(recorder, &shadow, {.color = withAlpha(kBlue, 0.8f)});
-    prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(c, 20)), {.color = withAlpha(kWhite, 0.3f)});
+    prDrawShadow(list, &shadow, {.color = withAlpha(kBlue, 0.8f)});
+    prDrawShape(list, prDrawGeometryCornerRect(prCornerRectRound(c, 20)), {.color = withAlpha(kWhite, 0.3f)});
     // Inner shadows.
     c = inset(grid.at(5, 20), 40);
-    prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(c, 30)), {.color = kWhite});
+    prDrawShape(list, prDrawGeometryCornerRect(prCornerRectRound(c, 30)), {.color = kWhite});
     shadow = shadowOf(c, 30, PrVec2{8, 8}, 20, 0);
     shadow.kind = PrDrawShadowKind_Inner;
-    prDrawShadow(recorder, &shadow, {.color = shade});
+    prDrawShadow(list, &shadow, {.color = shade});
     c = inset(grid.at(6, 20), 40);
-    prDrawShape(recorder, prDrawGeometryRect(c), {.color = kGold});
+    prDrawShape(list, prDrawGeometryRect(c), {.color = kGold});
     shadow = shadowOf(c, 0, PrVec2{0, 0}, 30, 10);
     shadow.kind = PrDrawShadowKind_Inner;
-    prDrawShadow(recorder, &shadow, {.color = withAlpha(kRed, 0.9f)});
+    prDrawShadow(list, &shadow, {.color = withAlpha(kRed, 0.9f)});
     // Under a scale of 2, shadows that scale and one measured in target pixels.
     c = grid.at(7, 20);
-    prDrawPushTransform(recorder, PrDrawTransform{
+    prDrawPushTransform(list, PrDrawTransform{
         .affine = prDAffine2FromAffine2(prAffine2Concat(prAffine2Scale(PrVec2{2, 2}),
             prAffine2Translate(PrVec2{c.left + 20, c.top + 20}))),
     });
     shadow = shadowOf(PrRect{0, 0, 40, 40}, 8, PrVec2{4, 4}, 8, 0);
-    prDrawShadow(recorder, &shadow, {.color = shade});
-    prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(shadow.shape.rect, 8)), {.color = kWhite});
+    prDrawShadow(list, &shadow, {.color = shade});
+    prDrawShape(list, prDrawGeometryCornerRect(prCornerRectRound(shadow.shape.rect, 8)), {.color = kWhite});
     shadow = shadowOf(PrRect{50, 50, 90, 90}, 8, PrVec2{4, 4}, 8, 0);
     shadow.nonScaling = true;
-    prDrawShadow(recorder, &shadow, {.color = shade});
-    prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(shadow.shape.rect, 8)), {.color = kWhite});
-    prDrawPop(recorder);
+    prDrawShadow(list, &shadow, {.color = shade});
+    prDrawShape(list, prDrawGeometryCornerRect(prCornerRectRound(shadow.shape.rect, 8)), {.color = kWhite});
+    prDrawPop(list);
     const char* captions[] = {
         "hard offset",
         "blur 12",
@@ -180,7 +179,7 @@ void shadows(PrDrawRecorder* recorder, float width, float height, double) {
         grid.captionAt(i, captions[i], 20);
 }
 
-void decorations(PrDrawRecorder* recorder, float width, float height, double) {
+void decorations(PrDrawList* list, float width, float height, double) {
     PrDrawDecorationStyle styles[] = {
         PrDrawDecorationStyle_Solid, PrDrawDecorationStyle_Double,
         PrDrawDecorationStyle_Dotted, PrDrawDecorationStyle_Dashed,
@@ -197,7 +196,7 @@ void decorations(PrDrawRecorder* recorder, float width, float height, double) {
             d.style = styles[s];
             d.wavelength = d.thickness * 8 + 4;
             d.amplitude = d.thickness * 1.5f + 1;
-            prDrawDecoration(recorder, &d, {.color = kInk});
+            prDrawDecoration(list, &d, {.color = kInk});
             const char* names[] = {"solid", "double", "dotted", "dashed", "wavy"};
             String text = format("{}, thickness {}", names[s], int(thicknesses[t]));
             caption(PrRect{d.origin.x, y + 12, d.origin.x + d.length, y + 32}, text);
@@ -216,7 +215,7 @@ void decorations(PrDrawRecorder* recorder, float width, float height, double) {
         d.wavelength = 20;
         d.amplitude = 4;
         d.phase = x - 60;
-        prDrawDecoration(recorder, &d, {.color = tints[i]});
+        prDrawDecoration(list, &d, {.color = tints[i]});
         x += d.length;
     }
     caption(PrRect{60, y + 12, x, y + 32}, "wavy fragments whose phase continues across them");

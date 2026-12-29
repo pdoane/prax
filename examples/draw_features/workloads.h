@@ -13,7 +13,7 @@ namespace drawings {
 PrDrawFilterNode filterNode(PrDrawFilterKind kind);
 
 // Draws a page's content for filters to act on, within `area`: rows of cards with headings and text.
-void pageContent(PrDrawRecorder* recorder, PrRect area);
+void pageContent(PrDrawList* list, PrRect area);
 
 // Returns the workloads, in the order that they are shown.
 const Array<Drawing>& workloadDrawings();

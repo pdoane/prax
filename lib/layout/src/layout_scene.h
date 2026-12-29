@@ -1,15 +1,15 @@
 // Scenes: the body of the root's chunk (layout_paint.h), whose content embeds the bodies of the layers in it where they
-// paint, under the picture of the scene's own content, and played as that picture with the values that a player gives
+// paint, under the list of the scene's own content, and played as that list with the values that a player gives
 // (pr/draw_play.h).
 //
 // A paint makes each chunk current, records again those that are not, and the chunks that embed a body that changed, up
-// to the root's, and keeps every other picture as it is, so that what a renderer keeps of a picture holds.
+// to the root's, and keeps every other list as it is, so that what a renderer keeps of a list holds.
 //
 // A scene refers to nothing in its tree and is immutable, so it can be played on another thread while the tree changes.
-// It holds its picture, and what plays and a user's scroll read beside it: its layers, the containers whose content
-// moves, its slots, and the pinned pictures that move against them. A play gives the keys of its picture the values of
-// its offsets and effects (PrDrawValue), and fills the slots of embedded content and of scrollbars, so playing records
-// nothing but scrollbars that it has not drawn as they show.
+// It holds its list, and what plays and a user's scroll read beside it: its layers, the containers whose content moves,
+// its slots, and the pinned lists that move against them. A play gives the keys of its list the values of its offsets
+// and effects (PrDrawValue), and fills the slots of embedded content and of scrollbars, so playing records nothing but
+// scrollbars that it has not drawn as they show.
 
 #pragma once
 
@@ -67,8 +67,8 @@ struct LayoutSceneTransform {
     bool transformed;               // the matrix is not the identity
 };
 
-// A slot of a scene (LayoutPaintSlot): what fills it, the slot that the picture names, its box's node and the extent
-// that it draws in.
+// A slot of a scene (LayoutPaintSlot): what fills it, the slot that the list names, its box's node and the extent that
+// it draws in.
 struct LayoutSceneSlot {
     uint64_t embed;
     uint64_t slot;
@@ -119,7 +119,7 @@ struct LayoutSceneContainer {
     uint32_t sticky;                // its entry in the scene's stickies, or kPaintScrollNone if it never moves
 };
 
-// A picture pinned to the viewport or to its scrollport (LayoutPaintPinned), by its key: the container `index` of the
+// A list pinned to the viewport or to its scrollport (LayoutPaintPinned), by its key: the container `index` of the
 // scene that it moves against, and for a pin to the viewport, its recording's top left in the scene's space, `base`. A
 // play gives a pin to the viewport `base` less the offsets of its container and those around it as its scroll, and a
 // pin to its scrollport minus its container's offset.
@@ -133,7 +133,7 @@ struct LayoutScenePin {
 // A run of the root's background layers over the canvas. A run either holds layers that scroll with the document, in
 // the viewport's content space, or holds one layer fixed to the viewport, in the viewport's space.
 struct LayoutSceneCanvasRun {
-    const PrDrawPicture* picture;  // the scene holds a reference to it
+    const PrDrawList* list;  // the scene holds a reference to it
     bool fixed;
 };
 
@@ -145,8 +145,8 @@ struct LayoutScenePage {
     PrLayoutRect paper;                     // its sheet's paper in the viewport's content
 
     // Its sheet, which the scene holds a reference to: its paper and box, and its bleed area, which shows the slot
-    // kSheetsContent, filled with the picture played with the viewport unscrolled.
-    const PrDrawPicture* PR_NULLABLE sheet;
+    // kSheetsContent, filled with the list played with the viewport unscrolled.
+    const PrDrawList* PR_NULLABLE sheet;
 };
 
 // A scene. The viewport's scroll is its first container, which holds the root's layer. The layers of the boxes of the
@@ -205,9 +205,9 @@ struct LayoutScene {
     // The pages of a paginated tree, which the scene shows as sheets down its viewport, or none for a continuous one.
     RawArray<LayoutScenePage> pages;
 
-    // The scene's picture, which the scene holds a reference to, and the pinned pictures whose values a play gives. The
+    // The scene's list, which the scene holds a reference to, and the pinned lists whose values a play gives. The
     // viewport's scrollbars are the slot `viewportSlot`. The carets are hidden (LayoutKeyKind_Caret) if `caretsHidden`.
-    const PrDrawPicture* PR_NULLABLE picture;
+    const PrDrawList* PR_NULLABLE list;
     RawArray<LayoutScenePin> pins;
     uint64_t viewportSlot;
     bool caretsHidden;
@@ -231,11 +231,10 @@ struct LayoutPlayer;
 PrDrawPlay layoutScenePlay(const LayoutScene* scene, LayoutPlayer* player, const PrLayoutScenePlayOptions& options,
     bool content = false);
 
-// Records the play of a scene, as `options` say, into `recorder`.
-void layoutSceneRecord(const LayoutScene* scene, PrDrawRecorder* recorder, const PrLayoutScenePlayOptions& options,
-    bool content = false);
+// Records the play of a scene, as `options` say, into `list`.
+void layoutSceneRecord(const LayoutScene* scene, PrDrawList* list, const PrLayoutScenePlayOptions& options, bool content = false);
 
-// Returns true if the picture of the tree's last scene, which paints keep from one to the next, holds what a paint from
+// Returns true if the list of the tree's last scene, which paints keep from one to the next, holds what a paint from
 // nothing makes of the tree. True if the tree's last scene is not current, or the tree has painted none.
 bool layoutSceneVerify(LayoutTree* tree);
 
@@ -264,9 +263,9 @@ uint32_t layoutSceneNodeScroll(const LayoutScene* scene, PrLayoutNode node);
 void layoutSceneScrollOffsets(const LayoutScene* scene, const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t count,
     float pixelRatio, RawArray<PrLayoutVec>& out, RawArray<PrLayoutScrollVec>* PR_NULLABLE positions = nullptr);
 
-// What a user's scroll at a point of a scene meets first: the container of the topmost picture, within the bounds of
-// what it draws, scrollport, layer's box or slot at the point (ScrollWalk). If the scroll meets a slot, it also holds
-// the slot and the point in the space of the slot's content box. Scroll that the slot's content cannot take goes to the
+// What a user's scroll at a point of a scene meets first: the container of the topmost list, within the bounds of what
+// it draws, scrollport, layer's box or slot at the point (ScrollWalk). If the scroll meets a slot, it also holds the
+// slot and the point in the space of the slot's content box. Scroll that the slot's content cannot take goes to the
 // container, and scroll that the container cannot take goes along the container's chain (layoutSceneScrollNext).
 // `blocks` is true if the point is in the scene's wheel region, whatever is topmost there, or if the wheel waits over
 // the whole viewport. `covered` is set where the bounds of positioned boxes painted after the scroll container or slot
@@ -294,25 +293,24 @@ uint32_t layoutSceneScrollNext(const LayoutScene* scene, uint32_t scroll);
 // (prLayoutTreeSetDependentScrolls).
 bool layoutSceneScrollDepends(const LayoutScene* scene, uint32_t scroll);
 
-// A picture that a player keeps from play to play, which it drew from what `inputs` hashes, under `key`: the scrollbars
-// of a slot as they show, or a scene's picture under a transform.
+// A list that a player keeps from play to play, which it drew from what `inputs` hashes, under `key`: the scrollbars of
+// a slot as they show, or a scene's list under a transform.
 struct LayoutPlayerKept {
     uint64_t key;
     uint64_t inputs;
-    const PrDrawPicture* picture;
+    const PrDrawList* list;
     uint32_t played;                // the play that last used it
 };
 
 // A player (PrLayoutPlayer): what the plays that it makes name, for the play in progress or the last one made outside
-// any other, and for the play before it. A play names its pictures, and its values and slot fills, which `arenas` hold.
-// `depth` counts the plays in progress, one inside another. The pictures that it draws keep their identity while they
-// show the same, so that a renderer keeps what it made of them.
+// any other, and for the play before it. A play names its lists, and its values and slot fills, which `arenas` hold.
+// `depth` counts the plays in progress, one inside another. The lists that it draws keep their identity while they show
+// the same, so that a renderer keeps what it made of them.
 struct LayoutPlayer {
     Arena arenas[2];
-    RawArray<const PrDrawPicture*> pictures[2];
+    RawArray<const PrDrawList*> lists[2];
     uint32_t current;
     uint32_t depth;
-    PrDrawRecorder* PR_NULLABLE recorder;
     RawArray<LayoutPlayerKept> kept;
     uint32_t plays;
 };
@@ -320,8 +318,8 @@ struct LayoutPlayer {
 // Begins a play of the player, outermost or inside the one in progress. Returns the storage of its play.
 Arena& layoutPlayerBegin(LayoutPlayer* player);
 
-// Keeps a picture alive for as long as the play in progress.
-void layoutPlayerKeep(LayoutPlayer* player, const PrDrawPicture* picture);
+// Keeps a list alive for as long as the play in progress.
+void layoutPlayerKeep(LayoutPlayer* player, const PrDrawList* list);
 
 // Ends the play that layoutPlayerBegin began.
 void layoutPlayerFinish(LayoutPlayer* player);

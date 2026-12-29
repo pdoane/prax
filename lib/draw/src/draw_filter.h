@@ -9,7 +9,7 @@
 #include "pr/geom.h"
 #include "pr/raw_array.h"
 
-#include "draw/src/draw_picture.h"
+#include "draw/src/draw_list.h"
 
 PR_ASSUME_NONNULL_BEGIN
 

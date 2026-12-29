@@ -8,9 +8,9 @@
 // image where they lie (rasterized). The format's capabilities decide, item by item.
 //
 // The walk keeps what every translator would otherwise repeat: the space of the transforms from the root and its
-// snapping, the area that the clips let through, culling, embedded pictures, scopes under a transform that collapses
-// the plane, the marks and the area that their content covers. A format receives drawing in paint order through its
-// hooks (PrDrawTranslateFormat), each scope that it opens closed in nesting order.
+// snapping, the area that the clips let through, culling, embedded lists, scopes under a transform that collapses the
+// plane, the marks and the area that their content covers. A format receives drawing in paint order through its hooks
+// (PrDrawTranslateFormat), each scope that it opens closed in nesting order.
 //
 // What is rasterized reads only what the walk renders, so drawing that reads what lies beneath it, as a blend mode, an
 // operator or a backdrop that the format lacks does, is rasterized with everything beneath it back to the start of the
@@ -200,7 +200,7 @@ typedef struct PrDrawTranslateFormat {
     // For a format that keeps what the walk rendered from one draw to the next, as an executor does from frame to
     // frame, or null. Returns true if the format holds the texels of `key`, which the walk rendered for it before: the
     // walk then renders nothing, and draws an image of that key without texels. The walk gives the same key only to the
-    // same pixels, and gives it again only while the pictures and the textures that they were rendered from hold still.
+    // same pixels, and gives it again only while the lists and the textures that they were rendered from hold still.
     bool (*PR_NULLABLE held)(void* PR_NULLABLE context, const PrDrawTranslateImageKey* key);
 } PrDrawTranslateFormat;
 

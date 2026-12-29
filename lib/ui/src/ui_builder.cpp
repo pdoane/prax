@@ -7,7 +7,7 @@
 #include "pr/assert.h"
 #include "pr/bit_cast.h"
 #include "pr/count_of.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/float.h"
 #include "pr/layout_animation.h"
 #include "pr/layout_query.h"
@@ -167,7 +167,6 @@ struct UiBuilderState {
     RawArray<Siblings> siblings;
     RawArray<uint32_t> settling;
     uint32_t build;
-    PrDrawRecorder* PR_NULLABLE recorder; // records drawings (prUiBuilderDrawing), made at its first use
     uint32_t memoIndex;                   // the place of the memo whose root the build opens next among its parent's
                                           // children
 
@@ -2799,7 +2798,6 @@ void prUiBuilderDestroy(PrUiBuilder* PR_NULLABLE builder) {
     builder->transitionOps.reset();
     builder->nextTransitions.reset();
     builder->nextTransitionOps.reset();
-    prDrawRecorderDestroy(builder->recorder);
     prMemoryFree(builder);
 }
 
@@ -2926,18 +2924,16 @@ PrLayoutNode prUiBuilderDrawing(PrUiBuilder* builder, PrLayoutNode parent, PrUiD
     prLayoutTreeFrameSetNaturalSize(tree, element, prLayoutNaturalSizeNone());
     // An element that the frame continues keeps the content that it holds.
     PrLayoutContent held = prLayoutNodeContent(tree, element);
-    if (drawing.revision != 0 && held.kind == PrLayoutContentKind_Picture && held.revision == drawing.revision)
+    if (drawing.revision != 0 && held.kind == PrLayoutContentKind_DrawList && held.revision == drawing.revision)
         return element;
-    if (builder->recorder == nullptr)
-        builder->recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(builder->recorder);
-    drawing.record(drawing.context, builder->recorder);
+    PrDrawList* list = prDrawListCreate();
+    drawing.record(drawing.context, list);
     PrLayoutContent content{};
-    content.kind = PrLayoutContentKind_Picture;
-    content.picture = prDrawRecorderFinish(builder->recorder);
+    content.kind = PrLayoutContentKind_DrawList;
+    content.list = prDrawListFreeze(list);
     content.revision = drawing.revision;
     prLayoutTreeFrameSetContent(tree, element, &content);
-    prDrawPictureRelease(content.picture);
+    prDrawListRelease(content.list);
     return element;
 }
 

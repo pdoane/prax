@@ -6,7 +6,7 @@
 #include "pr/css_presentation.h"
 #include "pr/css_resize_observer.h"
 #include "pr/css_view.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/float.h"
 #include "pr/html.h"
 #include "pr/html_page.h"
@@ -275,7 +275,7 @@ String custom(Page& page, const char* id, const char* text) {
 PrLayoutTreeStats frame(Page& page, double time) {
     prCssPresentationSetTime(page.presentation, time);
     update(page);
-    prDrawPictureRelease(prLayoutTreePaint(prCssPresentationTree(page.presentation)));
+    prDrawListRelease(prLayoutTreePaint(prCssPresentationTree(page.presentation)));
     CHECK(verified(page.presentation));
     return prLayoutTreeStats(prCssPresentationTree(page.presentation));
 }
@@ -500,9 +500,9 @@ Painted paintedAtTwoTimes(const char* html) {
         prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), player, &play);
         prHtmlViewDestroy(view);
         prLayoutCompositorDestroy(compositor);
-        const PrDrawPicture* picture = prDrawPlayPicture(&play);
-        String text = String::adopt(prDrawPictureDump(picture));
-        prDrawPictureRelease(picture);
+        const PrDrawList* list = prDrawPlayList(&play);
+        String text = String::adopt(prDrawListDump(list));
+        prDrawListRelease(list);
         prLayoutPlayerDestroy(player);
         return text;
     };
@@ -7314,7 +7314,7 @@ TEST_CASE("box-shadow projects onto the decoration group as a list of shadows fr
 
 TEST_CASE("anonymous boxes, replaced tables, fixed row backgrounds, stretch bases and br roots lay out and paint") {
     auto paint = [](Page& page) {
-        prDrawPictureRelease(prLayoutTreePaint(prCssPresentationTree(page.presentation)));
+        prDrawListRelease(prLayoutTreePaint(prCssPresentationTree(page.presentation)));
     };
     // An anonymous table inside a line, with a box out of flow in an anonymous row, paints its anonymous boxes as
     // visible.
@@ -7998,9 +7998,9 @@ TEST_CASE("svg content that layout's restyle of a container's content changes is
         PrDrawPlay play{};
         prHtmlViewFlush(view);
         prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), player, &play);
-        const PrDrawPicture* picture = prDrawPlayPicture(&play);
-        String text = String::adopt(prDrawPictureDump(picture));
-        prDrawPictureRelease(picture);
+        const PrDrawList* list = prDrawPlayList(&play);
+        String text = String::adopt(prDrawListDump(list));
+        prDrawListRelease(list);
         prLayoutPlayerDestroy(player);
         return text;
     };
@@ -8221,7 +8221,7 @@ TEST_CASE("a layout's restyle of a container applies the first letters in it, an
     // One update, painted, and nothing after it.
     auto paint = [&] {
         prHtmlPresentationUpdate(page.presentation, prLayoutVecFromPx(PrVec2{800, 600}));
-        prDrawPictureRelease(prLayoutTreePaint(tree));
+        prDrawListRelease(prLayoutTreePaint(tree));
     };
     paint();
     // Each container's letter is its own, and the layout of one keeps the other's.

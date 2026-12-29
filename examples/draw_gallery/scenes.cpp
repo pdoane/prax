@@ -38,7 +38,7 @@ PrTextureCache* textureCache = nullptr;
 PrDrawSource imageSource(const PrTextureSource* image, PrRect rect) {
     if (textureCache == nullptr)
         return PrDrawSource{};
-    // The cache holds the texture until the picture that records the source does.
+    // The cache holds the texture until the list that records the source does.
     const PrTexture* texture = nullptr;
     PrTextureCacheState state = prTextureCacheRealize(textureCache, image, prTextureCacheAskEncoded(0), &texture);
     prTextureRelease(texture);
@@ -142,7 +142,7 @@ float textAdvance(const TextStyle& style, PrStringView text) {
 }
 
 // Records the glyphs as one run in the style's font.
-void drawGlyphs(PrDrawRecorder* recorder, const TextStyle& style, const ShapedText& shaped) {
+void drawGlyphs(PrDrawList* list, const TextStyle& style, const ShapedText& shaped) {
     if (shaped.glyphs.isEmpty())
         return;
     PrFontGlyphRun run{};
@@ -151,14 +151,14 @@ void drawGlyphs(PrDrawRecorder* recorder, const TextStyle& style, const ShapedTe
     run.glyphs = shaped.glyphs.data();
     run.glyphCount = shaped.glyphs.count();
     run.transforms = shaped.transforms.isEmpty() ? nullptr : shaped.transforms.data();
-    prDrawGlyphs(recorder, &run, PrVec2{}, style.paint);
+    prDrawGlyphs(list, &run, PrVec2{}, style.paint);
 }
 
 // Records the text as one glyph run from `origin`. Returns its advance.
-float drawText(PrDrawRecorder* recorder, const TextStyle& style, PrStringView text, PrVec2 origin) {
+float drawText(PrDrawList* list, const TextStyle& style, PrStringView text, PrVec2 origin) {
     ShapedText shaped;
     float advance = shapeText(style, text, origin, shaped);
-    drawGlyphs(recorder, style, shaped);
+    drawGlyphs(list, style, shaped);
     return advance;
 }
 
@@ -177,7 +177,7 @@ PrDrawStroke strokeOf(float width, PrPathJoin join = PrPathJoin_Miter, PrPathCap
 }
 
 // Records one contour through `count` points, closed or open, filled or stroked as `paint` says.
-void drawContour(PrDrawRecorder* recorder, const PrVec2* points, uint32_t count, bool closed, PrDrawPaint paint) {
+void drawContour(PrDrawList* list, const PrVec2* points, uint32_t count, bool closed, PrDrawPaint paint) {
     uint32_t start = 0;
     uint64_t closes = closed ? 1 : 0;
     PrPathPolyline polyline{
@@ -189,17 +189,17 @@ void drawContour(PrDrawRecorder* recorder, const PrVec2* points, uint32_t count,
         .contourCount = 1,
         .contourCapacity = 1,
     };
-    prDrawShape(recorder, prDrawGeometryPolyline(&polyline, PrPathFillRule_NonZero), paint);
+    prDrawShape(list, prDrawGeometryPolyline(&polyline, PrPathFillRule_NonZero), paint);
 }
 
 // Records the image's texels in `source` drawn over `destination`, at `opacity`, as a rectangle filled with the image's
 // brush.
-void drawImage(PrDrawRecorder* recorder, const PrTextureSource* image, PrRect source, PrRect destination,
+void drawImage(PrDrawList* list, const PrTextureSource* image, PrRect source, PrRect destination,
         PrDrawSampling sampling, float opacity) {
     PrDrawSource from = imageSource(image, source);
     PrDrawBrush brush = prDrawBrushImage(from, destination, sampling);
     brush.opacity = opacity;
-    prDrawShape(recorder, prDrawGeometryRect(destination), {.brush = &brush});
+    prDrawShape(list, prDrawGeometryRect(destination), {.brush = &brush});
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -338,11 +338,11 @@ const PrTextureSource* skin() {
     return cachedSkin;
 }
 
-// The stage that a scene draws on: the recorder, the time, the part of the scene's space that the window shows, and the
+// The stage that a scene draws on: the list, the time, the part of the scene's space that the window shows, and the
 // pointer in that space. The view holds the scene's 960 by 720, and reaches past it where the drawing's shape differs,
 // and over the caption's band, so a scene's backdrop fills the view.
 struct Stage {
-    PrDrawRecorder* recorder;
+    PrDrawList* list;
     float t;
     PrRect view;
     PrVec2 at;                  // the pointer, or one moving over the scene of its own while the pointer is elsewhere
@@ -350,7 +350,7 @@ struct Stage {
 
     // Fills the view.
     void fill(PrColor color) const {
-        prDrawShape(recorder, prDrawGeometryRect(view), {.color = color});
+        prDrawShape(list, prDrawGeometryRect(view), {.color = color});
     }
 
     // Calls `draw` with the left edge of each copy of a band `width` wide, laid along x from the scene's origin, that
@@ -379,37 +379,37 @@ struct Stage {
         style.font = fontNamed("NotoSans[wdth,wght].ttf");
         style.size = size;
         style.paint.color = tint;
-        drawText(recorder, style, text, PrVec2{x, y});
+        drawText(list, style, text, PrVec2{x, y});
     }
 
     void rect(float x, float y, float w, float h, PrColor color, float radius = 0) const {
         PrRect r{x, y, x + w, y + h};
         if (radius <= 0) {
-            prDrawShape(recorder, prDrawGeometryRect(r), {.color = color});
+            prDrawShape(list, prDrawGeometryRect(r), {.color = color});
             return;
         }
         PrCornerRect rr = prCornerRectRound(r, radius);
-        prDrawShape(recorder, prDrawGeometryCornerRect(rr), {.color = color});
+        prDrawShape(list, prDrawGeometryCornerRect(rr), {.color = color});
     }
 
     // Draws the points within `radius` of the segment from `a` to `b`: a line stroked with round caps, or a disc.
     void capsule(PrVec2 a, PrVec2 b, float radius, PrColor color) const {
         if (a.x == b.x && a.y == b.y) {
-            prDrawShape(recorder, prDrawGeometryEllipse(a, PrVec2{radius, radius}), {.color = color});
+            prDrawShape(list, prDrawGeometryEllipse(a, PrVec2{radius, radius}), {.color = color});
             return;
         }
         PrDrawStroke stroke = prDrawStrokeDefault();
         stroke.shape.width = 2 * radius;
         stroke.shape.startCap = PrPathCap_Round;
         stroke.shape.endCap = PrPathCap_Round;
-        prDrawShape(recorder, prDrawGeometryLine(a, b), {.color = color, .stroke = &stroke});
+        prDrawShape(list, prDrawGeometryLine(a, b), {.color = color, .stroke = &stroke});
     }
 
     // Draws the annular sector around `center` between `inner` and `outer`, from `start` through `span` radians.
     void sector(PrVec2 center, float inner, float outer, float start, float span, PrDrawPaint paint) const {
         PrPath* path = prPathCreate();
         prPathAddSector(path, center, inner, outer, start, span);
-        prDrawShape(recorder, prDrawGeometryPath(path, PrPathFillRule_NonZero), paint);
+        prDrawShape(list, prDrawGeometryPath(path, PrPathFillRule_NonZero), paint);
         prPathDestroy(path);
     }
 
@@ -421,14 +421,14 @@ struct Stage {
     // Draws the ellipse around `center` with `radii`, turned by `angle` radians.
     void ellipse(PrVec2 center, PrVec2 radii, float angle, PrDrawPaint paint) const {
         push(turn(angle, center));
-        prDrawShape(recorder, prDrawGeometryEllipse(PrVec2{0, 0}, radii), paint);
+        prDrawShape(list, prDrawGeometryEllipse(PrVec2{0, 0}, radii), paint);
         pop();
     }
 
     // Fills the polygon of the `count` points at `points`, or of an array of points, or of a list of them, as in
     // `s.polygon({{0, 0}, {10, 0}, {5, 8}}, color)`.
     void polygon(const PrVec2* points, uint32_t count, PrColor color) const {
-        drawContour(recorder, points, count, true, {.color = color});
+        drawContour(list, points, count, true, {.color = color});
     }
     void polygon(const Array<PrVec2>& points, PrColor color) const { polygon(points.data(), points.count(), color); }
     template <uint32_t N>
@@ -451,15 +451,15 @@ struct Stage {
             stops[i] = PrDrawColorStop{.offset = r, .color = fade(color, .6f * alpha)};
         }
         PrDrawBrush brush = prDrawBrushRadial(center, 0, center, radius, stops, 6);
-        prDrawShape(recorder, prDrawGeometryEllipse(center, PrVec2{radius, radius}), {.brush = &brush});
+        prDrawShape(list, prDrawGeometryEllipse(center, PrVec2{radius, radius}), {.brush = &brush});
     }
 
     void push(PrAffine2 transform) const {
-        prDrawPushTransform(recorder, PrDrawTransform{.affine = prDAffine2FromAffine2(transform)});
+        prDrawPushTransform(list, PrDrawTransform{.affine = prDAffine2FromAffine2(transform)});
     }
 
     void pop() const {
-        prDrawPop(recorder);
+        prDrawPop(list);
     }
 };
 
@@ -531,7 +531,7 @@ void theatreFrame(const Stage& s, PrRect area) {
     PrDrawNineSlice slices{{8, 8, 8, 8}, {18, 18, 18, 18}, PrDrawSliceMode_Repeat, PrDrawSliceMode_Repeat, false};
     PrDrawSource source = imageSource(skin(), PrRect{0, 0, 32, 32});
     PrDrawImageDraw framed{.source = source, .destination = area, .sampling = PrDrawSampling_Linear, .slices = &slices};
-    prDrawImage(s.recorder, &framed, {.color = kWhite});
+    prDrawImage(s.list, &framed, {.color = kWhite});
 }
 
 void theatre(const Stage& s) {
@@ -550,7 +550,7 @@ void theatre(const Stage& s) {
     PrRect stage{480 - w / 2, 172, 480 + w / 2, 172 + h};
     s.rect(stage.left + 8, stage.top + 12, w, h, PrColor{.12f, .025f, .055f, 1});
     s.rect(stage.left, stage.top, w, h, night);
-    prDrawPushClip(s.recorder, PrDrawClip{.geometry = prDrawGeometryRect(stage)});
+    prDrawPushClip(s.list, PrDrawClip{.geometry = prDrawGeometryRect(stage)});
     for (int i = 0; i < 53; ++i) {
         PrVec2 point{170 + float((i * 113) % 640), 197 + float((i * 67) % 266)};
         s.capsule(point, point, .6f + .5f * (1 + prF32Sin(t + float(i))), fade(cream, .45f));
@@ -568,7 +568,7 @@ void theatre(const Stage& s) {
     prPathCubicTo(crescent, PrVec2{-103, -99}, PrVec2{-116, 91}, PrVec2{18, 84});
     prPathCubicTo(crescent, PrVec2{-53, 52}, PrVec2{-45, -45}, PrVec2{19, -79});
     prPathClose(crescent);
-    prDrawShape(s.recorder, prDrawGeometryPath(crescent, PrPathFillRule_NonZero), {.color = cream});
+    prDrawShape(s.list, prDrawGeometryPath(crescent, PrPathFillRule_NonZero), {.color = cream});
     prPathDestroy(crescent);
     s.ring(PrVec2{-47, -4}, 9, 1.6f, .1f, kPi - .2f, velvet);
     s.capsule(PrVec2{-52, 26}, PrVec2{-45, 27}, 3.5f, PrColor{.88f, .47f, .37f, 1});
@@ -588,7 +588,7 @@ void theatre(const Stage& s) {
         float y = 468 + float(layer) * 29;
         for (int cloud = 0; cloud < 6; ++cloud) {
             float x = 100 + float(cloud) * 150 + 14 * prF32Sin(t * .5f + float(layer));
-            prDrawShape(s.recorder, prDrawGeometryEllipse(PrVec2{x, y}, PrVec2{110, 32 + float(cloud % 3) * 9}),
+            prDrawShape(s.list, prDrawGeometryEllipse(PrVec2{x, y}, PrVec2{110, 32 + float(cloud % 3) * 9}),
                 {.color = hills[layer]});
         }
         s.rect(120, y, 740, 100, hills[layer]);
@@ -631,10 +631,10 @@ void theatre(const Stage& s) {
     }
     for (int i = 0; i < 9; ++i) {
         PrVec2 center{stage.left + 45 + float(i) * (w - 90) / 8, 174};
-        prDrawShape(s.recorder, prDrawGeometryEllipse(center, PrVec2{62, 43}), {.color = gold});
-        prDrawShape(s.recorder, prDrawGeometryEllipse(PrVec2{center.x, center.y - 3}, PrVec2{62, 42}), {.color = velvet});
+        prDrawShape(s.list, prDrawGeometryEllipse(center, PrVec2{62, 43}), {.color = gold});
+        prDrawShape(s.list, prDrawGeometryEllipse(PrVec2{center.x, center.y - 3}, PrVec2{62, 42}), {.color = velvet});
     }
-    prDrawPop(s.recorder);
+    prDrawPop(s.list);
     theatreFrame(s, stage);
     for (int i = 0; i < 23; ++i) {
         PrVec2 bulb{stage.left + 25 + float(i) * (w - 50) / 22, stage.bottom + 17};
@@ -700,9 +700,9 @@ void koi(const Stage& s) {
         float dy = route.speed * route.reach.y * 2 * prF32Cos(2 * phase + .4f);
         float angle = prF32Atan2(dy, dx) + kPi / 2;
         s.push(turn(angle, p, route.scale, route.scale));
-        drawImage(s.recorder, fish(FishColoring_Shadow), PrRect{0, 0, 64, 64}, PrRect{-65, -57, 75, 83},
+        drawImage(s.list, fish(FishColoring_Shadow), PrRect{0, 0, 64, 64}, PrRect{-65, -57, 75, 83},
             PrDrawSampling_Nearest, 1);
-        drawImage(s.recorder, fish(i % 3 == 1 ? FishColoring_Gold : FishColoring_Plain), PrRect{0, 0, 64, 64},
+        drawImage(s.list, fish(i % 3 == 1 ? FishColoring_Gold : FishColoring_Plain), PrRect{0, 0, 64, 64},
             PrRect{-70, -70, 70, 70}, PrDrawSampling_Nearest, 1);
         s.pop();
         float wake = prF32Fmod(t * .24f + float(i) * .13f, 1.0f);
@@ -749,7 +749,7 @@ void koi(const Stage& s) {
     detail.rect.bottom = detail.rect.top + 28;
     PrDrawBrush magnified = prDrawBrushImage(detail, PrRect{0, 0, 1, 1}, PrDrawSampling_Nearest);
     magnified.space = PrDrawBrushSpace_ObjectBounds;
-    prDrawShape(s.recorder, prDrawGeometryEllipse(lens, PrVec2{108, 108}), {.brush = &magnified});
+    prDrawShape(s.list, prDrawGeometryEllipse(lens, PrVec2{108, 108}), {.brush = &magnified});
     s.ring(lens, 103, 2, -2.8f, .7f, fade(linen, .65f));
     s.label("THE SMALL THINGS / 8x", 663, 594, 11, leaf);
     s.label("WATER STUDY / 02", 44, 647, 10, leaf);
@@ -969,8 +969,7 @@ void jelly(const Stage& s) {
         float squash = 1 + .08f * prF32Cos(phase * 2) * (1 - held) + .45f * held;
         float sink = size * .5f * (1 - 1 / squash);
         PrVec2 p = positions[i];
-        prDrawShape(s.recorder,
-            prDrawGeometryEllipse(PrVec2{p.x, p.y + size * .48f}, PrVec2{size * .43f * (1 + .3f * held), 8}),
+        prDrawShape(s.list, prDrawGeometryEllipse(PrVec2{p.x, p.y + size * .48f}, PrVec2{size * .43f * (1 + .3f * held), 8}),
             {.color = fade(plum, .10f)});
         s.push(turn(.09f * prF32Sin(phase) * (1 - held), PrVec2{p.x, p.y - bounce + sink}, squash, 1 / squash));
         PrCornerRect blob{PrRect{-size * .5f, -size * .5f, size * .5f, size * .5f}, {}};
@@ -979,7 +978,7 @@ void jelly(const Stage& s) {
                 PrVec2{size * .42f, size * .42f},
                 .6f + 1.6f * prF32Sin(t * .6f + float(i) * 1.9f + float(corner) * .5f),
             };
-        prDrawShape(s.recorder, prDrawGeometryCornerRect(blob), {.color = colors[i]});
+        prDrawShape(s.list, prDrawGeometryCornerRect(blob), {.color = colors[i]});
         float eye = size * .1f;
         float separation = size * .17f;
         float gaze = clamp((pointer.x - p.x) * .012f, -3.0f, 3.0f);
@@ -1056,7 +1055,7 @@ void chroma(const Stage& s) {
             360 + 108 * prF32Sin(fold) + strand * spread * prF32Cos(fold * .65f + phase),
         };
     };
-    prDrawPushClip(s.recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{s.view.left, 168, s.view.right, 537})});
+    prDrawPushClip(s.list, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{s.view.left, 168, s.view.right, 537})});
     PrDrawStroke stroke = strokeOf(3.8f, PrPathJoin_Round, PrPathCap_Round);
     PrVec2 points[129];
     for (int strand = 0; strand < 45; ++strand) {
@@ -1074,23 +1073,23 @@ void chroma(const Stage& s) {
             };
         }
         PrDrawBrush silk = chromaBrush(spaces[shown], lit, 2, s.view.left + 30, s.view.right - 30);
-        drawContour(s.recorder, points, 129, false, {.brush = &silk, .stroke = &stroke});
+        drawContour(s.list, points, 129, false, {.brush = &silk, .stroke = &stroke});
     }
     stroke.shape.width = .7f;
     PrDrawBrush highlight = chromaBrush(spaces[shown], sheen, 3, s.view.left + 30, s.view.right - 30);
     for (int strand = 0; strand < 6; ++strand) {
         for (int i = 0; i < 129; ++i)
             points[i] = curve(float(i) / 128, -.95f + float(strand) * .38f);
-        drawContour(s.recorder, points, 129, false, {.brush = &highlight, .stroke = &stroke});
+        drawContour(s.list, points, 129, false, {.brush = &highlight, .stroke = &stroke});
     }
-    prDrawPop(s.recorder);
+    prDrawPop(s.list);
     s.label("ONE PALETTE. SIX JOURNEYS.", 48, 567, 11, graphite);
     s.label("EACH IN ITS OWN SPACE", 665, 567, 11, kMuted);
     stroke.shape.width = 12;
     for (uint32_t i = 0; i < 6; ++i) {
         float x = 48 + float(i) * 147;
         PrDrawBrush preview = chromaBrush(spaces[i], palette, 2, x, x + 128);
-        prDrawShape(s.recorder, prDrawGeometryLine(PrVec2{x, 595}, PrVec2{x + 128, 595}), {.brush = &preview, .stroke = &stroke});
+        prDrawShape(s.list, prDrawGeometryLine(PrVec2{x, 595}, PrVec2{x + 128, 595}), {.brush = &preview, .stroke = &stroke});
         s.label(names[i], x, 625, 12, graphite);
         if (i == shown)
             s.rect(x, 641, 128, 2, graphite);
@@ -1106,7 +1105,7 @@ void postcardFrame(const Stage& s, PrRect area, PrDrawBorderStyle style, PrColor
         corner = PrCorner{PrVec2{radius, radius}, shape};
     for (PrDrawBorderSide& side : border.sides)
         side = PrDrawBorderSide{width, style, color, nullptr, periods};
-    prDrawBorder(s.recorder, &border, {});
+    prDrawBorder(s.list, &border, {});
 }
 
 void airmail(const Stage& s) {
@@ -1136,7 +1135,7 @@ void airmail(const Stage& s) {
 
     s.push(turn(-.19f + .014f * prF32Sin(t * .3f), PrVec2{202, 364 + 5 * prF32Sin(t * .45f)}));
     const PrCornerRect cut{PrRect{-116, -143, 116, 143}, {{{15, 15}, 0}, {{15, 15}, 0}, {{15, 15}, 0}, {{15, 15}, 0}}};
-    prDrawShape(s.recorder, prDrawGeometryCornerRect(cut), {.color = cream});
+    prDrawShape(s.list, prDrawGeometryCornerRect(cut), {.color = cream});
     postcardFrame(s, PrRect{-116, -143, 116, 143}, PrDrawBorderStyle_Double, green, 12, 0, 15);
     s.rect(-93, -117, 186, 213, green);
     s.capsule(PrVec2{22, -59}, PrVec2{22, -59}, 35, PrColor{.95f, .72f, .37f, 1});
@@ -1154,7 +1153,7 @@ void airmail(const Stage& s) {
         PrRect{-113, -132, 113, 132},
         {{{22, 22}, 2}, {{22, 22}, 2}, {{22, 22}, 2}, {{22, 22}, 2}},
     };
-    prDrawShape(s.recorder, prDrawGeometryCornerRect(smooth), {.color = PrColor{.89f, .56f, .39f, 1}});
+    prDrawShape(s.list, prDrawGeometryCornerRect(smooth), {.color = PrColor{.89f, .56f, .39f, 1}});
     postcardFrame(s, PrRect{-113, -132, 113, 132}, PrDrawBorderStyle_Groove, PrColor{.94f, .72f, .49f, 1}, 13, 2, 22);
     s.rect(-88, -106, 176, 181, cream);
     postcardFrame(s, PrRect{-88, -106, 88, 75}, PrDrawBorderStyle_Inset, PrColor{.83f, .63f, .43f, 1}, 4, 0, 0);
@@ -1174,14 +1173,14 @@ void airmail(const Stage& s) {
     border.shape.rect = PrRect{-cardWidth / 2, -cardHeight / 2, cardWidth / 2, cardHeight / 2};
     for (PrCorner& corner : border.shape.corners)
         corner = PrCorner{PrVec2{14, 14}, -.5f};
-    prDrawShape(s.recorder, prDrawGeometryCornerRect(border.shape), {.color = cream});
+    prDrawShape(s.list, prDrawGeometryCornerRect(border.shape), {.color = cream});
     const uint32_t periods[] = {11, 7, 11, 7};
     for (uint32_t i = 0; i < 4; ++i)
         border.sides[i] = PrDrawBorderSide{
             10, postal[style], i % 2 ? blue : red, nullptr,
             periods[i] * (postal[style] == PrDrawBorderStyle_Dotted ? 2u : 1u),
         };
-    prDrawBorder(s.recorder, &border, {});
+    prDrawBorder(s.list, &border, {});
     float artwork = min(cardWidth / 432, cardHeight / 286);
     s.push(PrAffine2{artwork, 0, 0, artwork, 0, 0});
     s.rect(-192, -116, 228, 230, sky);
@@ -1234,7 +1233,7 @@ void radioShadow(const Stage& s, PrRect box, float radius, PrVec2 offset, float 
     shadow.sigma = blur / 2;
     shadow.spread = spread;
     shadow.kind = inner ? PrDrawShadowKind_Inner : PrDrawShadowKind_Drop;
-    prDrawShadow(s.recorder, &shadow, {.color = color});
+    prDrawShadow(s.list, &shadow, {.color = color});
 }
 
 void sunroom(const Stage& s) {
@@ -1266,7 +1265,7 @@ void sunroom(const Stage& s) {
     s.rect(-142, -189, 284, 8, plum, 4);
     s.rect(-290, -123, 282, 242, PrColor{.53f, .30f, .20f, 1}, 28);
     radioShadow(s, PrRect{-290, -123, -8, 119}, 28, PrVec2{6, 9}, 15, 2, fade(plum, .75f), true);
-    prDrawPushClip(s.recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{-278, -111, -20, 107})});
+    prDrawPushClip(s.list, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{-278, -111, -20, 107})});
     for (int row = 0; row < 18; ++row) {
         for (int column = 0; column < 22; ++column) {
             PrVec2 p{-274 + float(column) * 12 + (row % 2 ? 6.f : 0.f), -104 + float(row) * 12};
@@ -1274,7 +1273,7 @@ void sunroom(const Stage& s) {
             s.capsule(p, p, 2.3f, fade(cream, pulse * .6f));
         }
     }
-    prDrawPop(s.recorder);
+    prDrawPop(s.list);
     s.label("SUNROOM", -249, 144, 13, clay);
     s.rect(30, -123, 258, 90, olive, 15);
     radioShadow(s, PrRect{30, -123, 288, -33}, 15, PrVec2{4, 7}, 12, 1, fade(plum, .85f), true);
@@ -1355,7 +1354,7 @@ float upright(const Stage& s, const TextStyle& style, PrStringView text, PrVec2 
     ShapedText shaped;
     float down = shapeText(style, text, top, shaped);
     track(shaped, tracking, PrTextAxis_Vertical);
-    drawGlyphs(s.recorder, style, shaped);
+    drawGlyphs(s.list, style, shaped);
     return down + float(max<uint32_t>(shaped.glyphs.count(), 1) - 1) * tracking;
 }
 
@@ -1371,7 +1370,7 @@ void combined(const Stage& s, const TextStyle& column, const char* digits, PrVec
     float squeeze = min(1.0f, column.size / width);
     float baseline = top.y + column.size / 2 + prFontMetrics(column.font).capHeight * column.size / 2;
     s.push(PrAffine2{squeeze, 0, 0, 1, top.x - width * squeeze / 2, baseline});
-    drawText(s.recorder, across, digits, PrVec2{0, 0});
+    drawText(s.list, across, digits, PrVec2{0, 0});
     s.pop();
 }
 
@@ -1383,7 +1382,7 @@ float sideways(const Stage& s, const TextStyle& style, PrStringView text, PrVec2
     float down = shapeText(style, text, PrVec2{0, capHeight / 2}, shaped);
     track(shaped, tracking, PrTextAxis_Horizontal);
     s.push(turn(kPi / 2, top));
-    drawGlyphs(s.recorder, style, shaped);
+    drawGlyphs(s.list, style, shaped);
     s.pop();
     return down + float(max<uint32_t>(shaped.glyphs.count(), 1) - 1) * tracking;
 }
@@ -1400,7 +1399,7 @@ void ruby(const Stage& s, const TextStyle& style, PrStringView reading, PrVec2 t
     float space = (length - down) / count;
     for (uint32_t i = 0; i < shaped.glyphs.count(); ++i)
         shaped.glyphs[i].position.y += space > 0 ? space * (float(i) + .5f) : space * count / 2;
-    drawGlyphs(s.recorder, style, shaped);
+    drawGlyphs(s.list, style, shaped);
 }
 
 // A character of a paragraph: its code point, and its bytes.
@@ -1513,7 +1512,7 @@ void paragraph(const Stage& s, const TextStyle& style, PrStringView text, PrVec2
         if (end < characters.count() && set < room && set > 1 && shaped.glyphs.count() == end - start)
             spread = float(room - set) * em / float(set - 1);
         track(shaped, spread, PrTextAxis_Vertical);
-        drawGlyphs(s.recorder, style, shaped);
+        drawGlyphs(s.list, style, shaped);
         for (const Reading& r : readings) {
             if (r.first < start || r.first + r.count > end)
                 continue;
@@ -1550,7 +1549,7 @@ void seal(const Stage& s, PrVec2 center, float size, PrStringView text, PrColor 
     s.polygon(edge, ink);
     PrDrawStroke frame = strokeOf(1.1f);
     float in = size * .1f;
-    prDrawShape(s.recorder, prDrawGeometryRect(PrRect{-h + in, -h + in, h - in, h - in}),
+    prDrawShape(s.list, prDrawGeometryRect(PrRect{-h + in, -h + in, h - in, h - in}),
         {.color = fade(ground, .9f), .stroke = &frame});
     TextStyle carved = verticalStyle(size * .34f, 700, ground);
     upright(s, carved, text, PrVec2{0, -carved.size - size * .02f}, size * .04f);
@@ -1647,7 +1646,7 @@ void tsukimi(const Stage& s) {
         {.offset = 1, .color = toki},
     };
     PrDrawBrush skyBrush = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{0, horizon}, sky, 4);
-    prDrawShape(s.recorder, prDrawGeometryRect(PrRect{s.view.left, s.view.top, s.view.right, horizon}),
+    prDrawShape(s.list, prDrawGeometryRect(PrRect{s.view.left, s.view.top, s.view.right, horizon}),
         {.brush = &skyBrush});
     s.across(960, [&](float left) {
         for (int i = 0; i < 46; ++i) {
@@ -1663,7 +1662,7 @@ void tsukimi(const Stage& s) {
     s.capsule(moon, moon, 54, moonWhite);
     s.ellipse(PrVec2{moon.x - 15, moon.y - 12}, PrVec2{17, 13}, .4f, {.color = PrColor{.86f, .85f, .79f, .55f}});
     s.ellipse(PrVec2{moon.x + 14, moon.y + 2}, PrVec2{11, 15}, -.3f, {.color = PrColor{.88f, .87f, .80f, .5f}});
-    prDrawShape(s.recorder, prDrawGeometryEllipse(PrVec2{moon.x - 4, moon.y + 22}, PrVec2{9, 6}),
+    prDrawShape(s.list, prDrawGeometryEllipse(PrVec2{moon.x - 4, moon.y + 22}, PrVec2{9, 6}),
         {.color = PrColor{.88f, .87f, .81f, .45f}});
     for (int i = 0; i < 3; ++i) {
         float x = s.wrap(t * (6 + float(i) * 2) + float(i) * 410, 170);
@@ -1679,7 +1678,7 @@ void tsukimi(const Stage& s) {
         {.offset = 1, .color = PrColor{.03f, .035f, .07f, 1}},
     };
     PrDrawBrush waterBrush = prDrawBrushLinear(PrVec2{0, horizon}, PrVec2{0, kSceneHeight}, water, 3);
-    prDrawShape(s.recorder, prDrawGeometryRect(PrRect{s.view.left, horizon, s.view.right, s.view.bottom}),
+    prDrawShape(s.list, prDrawGeometryRect(PrRect{s.view.left, horizon, s.view.right, s.view.bottom}),
         {.brush = &waterBrush});
     for (int range = 0; range < 3; ++range) {
         Array<PrVec2> above({{s.view.right + 10, horizon}, {s.view.left - 10, horizon}});
@@ -1774,7 +1773,7 @@ void tsukimi(const Stage& s) {
         {.offset = 1, .color = fade(indigo, .5f)},
     };
     PrDrawBrush shadeBrush = prDrawBrushLinear(PrVec2{560, 0}, PrVec2{900, 0}, shade, 2);
-    prDrawShape(s.recorder, prDrawGeometryRect(PrRect{560, s.view.top, s.view.right, horizon}), {.brush = &shadeBrush});
+    prDrawShape(s.list, prDrawGeometryRect(PrRect{560, s.view.top, s.view.right, horizon}), {.brush = &shadeBrush});
 
     // The title and its reading, with the paragraph to their left.
     upright(s, verticalStyle(50, 300, kinari), "月見の庭", PrVec2{884, 70}, 16);
@@ -1815,11 +1814,11 @@ void tsukimi(const Stage& s) {
 }
 
 template <void (*scene)(const Stage&)>
-void drawScene(PrDrawRecorder* recorder, float width, float height, double time, const SceneInput& input) {
-    prDrawPushClip(recorder,
+void drawScene(PrDrawList* list, float width, float height, double time, const SceneInput& input) {
+    prDrawPushClip(list,
         PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, width, height}), .edges = PrDrawEdges_Aliased});
     Placement placed = fit(width, height);
-    prDrawPushTransform(recorder, PrDrawTransform{
+    prDrawPushTransform(list, PrDrawTransform{
         .affine = prDAffine2FromAffine2(PrAffine2{placed.scale, 0, 0, placed.scale, placed.offset.x, placed.offset.y}),
     });
     PrRect view{
@@ -1835,9 +1834,9 @@ void drawScene(PrDrawRecorder* recorder, float width, float height, double time,
         };
     else
         at = PrVec2{480 + 230 * prF32Sin(t * .41f), 330 + 110 * prF32Sin(t * .67f + 1)};
-    scene(Stage{recorder, t, view, at, input.hold});
-    prDrawPop(recorder);
-    prDrawPop(recorder);
+    scene(Stage{list, t, view, at, input.hold});
+    prDrawPop(list);
+    prDrawPop(list);
 }
 
 } // namespace
@@ -1894,7 +1893,7 @@ const Scene* allScenes(uint32_t* count) {
     return scenes;
 }
 
-void drawCaption(PrDrawRecorder* recorder, float width, float height, uint32_t scene, bool paused) {
+void drawCaption(PrDrawList* list, float width, float height, uint32_t scene, bool paused) {
     uint32_t count = 0;
     const Scene& current = allScenes(&count)[scene];
 
@@ -1922,20 +1921,20 @@ void drawCaption(PrDrawRecorder* recorder, float width, float height, uint32_t s
     constexpr float kMargin = 8;
     float barWidth = min(max(lineWidth, hintWidth) + 2 * kChevronSpace, width - 2 * kMargin);
     PrRect bar{(width - barWidth) / 2, height - kCaptionBand + kMargin, (width + barWidth) / 2, height - kMargin};
-    prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(bar, 12)), {.color = PrColor{0, 0, 0, .62f}});
+    prDrawShape(list, prDrawGeometryCornerRect(prCornerRectRound(bar, 12)), {.color = PrColor{0, 0, 0, .62f}});
     PrDrawStroke stroke = strokeOf(2, PrPathJoin_Round, PrPathCap_Round);
     float middle = (bar.top + bar.bottom) / 2;
     const float sides[] = {-1.0f, 1.0f};
     for (float side : sides) {
         float x = side < 0 ? bar.left + kChevronSpace / 2 + 3 : bar.right - kChevronSpace / 2 - 3;
         PrVec2 points[] = {{x - 3 * side, middle - 7}, {x + 3 * side, middle}, {x - 3 * side, middle + 7}};
-        drawContour(recorder, points, countOf(points), false, {.color = fade(kWhite, .8f), .stroke = &stroke});
+        drawContour(list, points, countOf(points), false, {.color = fade(kWhite, .8f), .stroke = &stroke});
     }
 
     float lineLeft = (width - lineWidth) / 2;
-    drawText(recorder, title, current.name, PrVec2{lineLeft, bar.top + 22});
-    drawText(recorder, place, number, PrVec2{lineLeft + nameWidth, bar.top + 22});
-    drawText(recorder, hint, keys, PrVec2{(width - hintWidth) / 2, bar.top + 41});
+    drawText(list, title, current.name, PrVec2{lineLeft, bar.top + 22});
+    drawText(list, place, number, PrVec2{lineLeft + nameWidth, bar.top + 22});
+    drawText(list, hint, keys, PrVec2{(width - hintWidth) / 2, bar.top + 41});
 }
 
 } // namespace scenes

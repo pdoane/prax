@@ -11,7 +11,7 @@
 
 #include "pr/base.h"
 #include "pr/color.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_play.h"
 #include "pr/geom.h"
 #include "pr/layout_scene.h"
@@ -94,11 +94,11 @@ typedef struct PrLayoutPageSheet {
 // the band outside the middle of each edge. The band ends 6 pt past the marks.
 PrLayoutPageSheet prLayoutPageBoxSheet(const PrLayoutPageBox* box);
 
-// Records what a page shows of its box into `recorder`, with the top left of the page's sheet at `origin`: the box's
+// Records what a page shows of its box into `list`, with the top left of the page's sheet at `origin`: the box's
 // background over the bleed area, `canvas`, the canvas's color, over the page area, and the marks outside the bleed
 // area. Marks are drawn in black, 0.5 pt wide. The caller plays the page's content after it, clipped to the bleed area,
 // as prLayoutTreePaintPage does.
-void prLayoutPageBoxPaint(const PrLayoutPageBox* box, PrColor16 canvas, PrVec2 origin, PrDrawRecorder* recorder);
+void prLayoutPageBoxPaint(const PrLayoutPageBox* box, PrColor16 canvas, PrVec2 origin, PrDrawList* list);
 
 // Writes the box of the page that `page` describes to `box`, which holds the default box. Called on the thread that
 // lays the tree out, during the layout, once for each page in order. Margins that leave no page area are reduced to
@@ -196,7 +196,7 @@ void prLayoutTreePageMargins(const PrLayoutTree* tree, uint32_t index, PrLayoutN
 // (prLayoutPageBoxSheet): what the page shows of its box (prLayoutPageBoxPaint), and the tree's content on the page,
 // clipped to the bleed area. The viewport plays unscrolled, and every other scroll container at its offset. The play
 // draws the tree's recordings without copying them, and the drawings for other pages lie outside the clip, where a
-// consumer skips them (prDrawPictureMisses). What the play names stays alive as long as the player's plays do
+// consumer skips them (prDrawListMisses). What the play names stays alive as long as the player's plays do
 // (prLayoutScenePlay).
 PrDrawPlay prLayoutTreePaintPage(PrLayoutTree* tree, uint32_t index, PrLayoutPlayer* player);
 

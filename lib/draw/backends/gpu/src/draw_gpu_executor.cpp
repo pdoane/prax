@@ -926,7 +926,7 @@ bool renderTiles(DrawGpuExecutor* x, const RawArray<uint32_t>& derived) {
         PrGpuBuffer buffer{};
         uint64_t base = 0;
         const PrGpuBufferUsageFlags usage = x->slots ? PrGpuBufferUsageFlag_Storage : 0;
-        prMemCopy(prGpuCommandsStream(work, s.bytes, usage, &buffer, &base), s.held.data, s.bytes);
+        prMemCopy(prGpuCommandsStream(work, s.bytes, usage, &buffer, &base), s.held.data, size_t(s.bytes));
         for (uint32_t k = 0; k < s.coverages.count; ++k) {
             const DrawGpuCoverageTexture& t = s.coverages.data[k];
             PrGpuTextureDesc desc = prGpuTextureDesc(x->base.device, t.texture);

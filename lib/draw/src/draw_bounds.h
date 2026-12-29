@@ -1,4 +1,4 @@
-// Bounds of what draws: the one place that says how far each value of the vocabulary may paint. Pictures compute their
+// Bounds of what draws: the one place that says how far each value of the vocabulary may paint. Lists compute their
 // facts from these, and the planner, the executors and the translators size surfaces and cull by them, so that every
 // consumer agrees on where a draw can reach.
 //

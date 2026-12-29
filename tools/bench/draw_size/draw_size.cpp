@@ -1,13 +1,13 @@
-// A minimal client of lib/draw for ./dev.sh size draw: it records a small drawing into a picture and renders it once,
-// with the executor that the build names. PR_DRAW_SIZE_GPU renders on the platform's GPU device with the renderer that
-// the selector creates for it, as a client of a window does, and PR_DRAW_SIZE_CPU with the CPU executor on a memory
-// device, which a program creates itself. Every client records the same drawing, so the difference between two clients
-// is what their executors and devices add. PR_DRAW_SIZE_EMOJI also draws color emoji from bitmap strikes, with a glyph
-// decoder of bitmap glyphs and a PNG codec and nothing of lib/svg, from the font file that the first argument names, as
-// a client that shows emoji does. Exits with a nonzero status if the render fails.
+// A minimal client of lib/draw for ./dev.sh size draw: it records a small drawing into a list and renders it once, with
+// the executor that the build names. PR_DRAW_SIZE_GPU renders on the platform's GPU device with the renderer that the
+// selector creates for it, as a client of a window does, and PR_DRAW_SIZE_CPU with the CPU executor on a memory device,
+// which a program creates itself. Every client records the same drawing, so the difference between two clients is what
+// their executors and devices add. PR_DRAW_SIZE_EMOJI also draws color emoji from bitmap strikes, with a glyph decoder
+// of bitmap glyphs and a PNG codec and nothing of lib/svg, from the font file that the first argument names, as a
+// client that shows emoji does. Exits with a nonzero status if the render fails.
 
 #include "pr/draw.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_renderer_backend.h"
 #include "pr/gpu.h"
@@ -48,45 +48,43 @@ constexpr PrUVec2 kExtent = {256, 256};
 // The options of the renderer: with PR_DRAW_SIZE_EMOJI, the glyph decoders, which draw the images of bitmap glyphs.
 PrDrawRendererOptions gOptions = prDrawRendererOptionsDefault();
 
-void fill(PrDrawRecorder* recorder, PrDrawGeometry geometry, PrDrawPaint paint) {
-    prDrawShape(recorder, geometry, paint);
+void fill(PrDrawList* list, PrDrawGeometry geometry, PrDrawPaint paint) {
+    prDrawShape(list, geometry, paint);
 }
 
 // Records the drawing: shapes, a path filled and stroked, a gradient, and a run of the font's glyphs if there is one.
-const PrDrawPicture* record(PrPath* path, const PrFont* PR_NULLABLE font) {
-    PrDrawRecorder* recorder = prDrawRecorderCreate();
-    prDrawRecorderBegin(recorder);
-    fill(recorder, prDrawGeometryRect(PrRect{0, 0, 256, 256}), {.color = PR_COLOR16(1, 1, 1, 1)});
+const PrDrawList* record(PrPath* path, const PrFont* PR_NULLABLE font) {
+    PrDrawList* list = prDrawListCreate();
+    fill(list, prDrawGeometryRect(PrRect{0, 0, 256, 256}), {.color = PR_COLOR16(1, 1, 1, 1)});
     PrCorner corner{{12, 12}, 1};
     PrCornerRect card{{16, 16, 112, 80}, {corner, corner, corner, corner}};
-    fill(recorder, prDrawGeometryCornerRect(card), {.color = PR_COLOR16(0.2f, 0.4f, 0.9f, 1)});
-    fill(recorder, prDrawGeometryEllipse(PrVec2{192, 56}, PrVec2{40, 28}), {.color = PR_COLOR16(0.9f, 0.3f, 0.2f, 0.8f)});
+    fill(list, prDrawGeometryCornerRect(card), {.color = PR_COLOR16(0.2f, 0.4f, 0.9f, 1)});
+    fill(list, prDrawGeometryEllipse(PrVec2{192, 56}, PrVec2{40, 28}), {.color = PR_COLOR16(0.9f, 0.3f, 0.2f, 0.8f)});
     PrDrawColorStop stops[] = {
         {.offset = 0, .color = PR_COLOR16(1, 0.8f, 0.1f, 1)},
         {.offset = 1, .color = PR_COLOR16(0.1f, 0.6f, 0.4f, 1)},
     };
     PrDrawBrush gradient = prDrawBrushLinear(PrVec2{16, 112}, PrVec2{240, 240}, stops, 2);
-    fill(recorder, prDrawGeometryRect(PrRect{16, 112, 224, 128}), {.brush = &gradient});
+    fill(list, prDrawGeometryRect(PrRect{16, 112, 224, 128}), {.brush = &gradient});
     prPathMoveTo(path, PrVec2{40, 220});
     prPathCubicTo(path, PrVec2{80, 120}, PrVec2{170, 260}, PrVec2{220, 140});
     prPathLineTo(path, PrVec2{220, 230});
     prPathClose(path);
     PrDrawGeometry shape = prDrawGeometryPath(path, PrPathFillRule_NonZero);
-    fill(recorder, shape, {.color = PR_COLOR16(0.3f, 0.1f, 0.5f, 0.7f)});
+    fill(list, shape, {.color = PR_COLOR16(0.3f, 0.1f, 0.5f, 0.7f)});
     PrDrawStroke stroke = prDrawStrokeDefault();
     stroke.shape.width = 3;
-    fill(recorder, shape, {.color = PR_COLOR16(0, 0, 0, 1), .stroke = &stroke});
+    fill(list, shape, {.color = PR_COLOR16(0, 0, 0, 1), .stroke = &stroke});
     if (font != nullptr) {
         PrFontGlyph glyphs[3];
         const uint32_t codePoints[] = {0x1F600, 0x1F389, 0x2764};
         for (uint32_t i = 0; i < 3; ++i)
             glyphs[i] = PrFontGlyph{prFontCodePointGlyph(font, codePoints[i]), PrVec2{24 + 72 * float(i), 240}};
         PrFontGlyphRun run{.font = font, .size = 48, .glyphs = glyphs, .glyphCount = 3};
-        prDrawGlyphs(recorder, &run, PrVec2{0, 0}, PrDrawPaint{.color = PR_COLOR16(0, 0, 0, 1)});
+        prDrawGlyphs(list, &run, PrVec2{0, 0}, PrDrawPaint{.color = PR_COLOR16(0, 0, 0, 1)});
     }
-    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
-    prDrawRecorderDestroy(recorder);
-    return picture;
+    const PrDrawList* frozen = prDrawListFreeze(list);
+    return frozen;
 }
 
 #if defined(PR_DRAW_SIZE_GPU)
@@ -101,8 +99,8 @@ PrGpuDevice* createDevice() {
 #endif
 }
 
-// Renders the picture into a texture of the device, as a host renders a frame, and waits for the device.
-PrStatus render(PrGpuDevice* device, const PrDrawPicture* picture) {
+// Renders the list into a texture of the device, as a host renders a frame, and waits for the device.
+PrStatus render(PrGpuDevice* device, const PrDrawList* list) {
     PrDrawRenderer* renderer = nullptr;
     PrStatus status = prDrawRendererCreateForDevice(device, &gOptions, &renderer);
     PrGpuTexture texture{};
@@ -116,7 +114,7 @@ PrStatus render(PrGpuDevice* device, const PrDrawPicture* picture) {
         status = PrStatus_Lost;
     PrDrawFrame* frame = status == PrStatus_Ok ? prDrawFrameCreate(renderer) : nullptr;
     if (status == PrStatus_Ok) {
-        PrDrawPlay play{.picture = picture};
+        PrDrawPlay play{.picture = list};
         PrDrawTarget target{.extent = kExtent, .format = PrPixelFormat_Bgra8, .commands = commands};
         status = prDrawFramePrepare(frame, &play, &target);
         if (status == PrStatus_Ok) {
@@ -145,8 +143,8 @@ PrGpuDevice* createDevice() {
     return prGpuMemoryCreate(nullptr);
 }
 
-// Renders the picture into pixels in memory.
-PrStatus render(PrGpuDevice* device, const PrDrawPicture* picture) {
+// Renders the list into pixels in memory.
+PrStatus render(PrGpuDevice* device, const PrDrawList* list) {
     PrDrawExecutor* executor = nullptr;
     PrDrawRenderer* renderer = nullptr;
     PrStatus status = prDrawCpuCreate(device, nullptr, &executor);
@@ -154,7 +152,7 @@ PrStatus render(PrGpuDevice* device, const PrDrawPicture* picture) {
         status = prDrawRendererCreate(executor, &gOptions, &renderer);
     if (status == PrStatus_Ok) {
         std::vector<uint8_t> pixels(size_t(kExtent.x) * kExtent.y * 4);
-        PrDrawPlay play{.picture = picture};
+        PrDrawPlay play{.picture = list};
         status = prDrawRendererRenderPixels(renderer, &play, PrPixels{pixels.data(), size_t(kExtent.x) * 4, kExtent},
             PrPixelFormat_Bgra8);
     }
@@ -211,10 +209,10 @@ int main(int argc, char** argv) {
     (void)argv;
 #endif
     PrPath* path = prPathCreate();
-    const PrDrawPicture* picture = record(path, font);
+    const PrDrawList* list = record(path, font);
     if (status == PrStatus_Ok)
-        status = render(device, picture);
-    prDrawPictureRelease(picture);
+        status = render(device, list);
+    prDrawListRelease(list);
     prPathDestroy(path);
 #if defined(PR_DRAW_SIZE_EMOJI)
     prFontRelease(font);

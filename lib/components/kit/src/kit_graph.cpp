@@ -4,7 +4,7 @@
 #include "pr/kit_graph.h"
 
 #include "pr/assert.h"
-#include "pr/draw_picture.h"
+#include "pr/draw_list.h"
 #include "pr/float.h"
 #include "pr/hash.h"
 #include "pr/kit_text.h"
@@ -317,15 +317,15 @@ float curveDistance(PrVec2 from, PrVec2 to, float zoom, PrVec2 point) {
     return prF32Sqrt(nearest);
 }
 
-// Records a wire's curve into `recorder`.
-void drawCurve(PrDrawRecorder* recorder, PrPath* path, PrVec2 from, PrVec2 to, float zoom, PrColor color, float width) {
+// Records a wire's curve into `list`.
+void drawCurve(PrDrawList* list, PrPath* path, PrVec2 from, PrVec2 to, float zoom, PrColor color, float width) {
     float bend = bendOf(from, to, zoom);
     prPathClear(path);
     prPathMoveTo(path, from);
     prPathCubicTo(path, PrVec2{from.x + bend, from.y}, PrVec2{to.x - bend, to.y}, to);
     PrDrawStroke stroke = prDrawStrokeDefault();
     stroke.shape.width = width;
-    prDrawShape(recorder, prDrawGeometryPath(path, PrPathFillRule_NonZero), {.color = color, .stroke = &stroke});
+    prDrawShape(list, prDrawGeometryPath(path, PrPathFillRule_NonZero), {.color = color, .stroke = &stroke});
 }
 
 // Finds the port nearest `point` on the canvas within reach, other than on the node `except`. Returns false if there is
@@ -380,7 +380,7 @@ uint64_t drawingHash(const PrKitGraph& g, const GraphState& state, PrVec2 extent
 }
 
 // Records the canvas's grid, its wires, and the wire that a drag runs.
-void drawCanvas(PrKit& kit, const PrKitGraph& g, const GraphState& state, PrVec2 extent, PrDrawRecorder* recorder) {
+void drawCanvas(PrKit& kit, const PrKitGraph& g, const GraphState& state, PrVec2 extent, PrDrawList* list) {
     const PrKitPalette& p = kit.theme.palette;
     const PrKitGraphView& view = *g.view;
     float spacing = kGridSpacing * view.zoom;
@@ -390,7 +390,7 @@ void drawCanvas(PrKit& kit, const PrKitGraph& g, const GraphState& state, PrVec2
     float y0 = view.offset.y - prF32Floor(view.offset.y / spacing) * spacing;
     for (float y = y0; y < extent.y; y += spacing) {
         for (float x = x0; x < extent.x; x += spacing)
-            prDrawShape(recorder, prDrawGeometryRect(PrRect{x - 0.75f, y - 0.75f, x + 0.75f, y + 0.75f}), {.color = p.line2});
+            prDrawShape(list, prDrawGeometryRect(PrRect{x - 0.75f, y - 0.75f, x + 0.75f, y + 0.75f}), {.color = p.line2});
     }
     PrPath* path = prPathCreate();
     for (uint32_t i = 0; i < g.wireCount; ++i) {
@@ -398,7 +398,7 @@ void drawCanvas(PrKit& kit, const PrKitGraph& g, const GraphState& state, PrVec2
         if (!wireCurve(kit, g, g.wires[i], &curve))
             continue;
         bool selected = g.wires[i].selected;
-        drawCurve(recorder, path, curve.from, curve.to, view.zoom, selected ? p.text1 : curve.color,
+        drawCurve(list, path, curve.from, curve.to, view.zoom, selected ? p.text1 : curve.color,
             selected ? kWireWidth + 1 : kWireWidth);
     }
     if (state.mode == DragMode_Wire) {
@@ -410,7 +410,7 @@ void drawCanvas(PrKit& kit, const PrKitGraph& g, const GraphState& state, PrVec2
             PrColor color = typeColor(kit, g, ports[index].type);
             color.a = 0.7f;
             bool output = state.side == PrKitGraphSide_Output;
-            drawCurve(recorder, path, output ? anchor : state.reach, output ? state.reach : anchor, view.zoom, color,
+            drawCurve(list, path, output ? anchor : state.reach, output ? state.reach : anchor, view.zoom, color,
                 kWireWidth);
         }
     }
@@ -731,15 +731,15 @@ PrLayoutNode prKitGraph(PrKit* kit, PrLayoutNode parent, PrKitGraph graph, PrKit
     // The canvas's drawing is made again only when what it shows changes.
     uint64_t hash = drawingHash(g, *state, extent);
     PrLayoutContent held = prLayoutNodeContent(tree, drawing);
-    if (hash != state->drawn || held.kind != PrLayoutContentKind_Picture) {
-        PrDrawRecorder* recorder = kitRecorderBegin(k);
-        drawCanvas(k, g, *state, extent, recorder);
+    if (hash != state->drawn || held.kind != PrLayoutContentKind_DrawList) {
+        PrDrawList* list = prDrawListCreate();
+        drawCanvas(k, g, *state, extent, list);
         PrLayoutContent content{};
-        content.kind = PrLayoutContentKind_Picture;
-        content.picture = prDrawRecorderFinish(recorder);
+        content.kind = PrLayoutContentKind_DrawList;
+        content.list = prDrawListFreeze(list);
         prLayoutTreeFrameSetNaturalSize(tree, drawing, prLayoutNaturalSizeNone());
         prLayoutTreeFrameSetContent(tree, drawing, &content);
-        prDrawPictureRelease(content.picture);
+        prDrawListRelease(content.list);
         state->drawn = hash;
     }
 

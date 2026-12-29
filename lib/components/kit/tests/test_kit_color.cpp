@@ -193,31 +193,31 @@ TEST_CASE("the OKLCH plane keeps its drawing until the texture cache moves to an
     // The plane's drawing is the content of its first child.
     auto drawing = [&] {
         PrLayoutContent content = prLayoutNodeContent(f.tree, scene.child(scene.plane(), 0));
-        REQUIRE(content.kind == PrLayoutContentKind_Picture);
-        return content.picture;
+        REQUIRE(content.kind == PrLayoutContentKind_DrawList);
+        return content.list;
     };
-    const PrDrawPicture* first = drawing();
+    const PrDrawList* first = drawing();
     f.frame();
     CHECK(drawing() == first);
     // A move of the cache to another device invalidates the region that the drawing embeds. The drawing is therefore
     // made again, and then kept.
     prTextureCacheSetDevice(f.textures, f.memory);
     f.frame();
-    const PrDrawPicture* moved = drawing();
+    const PrDrawList* moved = drawing();
     CHECK(moved != first);
     f.frame();
     CHECK(drawing() == moved);
     // Without a cache, the drawing lacks its image, and is kept as it is.
     prKitSetTextures(f.kit, nullptr);
     f.frame();
-    const PrDrawPicture* bare = drawing();
+    const PrDrawList* bare = drawing();
     CHECK(bare != moved);
     f.frame();
     CHECK(drawing() == bare);
     // With the cache again, the drawing draws the image, and is kept.
     prKitSetTextures(f.kit, f.textures);
     f.frame();
-    const PrDrawPicture* restored = drawing();
+    const PrDrawList* restored = drawing();
     CHECK(restored != bare);
     f.frame();
     CHECK(drawing() == restored);
@@ -226,7 +226,7 @@ TEST_CASE("the OKLCH plane keeps its drawing until the texture cache moves to an
     PrTextureCache* freed = KitFixture::cacheOn(f.memory);
     prKitSetTextures(f.kit, freed);
     f.frame();
-    uint64_t drawnFreed = prDrawPictureId(drawing());
+    uint64_t drawnFreed = prDrawListId(drawing());
     prKitSetTextures(f.kit, f.textures);
     uintptr_t address = uintptr_t(freed);
     prTextureCacheDestroy(freed);
@@ -235,7 +235,7 @@ TEST_CASE("the OKLCH plane keeps its drawing until the texture cache moves to an
         made.push(KitFixture::cacheOn(f.memory));
     prKitSetTextures(f.kit, made.last());
     f.frame();
-    CHECK(prDrawPictureId(drawing()) != drawnFreed);
+    CHECK(prDrawListId(drawing()) != drawnFreed);
     prKitSetTextures(f.kit, f.textures);
     f.frame();
     for (PrTextureCache* cache : made)
