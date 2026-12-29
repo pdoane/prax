@@ -19,12 +19,19 @@
 //
 // A swap chain that presents with the window's display transaction commits, waits for the command buffer to be
 // scheduled, and presents on the thread that runs the window. A threaded one presents through the command buffer.
+//
+// Spans are timed where the device samples timestamps at the boundaries of an encoder's stages, as Apple's GPUs do. A
+// span ends the open encoder at its start and at its end, and each encoder in it samples the start and the end of each
+// of its stages into the command buffer's buffer of samples, which the device keeps in a pool. Once the work is done, a
+// span runs from the earliest of its samples to the latest, and is busy for the union of its stages' runs.
 
 #include "pr/gpu_metal.h"
 
 #include "pr/alloc.h"
 #include "pr/apple_string.h"
 #include "pr/assert.h"
+#include "pr/mutex.h"
+#include "pr/sort.h"
 
 #include "gpu/backends/shared/src/gpu_shared_metal.h"
 
@@ -36,6 +43,28 @@ namespace {
 extern const PrGpuCommands kCommandsFunctions;
 extern const PrGpuPass kPassFunctions;
 extern const PrGpuSwapChain kSwapChainFunctions;
+
+// The samples of a buffer of timestamps that a command buffer's spans take, as pairs of a stage's start and end.
+constexpr uint32_t kSpanSamples = 4096;
+
+// The pairs of samples of a timed span: [first, first + count).
+struct SpanPairs {
+    uint32_t first;
+    uint32_t count;
+};
+
+struct SpansCall {
+    PrGpuSpansFn fn;
+    void* PR_NULLABLE context;
+};
+
+// What a command buffer's spans hand to the handler of its completion.
+struct SpanTiming {
+    id<MTLCounterSampleBuffer> PR_NULLABLE samples; // retained, once a span takes samples
+    uint32_t pairs;                                 // the pairs of samples taken
+    RawArray<SpanPairs> spans;                      // the timed spans, up to kPrGpuMaxSpans
+    RawArray<SpansCall> calls;
+};
 
 // What a binding holds for the next encoders.
 struct RootBinding {
@@ -51,6 +80,9 @@ struct Commands : GpuMetalCommands {
     RootBinding uniforms;
     uint32_t passGroups;                               // debug groups pushed on the open pass's encoder
     uint32_t passPops;                                 // pops of groups outside the open pass, which wait for its end
+    SpanTiming* PR_NULLABLE timing;                    // made by the first span or the first function of spans
+    bool inSpan;
+    bool spanTimed;                                    // the open span is timed: one of the first kPrGpuMaxSpans
 };
 
 struct Device : GpuMetalDevice {
@@ -62,6 +94,14 @@ struct Device : GpuMetalDevice {
     // The open batch of uploads: its command buffer and encoder.
     id<MTLCommandBuffer> PR_NULLABLE uploads;            // retained
     id<MTLBlitCommandEncoder> PR_NULLABLE uploadEncoder; // retained
+
+    // Spans: the counter set of timestamps, or nil without span timestamps, and the buffers of samples that no command
+    // buffer holds, which `samplesMutex` guards.
+    id<MTLCounterSet> PR_NULLABLE timestamps;
+    MTLTimestamp calibrationCpu;            // the CPU's and the GPU's timestamps as the device opened
+    MTLTimestamp calibrationGpu;
+    PrMutex samplesMutex;
+    RawArray<id<MTLCounterSampleBuffer>> samples;
 };
 
 Device* deviceFrom(PrGpuDevice* device) {
@@ -85,17 +125,171 @@ id<MTLCommandBuffer> newCommandBuffer(Device* d) {
     return [[static_cast<id<MTLCommandQueue>>(d->queue) commandBufferWithUnretainedReferences] retain];
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Spans
+
+// Returns a buffer of samples from the device's pool, or makes one. Returns nil if the device cannot.
+id<MTLCounterSampleBuffer> PR_NULLABLE takeSamples(Device* d) {
+    prMutexLock(&d->samplesMutex);
+    id<MTLCounterSampleBuffer> samples = nil;
+    if (d->samples.count != 0) {
+        samples = d->samples.last();
+        d->samples.pop();
+    }
+    prMutexUnlock(&d->samplesMutex);
+    if (samples != nil)
+        return samples;
+    MTLCounterSampleBufferDescriptor* desc = [[MTLCounterSampleBufferDescriptor new] autorelease];
+    desc.counterSet = d->timestamps;
+    desc.storageMode = MTLStorageModeShared;
+    desc.sampleCount = kSpanSamples;
+    return [d->device newCounterSampleBufferWithDescriptor:desc error:nil];
+}
+
+void returnSamples(Device* d, id<MTLCounterSampleBuffer> PR_NULLABLE samples) {
+    if (samples == nil)
+        return;
+    prMutexLock(&d->samplesMutex);
+    d->samples.push(samples);
+    prMutexUnlock(&d->samplesMutex);
+}
+
+// Returns the command buffer's timing of spans, made if it has none.
+SpanTiming& timingOf(Commands* c) {
+    if (c->timing == nullptr)
+        c->timing = allocZeroed<SpanTiming>();
+    return *c->timing;
+}
+
+// Takes `pairs` pairs of samples for an encoder that begins in the open span, and returns the index of the first
+// sample, or MTLCounterDontSample if the span is not timed or no samples are left.
+NSUInteger takePairs(Device* d, Commands* c, uint32_t pairs) {
+    if (!c->spanTimed)
+        return MTLCounterDontSample;
+    SpanTiming& t = *c->timing;
+    SpanPairs& span = t.spans.last();
+    if (2 * (t.pairs + pairs) > kSpanSamples)
+        return MTLCounterDontSample;
+    if (t.samples == nil)
+        t.samples = takeSamples(d);
+    if (t.samples == nil)
+        return MTLCounterDontSample;
+    NSUInteger first = 2 * t.pairs;
+    t.pairs += pairs;
+    span.count += pairs;
+    return first;
+}
+
+void commandsOnSpans(PrGpuCommands* commands, PrGpuSpansFn spans, void* PR_NULLABLE context) {
+    timingOf(commandsFrom(commands)).calls.push(SpansCall{spans, context});
+}
+
+// Returns the seconds that a stage's run took, by `begin` and `end` timestamps, or false for a sample that the device
+// did not take.
+bool sampled(MTLTimestamp begin, MTLTimestamp end) {
+    return begin != 0 && end != 0 && begin != MTLCounterErrorValue && end != MTLCounterErrorValue && end >= begin;
+}
+
+// Returns the seconds of a tick of the GPU's timestamps, as the CPU's clock has measured them since the device opened.
+double secondsPerTick(Device* d) {
+    MTLTimestamp cpu = 0;
+    MTLTimestamp gpu = 0;
+    [d->device sampleTimestamps:&cpu gpuTimestamp:&gpu];
+    if (cpu <= d->calibrationCpu || gpu <= d->calibrationGpu)
+        return 1e-9;
+    return double(cpu - d->calibrationCpu) * 1e-9 / double(gpu - d->calibrationGpu);
+}
+
+// Calls the functions of the spans with their times, or with none if the work did not run, and frees the timing.
+void reportSpans(Device* d, SpanTiming* t, bool ran) {
+    @autoreleasepool {
+        uint32_t count = ran ? t->spans.count : 0;
+        PrGpuSpanTime* times = count != 0 ? allocArray<PrGpuSpanTime>(count) : nullptr;
+        if (count != 0)
+            prMemZero(times, sizeof(PrGpuSpanTime) * count);
+        NSData* data = nil;
+        if (count != 0 && t->samples != nil && t->pairs != 0)
+            data = [t->samples resolveCounterRange:NSMakeRange(0, 2 * t->pairs)];
+        if (data != nil) {
+            const MTLCounterResultTimestamp* samples = static_cast<const MTLCounterResultTimestamp*>(data.bytes);
+            // The runs of the spans' stages, in ticks after the earliest.
+            RawArray<GpuSpanRun> runs;
+            MTLTimestamp origin = MTLCounterErrorValue;
+            for (uint32_t k = 0; k < t->pairs; ++k) {
+                if (sampled(samples[2 * k].timestamp, samples[2 * k + 1].timestamp))
+                    origin = samples[2 * k].timestamp < origin ? samples[2 * k].timestamp : origin;
+            }
+            for (uint32_t i = 0; i < count; ++i) {
+                const SpanPairs& span = t->spans.data[i];
+                for (uint32_t k = span.first; k < span.first + span.count; ++k) {
+                    MTLTimestamp begin = samples[2 * k].timestamp;
+                    MTLTimestamp end = samples[2 * k + 1].timestamp;
+                    if (sampled(begin, end))
+                        runs.push(GpuSpanRun{double(begin - origin), double(end - origin), i});
+                }
+            }
+            // A span runs from its first run's start to its last run's end, and is busy while any of its runs run.
+            sortItems(runs.span(), [](const GpuSpanRun& a, const GpuSpanRun& b) {
+                return a.span != b.span ? a.span < b.span : a.begin < b.begin;
+            });
+            for (uint32_t r = 0; r < runs.count;) {
+                uint32_t i = runs.data[r].span;
+                PrGpuSpanTime& time = times[i];
+                time.begin = runs.data[r].begin;
+                time.end = runs.data[r].end;
+                double from = runs.data[r].begin;
+                double to = runs.data[r].end;
+                for (++r; r < runs.count && runs.data[r].span == i; ++r) {
+                    const GpuSpanRun& run = runs.data[r];
+                    time.end = run.end > time.end ? run.end : time.end;
+                    if (run.begin > to) {
+                        time.busy += to - from;
+                        from = run.begin;
+                    }
+                    to = run.end > to ? run.end : to;
+                }
+                time.busy += to - from;
+            }
+            gpuSharedSpanShares(runs.data, runs.count, times, count);
+            runs.reset();
+            double tick = secondsPerTick(d);
+            for (uint32_t i = 0; i < count; ++i) {
+                PrGpuSpanTime& time = times[i];
+                time = PrGpuSpanTime{
+                    .begin = time.begin * tick,
+                    .end = time.end * tick,
+                    .busy = time.busy * tick,
+                    .share = time.share * tick,
+                };
+            }
+        }
+        for (const SpansCall& call : t->calls.span())
+            call.fn(call.context, times, count);
+        prMemoryFree(times);
+        returnSamples(d, t->samples);
+        t->spans.reset();
+        t->calls.reset();
+        prMemoryFree(t);
+    }
+}
+
 // Commits a command buffer, which reaches `fence` once it is done and the functions that wait for it have run. Takes
-// the copied `dones`. The caller holds the mutex.
+// the copied `dones` and the timing of its spans. The caller holds the mutex.
 void commit(Device* d, id<MTLCommandBuffer> buffer, PrGpuFence fence, GpuMetalDone* PR_NULLABLE dones,
-        uint32_t doneCount) {
+        uint32_t doneCount, SpanTiming* PR_NULLABLE timing) {
     Device* owner = d;
     [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
         double seconds = done.error == nil ? done.GPUEndTime - done.GPUStartTime : 0;
+        if (timing != nullptr) {
+            PR_THREAD_HANDOFF_RECEIVE(timing);
+            reportSpans(owner, timing, done.error == nil);
+        }
         gpuMetalSubmissionDone(owner, fence, dones, doneCount, done.error, PrGpuOutcome_Done, seconds);
     }];
     // Metal calls the handler on a thread of its own, after the commit.
     PR_THREAD_HANDOFF_SEND(dones);
+    if (timing != nullptr)
+        PR_THREAD_HANDOFF_SEND(timing);
     [buffer commit];
 }
 
@@ -134,7 +328,7 @@ void uploadsSubmit(GpuMetalDevice* device) {
     d->uploadEncoder = nil;
     gpuMetalCommitResidency(d);
     PrGpuFence fence = ++d->submitted;
-    commit(d, d->uploads, fence, nullptr, 0);
+    commit(d, d->uploads, fence, nullptr, 0, nullptr);
     gpuMetalUploadsRecord(d, fence);
     [d->uploads release];
     d->uploads = nil;
@@ -160,6 +354,10 @@ void destroyDevice(GpuSharedDevice* device) {
     @autoreleasepool {
         [d->orderFence release];
         [d->vertexFence release];
+        for (id<MTLCounterSampleBuffer> samples : d->samples.span())
+            [samples release];
+        d->samples.reset();
+        [d->timestamps release];
         gpuMetalDeviceReset(d);
     }
     prMemoryFree(d);
@@ -314,7 +512,17 @@ void endEncoders(Device* d, Commands* c) {
 id<MTLComputeCommandEncoder> computeEncoder(Device* d, Commands* c) {
     if (c->compute == nil) {
         endEncoders(d, c);
-        c->compute = [[c->buffer computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent] retain];
+        NSUInteger at = takePairs(d, c, 1);
+        if (at != MTLCounterDontSample) {
+            MTLComputePassDescriptor* cp = [MTLComputePassDescriptor computePassDescriptor];
+            cp.dispatchType = MTLDispatchTypeConcurrent;
+            cp.sampleBufferAttachments[0].sampleBuffer = c->timing->samples;
+            cp.sampleBufferAttachments[0].startOfEncoderSampleIndex = at;
+            cp.sampleBufferAttachments[0].endOfEncoderSampleIndex = at + 1;
+            c->compute = [[c->buffer computeCommandEncoderWithDescriptor:cp] retain];
+        } else {
+            c->compute = [[c->buffer computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent] retain];
+        }
         [c->compute waitForFence:d->orderFence];
         [c->compute setBuffer:c->push.buffer offset:c->push.offset atIndex:GpuMetalBinding_Push];
         [c->compute setBuffer:c->uniforms.buffer offset:c->uniforms.offset atIndex:GpuMetalBinding_Uniforms];
@@ -333,7 +541,16 @@ id<MTLComputeCommandEncoder> computeEncoder(Device* d, Commands* c) {
 id<MTLBlitCommandEncoder> blitEncoder(Device* d, Commands* c) {
     if (c->blit == nil) {
         endEncoders(d, c);
-        c->blit = [[c->buffer blitCommandEncoder] retain];
+        NSUInteger at = takePairs(d, c, 1);
+        if (at != MTLCounterDontSample) {
+            MTLBlitPassDescriptor* bp = [MTLBlitPassDescriptor blitPassDescriptor];
+            bp.sampleBufferAttachments[0].sampleBuffer = c->timing->samples;
+            bp.sampleBufferAttachments[0].startOfEncoderSampleIndex = at;
+            bp.sampleBufferAttachments[0].endOfEncoderSampleIndex = at + 1;
+            c->blit = [[c->buffer blitCommandEncoderWithDescriptor:bp] retain];
+        } else {
+            c->blit = [[c->buffer blitCommandEncoder] retain];
+        }
         [c->blit waitForFence:d->orderFence];
     }
     return c->blit;
@@ -347,6 +564,11 @@ bool commandsBegin(PrGpuDevice* device, const PrGpuCommandsOptions* options, PrG
         gpuMetalCollect(d);
         gpuMetalCommandsInit(d, c);
         prMutexUnlock(&d->mutex);
+        if (d->timestamps == nil) {
+            c->beginSpanFn = nullptr;
+            c->endSpanFn = nullptr;
+            c->onSpansFn = nullptr;
+        }
         if (options->native != nullptr) {
             c->native = true;
             PR_ASSERT(options->native->kind == PrGpuNativeCommandsKind_Metal);
@@ -683,7 +905,8 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
         uploadsSubmit(d);
         gpuMetalCommitResidency(d);
         PrGpuFence fence = ++d->submitted;
-        commit(d, c->buffer, fence, dones, doneCount);
+        commit(d, c->buffer, fence, dones, doneCount, c->timing);
+        c->timing = nullptr;
         gpuMetalSubmissionRecord(d, c, fence);
         prMutexUnlock(&d->mutex);
         // A present in the window's display transaction takes effect with it, so the drawable must be scheduled by
@@ -721,10 +944,45 @@ void commandsCancel(PrGpuCommands* commands) {
         gpuMetalSubmissionRecord(d, c, fence);
         prMutexUnlock(&d->mutex);
         PR_THREAD_HANDOFF_SEND(dones);
+        if (c->timing != nullptr) {
+            reportSpans(d, c->timing, false);
+            c->timing = nullptr;
+        }
         gpuMetalSubmissionDone(d, fence, dones, doneCount, nil, PrGpuOutcome_Cancelled, 0);
         [c->buffer release];
         gpuMetalCommandsDestroy(c);
     }
+}
+
+uint32_t commandsBeginSpan(PrGpuCommands* commands) {
+    PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
+    Device* d = deviceFrom(device);
+    Commands* c = commandsFrom(commands);
+    gpuSharedCheckOutsidePass(commands);
+    PR_ASSERT(!c->inSpan && "spans do not nest");
+    @autoreleasepool {
+        endEncoders(d, c);
+    }
+    c->inSpan = true;
+    SpanTiming& t = timingOf(c);
+    c->spanTimed = t.spans.count < kPrGpuMaxSpans;
+    if (!c->spanTimed)
+        return kPrGpuSpanUntimed;
+    t.spans.push(SpanPairs{t.pairs, 0});
+    return t.spans.count - 1;
+}
+
+void commandsEndSpan(PrGpuCommands* commands) {
+    PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
+    Commands* c = commandsFrom(commands);
+    gpuSharedCheckOutsidePass(commands);
+    if (!c->inSpan)
+        return;
+    @autoreleasepool {
+        endEncoders(deviceFrom(device), c);
+    }
+    c->inSpan = false;
+    c->spanTimed = false;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -821,6 +1079,16 @@ PrGpuPass* passBegin(PrGpuCommands* commands, const PrGpuPassDesc* desc) {
             MTLRenderPassDescriptor* rp = [[MTLRenderPassDescriptor new] autorelease];
             gpuMetalPassAttachmentsFill(d, rp, desc, pass);
             endEncoders(d, c);
+            // A render encoder samples its vertex stage and its fragment stage.
+            NSUInteger at = takePairs(d, c, 2);
+            if (at != MTLCounterDontSample) {
+                MTLRenderPassSampleBufferAttachmentDescriptor* sample = rp.sampleBufferAttachments[0];
+                sample.sampleBuffer = c->timing->samples;
+                sample.startOfVertexSampleIndex = at;
+                sample.endOfVertexSampleIndex = at + 1;
+                sample.startOfFragmentSampleIndex = at + 2;
+                sample.endOfFragmentSampleIndex = at + 3;
+            }
             pass->encoder = [[c->buffer renderCommandEncoderWithDescriptor:rp] retain];
             if (desc->name.size != 0)
                 [pass->encoder setLabel:prAppleNSString(desc->name)];
@@ -954,6 +1222,9 @@ constexpr PrGpuCommands kCommandsFunctions = {
     .globalBarrierFn = commandsGlobalBarrier,
     .nativeStateSyncFn = nativeStateSync,
     .passBeginFn = passBegin,
+    .beginSpanFn = commandsBeginSpan,
+    .endSpanFn = commandsEndSpan,
+    .onSpansFn = commandsOnSpans,
     .buildBottomLevelFn = commandsBuildBottomLevel,
     .buildTopLevelFn = commandsBuildTopLevel,
 };
@@ -1009,6 +1280,18 @@ PrStatus initializeDevice(GpuSharedDevice* device) {
         // not build them yet.
         if ((flags & GpuMetalDeviceFlag_Bindless) != 0 && metal.supportsRaytracing)
             d->info.features |= PrGpuFeatureFlag_RayQuery;
+        // Spans are timed where the device samples at the boundaries of stages, which is what a span's busy time reads.
+        prMutexInit(&d->samplesMutex);
+        if ([metal supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) {
+            for (id<MTLCounterSet> set in metal.counterSets) {
+                if ([set.name isEqualToString:MTLCommonCounterSetTimestamp])
+                    d->timestamps = [set retain];
+            }
+        }
+        if (d->timestamps != nil) {
+            d->info.features |= PrGpuFeatureFlag_SpanTimestamps;
+            [metal sampleTimestamps:&d->calibrationCpu gpuTimestamp:&d->calibrationGpu];
+        }
         id<MTLCommandQueue> queue;
         if (o.queue != nullptr)
             queue = [static_cast<id<MTLCommandQueue>>(o.queue) retain];

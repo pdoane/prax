@@ -1231,9 +1231,8 @@ void prGpuCommandsOnDone(PrGpuCommands* commands, PrGpuDoneFn done, void* PR_NUL
     commands->onDoneFn(commands, done, context);
 }
 
-void prGpuCommandsBeginSpan(PrGpuCommands* commands) {
-    if (commands->beginSpanFn != nullptr)
-        commands->beginSpanFn(commands);
+uint32_t prGpuCommandsBeginSpan(PrGpuCommands* commands) {
+    return commands->beginSpanFn != nullptr ? commands->beginSpanFn(commands) : uint32_t(kPrGpuSpanUntimed);
 }
 
 void prGpuCommandsEndSpan(PrGpuCommands* commands) {

@@ -775,19 +775,20 @@ void commandsOnDone(PrGpuCommands* commands, PrGpuDoneFn done, void* PR_NULLABLE
 }
 
 // A span is timed by a timestamp before its first command and one after its last has finished.
-void commandsBeginSpan(PrGpuCommands* commands) {
+uint32_t commandsBeginSpan(PrGpuCommands* commands) {
     gpuSharedCheckOutsidePass(commands);
     PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
     VulkanDevice* d = vulkanDevice(device);
     VulkanCommands* c = vulkanCommands(commands);
     PR_ASSERT(!c->inSpan);
     if (!c->timed)
-        return;
+        return kPrGpuSpanUntimed;
     c->inSpan = true;
-    if (c->spanCount < kPrGpuMaxSpans) {
-        d->vk.CmdWriteTimestamp2(c->buffer, VK_PIPELINE_STAGE_2_NONE, c->slot.queries,
-            kVulkanSpanQueryFirst + 2 * c->spanCount);
-    }
+    if (c->spanCount >= kPrGpuMaxSpans)
+        return kPrGpuSpanUntimed;
+    d->vk.CmdWriteTimestamp2(c->buffer, VK_PIPELINE_STAGE_2_NONE, c->slot.queries,
+        kVulkanSpanQueryFirst + 2 * c->spanCount);
+    return c->spanCount;
 }
 
 void commandsEndSpan(PrGpuCommands* commands) {
@@ -1462,6 +1463,7 @@ void reportSpans(VulkanDevice* d, VulkanCommands* c, bool lost) {
         for (uint32_t i = 0; i < count; ++i)
             origin = min(origin, ticks[2 * i]);
         double period = double(d->limits.timestampPeriod) * 1e-9;
+        RawArray<GpuSpanRun> runs;
         for (uint32_t i = 0; i < count; ++i) {
             if (ticks[2 * i + 1] < ticks[2 * i])
                 continue;
@@ -1470,7 +1472,10 @@ void reportSpans(VulkanDevice* d, VulkanCommands* c, bool lost) {
                 .end = double(ticks[2 * i + 1] - origin) * period,
                 .busy = double(ticks[2 * i + 1] - ticks[2 * i]) * period,
             };
+            runs.push(GpuSpanRun{times[i].begin, times[i].end, i});
         }
+        gpuSharedSpanShares(runs.data, runs.count, times, count);
+        runs.reset();
     }
     for (const VulkanSpansCall& call : c->spansDone.span())
         call.spans(call.context, lost ? nullptr : times, lost ? 0 : count);

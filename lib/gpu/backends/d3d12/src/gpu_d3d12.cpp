@@ -1044,15 +1044,19 @@ void reportSpans(D3d12Device* d, const D3d12Submission& s) {
         uint64_t origin = UINT64_MAX;
         for (uint32_t i = 0; i < count; ++i)
             origin = min(origin, ticks[2 * i]);
+        RawArray<GpuSpanRun> runs;
         for (uint32_t i = 0; i < count; ++i) {
             if (ticks[2 * i + 1] < ticks[2 * i])
                 continue;
-            d->spanTimes.data[i] = PrGpuSpanTime{
+            const PrGpuSpanTime& time = d->spanTimes.data[i] = PrGpuSpanTime{
                 .begin = double(ticks[2 * i] - origin) / d->ticksPerSecond,
                 .end = double(ticks[2 * i + 1] - origin) / d->ticksPerSecond,
                 .busy = double(ticks[2 * i + 1] - ticks[2 * i]) / d->ticksPerSecond,
             };
+            runs.push(GpuSpanRun{time.begin, time.end, i});
         }
+        gpuSharedSpanShares(runs.data, runs.count, d->spanTimes.data, count);
+        runs.reset();
     }
     for (uint32_t i = 0; i < s.spansCallCount; ++i) {
         const D3d12SpansCall& call = s.spansCalls[i];
@@ -2797,7 +2801,7 @@ void commandsOnDone(PrGpuCommands* commands, PrGpuDoneFn done, void* PR_NULLABLE
 // A span is timed by a timestamp before its first command and one after its last has finished, in the block of span
 // timestamps that the command buffer takes at its first span. An application's command list times no spans, since the
 // timestamps resolve into the device's memory once the list is submitted.
-void commandsBeginSpan(PrGpuCommands* commands) {
+uint32_t commandsBeginSpan(PrGpuCommands* commands) {
     gpuSharedCheckOutsidePass(commands);
     D3d12Device* d = d3d12Of(static_cast<GpuSharedCommands*>(commands)->device);
     D3d12Commands* c = commandsOf(commands);
@@ -2811,10 +2815,11 @@ void commandsBeginSpan(PrGpuCommands* commands) {
         }
         prMutexUnlock(&d->mutex);
     }
-    if (c->spanBlock != kSpanBlocks && c->spanCount < kPrGpuMaxSpans) {
-        c->list.list->EndQuery(d->spanTimestamps, D3D12_QUERY_TYPE_TIMESTAMP,
-            c->spanBlock * kSpanBlockQueries + 2 * c->spanCount);
-    }
+    if (c->spanBlock == kSpanBlocks || c->spanCount >= kPrGpuMaxSpans)
+        return kPrGpuSpanUntimed;
+    c->list.list->EndQuery(d->spanTimestamps, D3D12_QUERY_TYPE_TIMESTAMP,
+        c->spanBlock * kSpanBlockQueries + 2 * c->spanCount);
+    return c->spanCount;
 }
 
 void commandsEndSpan(PrGpuCommands* commands) {

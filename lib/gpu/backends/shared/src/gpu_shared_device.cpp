@@ -3,6 +3,8 @@
 #include "gpu/backends/shared/src/gpu_shared_device.h"
 
 #include "pr/alloc.h"
+#include "pr/mem.h"
+#include "pr/sort.h"
 
 #include "gpu/backends/shared/src/kGpuSharedMipmapShaders.h"
 
@@ -391,6 +393,56 @@ void gpuSharedGenerateMipmaps(PrGpuCommands* commands, PrGpuTexture texture, PrG
     prGpuCommandsTextureBarrier(commands, texture, PrGpuSubresources{.layers = 1}, PrGpuAccessFlag_FragmentRead,
         PrGpuAccessFlag_ShaderRead);
     prGpuCommandsPopGroup(commands);
+}
+
+void gpuSharedSpanShares(GpuSpanRun* runs, uint32_t runCount, PrGpuSpanTime* times, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i)
+        times[i].share = 0;
+    if (runCount == 0)
+        return;
+    // A sweep over the runs' starts and ends, in time order, with the spans that run between each and the next.
+    struct Edge {
+        double at;
+        uint32_t span;
+        bool starts;
+    };
+    RawArray<Edge> edges;
+    edges.reserve(2 * runCount);
+    for (uint32_t i = 0; i < runCount; ++i) {
+        if (runs[i].span >= count || runs[i].end <= runs[i].begin)
+            continue;
+        edges.push(Edge{runs[i].begin, runs[i].span, true});
+        edges.push(Edge{runs[i].end, runs[i].span, false});
+    }
+    sortItems(edges.span(), [](const Edge& a, const Edge& b) { return a.at < b.at; });
+    RawArray<uint32_t> depth;           // by span, its runs that run
+    depth.resize(count);
+    prMemZero(depth.data, sizeof(uint32_t) * count);
+    RawArray<uint32_t> running;         // the spans with runs that run
+    double last = edges.count != 0 ? edges.data[0].at : 0;
+    for (const Edge& e : edges.span()) {
+        if (running.count != 0 && e.at > last) {
+            double share = (e.at - last) / double(running.count);
+            for (uint32_t span : running.span())
+                times[span].share += share;
+        }
+        last = e.at;
+        if (e.starts) {
+            if (depth.data[e.span]++ == 0)
+                running.push(e.span);
+        } else if (--depth.data[e.span] == 0) {
+            for (uint32_t k = 0; k < running.count; ++k) {
+                if (running.data[k] == e.span) {
+                    running.data[k] = running.last();
+                    running.pop();
+                    break;
+                }
+            }
+        }
+    }
+    edges.reset();
+    depth.reset();
+    running.reset();
 }
 
 } // namespace pr_impl

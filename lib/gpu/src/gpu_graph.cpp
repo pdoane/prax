@@ -119,13 +119,14 @@ struct Written {
 
 struct TimingSink;
 
-// The pass times of one frame, in one allocation: the times, then their names' bytes.
+// The pass times of one frame, in one allocation: the times, the indices of their spans, then their names' bytes.
 struct FrameTimes {
     TimingSink* sink;
     uint32_t count;             // the passes recorded with spans
     uint32_t capacity;
     uint32_t nameBytes;         // the bytes of names written
-    PrGpuGraphPassTime* times;  // by span
+    PrGpuGraphPassTime* times;  // by pass
+    uint32_t* spans;            // by pass, the index of its span's time (prGpuCommandsBeginSpan)
     char* names;
 };
 
@@ -505,23 +506,26 @@ void returnTexture(Walk* w, ResourceIndex index) {
 // Makes the times of a frame of at most `capacity` passes, whose names take `nameBytes`.
 FrameTimes* timesCreate(TimingSink* sink, uint32_t capacity, uint32_t nameBytes) {
     size_t timesBytes = sizeof(PrGpuGraphPassTime) * capacity;
-    uint8_t* block = static_cast<uint8_t*>(prMemoryAlloc(sizeof(FrameTimes) + timesBytes + nameBytes));
+    size_t spansBytes = sizeof(uint32_t) * capacity;
+    uint8_t* block = static_cast<uint8_t*>(prMemoryAlloc(sizeof(FrameTimes) + timesBytes + spansBytes + nameBytes));
     FrameTimes* times = reinterpret_cast<FrameTimes*>(block);
     *times = FrameTimes{
         .sink = sink,
         .capacity = capacity,
         .times = reinterpret_cast<PrGpuGraphPassTime*>(block + sizeof(FrameTimes)),
-        .names = reinterpret_cast<char*>(block + sizeof(FrameTimes) + timesBytes),
+        .spans = reinterpret_cast<uint32_t*>(block + sizeof(FrameTimes) + timesBytes),
+        .names = reinterpret_cast<char*>(block + sizeof(FrameTimes) + timesBytes + spansBytes),
     };
     return times;
 }
 
-// Adds a pass to the times of a frame, with its name.
-void timesAdd(FrameTimes* times, PrStringView name) {
+// Adds a pass to the times of a frame, with its name and the index of its span.
+void timesAdd(FrameTimes* times, PrStringView name, uint32_t span) {
     PR_ASSERT(times->count < times->capacity);
     char* bytes = times->names + times->nameBytes;
     prMemCopy(bytes, name.data, name.size);
     times->nameBytes += uint32_t(name.size);
+    times->spans[times->count] = span;
     times->times[times->count++] = PrGpuGraphPassTime{.name = PrStringView{bytes, name.size}};
 }
 
@@ -543,7 +547,8 @@ void timesDone(void* PR_NULLABLE context, const PrGpuSpanTime* PR_NULLABLE spans
         return;
     }
     for (uint32_t i = 0; i < times->count; ++i) {
-        PrGpuSpanTime span = i < count ? spans[i] : PrGpuSpanTime{};
+        uint32_t at = times->spans[i];
+        PrGpuSpanTime span = at < count ? spans[at] : PrGpuSpanTime{};
         times->times[i].milliseconds = span.busy * 1e3;
         times->times[i].spanMilliseconds = (span.end - span.begin) * 1e3;
         times->times[i].startMilliseconds = span.begin * 1e3;
@@ -685,10 +690,8 @@ void walkPass(Walk* w, uint32_t position) {
         ++w->stats.passes;
     }
     bool timed = isPresent && w->times != nullptr;
-    if (timed) {
-        timesAdd(w->times, pass.name);
-        prGpuCommandsBeginSpan(w->commands);
-    }
+    if (timed)
+        timesAdd(w->times, pass.name, prGpuCommandsBeginSpan(w->commands));
     if (isPresent && pass.draws) {
         PrGpuPass* encoder = prGpuPassBegin(w->commands, &desc);
         pass.draw(pass.context, encoder);

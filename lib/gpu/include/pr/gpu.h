@@ -1532,16 +1532,19 @@ typedef void (*PrGpuDoneFn)(void* PR_NULLABLE context, PrGpuOutcome outcome, dou
 // Calls `done` once, when the command buffer's work is done or the command buffer is cancelled.
 void prGpuCommandsOnDone(PrGpuCommands* commands, PrGpuDoneFn done, void* PR_NULLABLE context);
 
-// The most spans of a command buffer that a device times.
+// The most spans of a command buffer that a device times, and what a span that the device does not time is numbered.
 enum { kPrGpuMaxSpans = 512 };
+enum { kPrGpuSpanUntimed = 0xffffffffu };
 
 // Open and close a span of the command buffer's work, outside any pass, whose GPU time the device measures where it has
 // PrGpuFeatureFlag_SpanTimestamps. The span holds the work recorded between the two calls, passes included. Spans do
 // not nest, and each is closed before the command buffer is submitted. Spans past kPrGpuMaxSpans are not timed.
 //
 // A span costs some concurrency: on Metal the work before it and the work after it never share an encoder with it.
-// Without the feature, the calls do nothing.
-void prGpuCommandsBeginSpan(PrGpuCommands* commands);
+// Without the feature, the calls do nothing. The begin returns the index of the span's time in what a PrGpuSpansFn of
+// the command buffer takes, which is the number of spans begun before it, or kPrGpuSpanUntimed if the device does not
+// time it.
+uint32_t prGpuCommandsBeginSpan(PrGpuCommands* commands);
 void prGpuCommandsEndSpan(PrGpuCommands* commands);
 
 // When a span ran on the GPU, in seconds after the earliest start of the command buffer's spans, and for how long its
@@ -1552,10 +1555,15 @@ void prGpuCommandsEndSpan(PrGpuCommands* commands);
 // fragment work then waits for that work. So the spans of consecutive passes can overlap, and their durations add up to
 // more than the command buffer's time. `busy` leaves out such waits where the device samples each stage, as Apple's
 // GPUs do: it is the time during which at least one stage of the span's work ran. Elsewhere it is the span's duration.
+//
+// Busy times overlap where the work of several spans runs at once, so they say how long a span's work took, not what it
+// cost the command buffer. `share` says that: each moment during which the work of several spans ran is split evenly
+// between them, so the shares of the spans add up to the time during which any of their work ran.
 typedef struct PrGpuSpanTime {
     double begin;
     double end;
     double busy;    // in seconds
+    double share;   // in seconds
 } PrGpuSpanTime;
 
 // Called once a command buffer has ended, with the times of its spans in the order that they began, on the thread and

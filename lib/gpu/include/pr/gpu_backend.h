@@ -100,7 +100,7 @@ struct PrGpuCommands {
     PrGpuPass* PR_NONNULL (*PR_NONNULL passBeginFn)(PrGpuCommands* commands, const PrGpuPassDesc* desc);
 
     // Null on a device without PrGpuFeatureFlag_SpanTimestamps.
-    void (*PR_NULLABLE beginSpanFn)(PrGpuCommands* commands);
+    uint32_t (*PR_NULLABLE beginSpanFn)(PrGpuCommands* commands);
     void (*PR_NULLABLE endSpanFn)(PrGpuCommands* commands);
     void (*PR_NULLABLE onSpansFn)(PrGpuCommands* commands, PrGpuSpansFn spans, void* PR_NULLABLE context);
 

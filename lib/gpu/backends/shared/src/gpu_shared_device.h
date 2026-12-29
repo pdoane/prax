@@ -226,6 +226,18 @@ inline void gpuSharedSubmitted(GpuSharedCommands* commands) {
     commands->submitted = true;
 }
 
+// A run of a span's work on the GPU, in any unit of time.
+struct GpuSpanRun {
+    double begin;
+    double end;
+    uint32_t span;              // the index of the span's time
+};
+
+// Sets the share of each of `count` spans' times (PrGpuSpanTime) from the runs of their work, in the runs' unit: each
+// moment during which runs of several spans run is split evenly between those spans. A span's runs may overlap each
+// other. Reorders the runs.
+void gpuSharedSpanShares(GpuSpanRun* runs, uint32_t runCount, PrGpuSpanTime* times, uint32_t count);
+
 } // namespace pr_impl
 
 PR_ASSUME_NONNULL_END

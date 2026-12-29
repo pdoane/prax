@@ -1648,6 +1648,18 @@ TEST_CASE("a command buffer's spans report their GPU times in the order that the
                 if (i != 0)
                     CHECK(time.begin >= report.times[i - 1].begin);
             }
+            // The shares split the time during which several spans ran, so they add up to at most the time from the
+            // first span's start to the last one's end, and none is more than its span's busy time.
+            double shares = 0;
+            double last = 0;
+            for (uint32_t i = 0; i < kSpans; ++i) {
+                const PrGpuSpanTime& time = report.times[i];
+                CHECK(time.share > 0);
+                CHECK(time.share <= time.busy + 1e-9);
+                shares += time.share;
+                last = time.end > last ? time.end : last;
+            }
+            CHECK(shares <= last + 1e-9);
         }
         prGpuPipelineRelease(f.device, solid);
         prGpuTextureRelease(f.device, target);
