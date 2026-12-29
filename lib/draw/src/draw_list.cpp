@@ -84,12 +84,17 @@ void reserve(DrawRecording* r, uint32_t bytes) {
     resize(r, r->capacity * 2 > r->used + bytes ? r->capacity * 2 : r->used + bytes);
 }
 
+DrawMark markOf(const DrawRecording* r) {
+    return DrawMark{.fixups = r->fixups.count, .resources = r->resources.count, .awaited = r->awaited.count};
+}
+
 // Appends one record of a size known in advance, so that the pointers into it stay valid while it is written.
 struct Writer {
     DrawRecording* list;
     uint32_t start;
     uint32_t cursor;
     uint32_t end;
+    DrawMark before; // of the recording before the record, which a scope that the record opens restores if removed
 
     PrDrawRecord* record() const { return reinterpret_cast<PrDrawRecord*>(list->data + start); }
 
@@ -117,7 +122,7 @@ Writer beginRecord(DrawRecording* r, PrDrawItemKind kind, uint32_t bytes) {
     reserve(r, bytes);
     ++r->walkItems;
     ++r->ownItems;
-    Writer w{.list = r, .start = r->used, .cursor = r->used, .end = r->used + bytes};
+    Writer w{.list = r, .start = r->used, .cursor = r->used, .end = r->used + bytes, .before = markOf(r)};
     r->used += bytes;
     *w.place<PrDrawRecord>() = PrDrawRecord{.kind = kind, .size = bytes};
     return w;
@@ -528,20 +533,15 @@ void finishLeaf(DrawRecording* r, const Writer& w) {
     drawFactsMerge(top(r).children, prDrawItemFacts(PrDrawItem{w.record()}));
 }
 
-void openScope(DrawRecording* r, uint32_t record, bool knockout) {
+// Opens a scope of the record at `record`, or of none, whose removal restores `before`: the recording before its
+// record, whose fixups, resources and asks it takes.
+void openScope(DrawRecording* r, uint32_t record, DrawMark before, bool knockout) {
     uint32_t outer = r->open.count != 0 ? top(r).depth : 0;
     uint32_t depth = record != kDrawNoRecord ? outer + 1 : outer;
     bool over = (r->open.count != 0 && top(r).over) || depth > uint32_t(kPrDrawMaxDepth);
     if (!over)
         r->deepest = depth > r->deepest ? depth : r->deepest;
-    r->open.push(DrawOpenScope{
-        .record = record,
-        .fixups = r->fixups.count,
-        .resources = r->resources.count,
-        .depth = depth,
-        .knockout = knockout,
-        .over = over,
-    });
+    r->open.push(DrawOpenScope{.record = record, .before = before, .depth = depth, .knockout = knockout, .over = over});
 }
 
 // Begins the record of a scope whose value takes `bytes`, and returns its writer, past its facts.
@@ -555,9 +555,11 @@ Writer beginScope(DrawRecording* r, PrDrawItemKind kind, uint32_t bytes) {
 // Removes the scope `open` and everything recorded in it, and releases what they reference.
 void removeScope(DrawRecording* r, const DrawOpenScope& open) {
     r->used = open.record;
-    r->fixups.count = open.fixups;
-    drawResourcesRelease(r->resources.data + open.resources, r->resources.count - open.resources);
-    r->resources.count = open.resources;
+    r->fixups.count = open.before.fixups;
+    drawResourcesRelease(r->resources.data + open.before.resources, r->resources.count - open.before.resources);
+    r->resources.count = open.before.resources;
+    releaseAwaited(r->awaited.data + open.before.awaited, r->awaited.count - open.before.awaited);
+    r->awaited.count = open.before.awaited;
     if (r->lastBrush != kDrawNoRecord && r->lastBrush >= open.record)
         r->lastBrush = kDrawNoRecord;
     if (r->lastStroke != kDrawNoRecord && r->lastStroke >= open.record)
@@ -600,7 +602,7 @@ void discard(DrawRecording* r) {
 // Opens a layer scope, as prDrawPushLayer does, for a layer whose bounds may be left to its contents.
 void openLayer(DrawRecording* r, const PrDrawLayer* layer) {
     if (!prDrawLayerIsLayer(layer)) {
-        openScope(r, kDrawNoRecord, false);
+        openScope(r, kDrawNoRecord, markOf(r), false);
         return;
     }
     PR_ASSERT(layer->space == PrColorSpace_Srgb || layer->space == PrColorSpace_SrgbLinear);
@@ -652,7 +654,7 @@ void openLayer(DrawRecording* r, const PrDrawLayer* layer) {
                 awaitList(r, source.list);
         }
     }
-    openScope(r, w.start, layer->knockout);
+    openScope(r, w.start, w.before, layer->knockout);
 }
 
 // Returns true if a shape of `geometry` filled has area.
@@ -1274,7 +1276,7 @@ PrDrawList* prDrawListCreate(void) {
     r->data = static_cast<uint8_t*>(prMemoryAlloc(r->capacity));
     r->lastBrush = kDrawNoRecord;
     r->lastStroke = kDrawNoRecord;
-    openScope(r, kDrawNoRecord, false);
+    openScope(r, kDrawNoRecord, markOf(r), false);
     PrDrawList* list = allocZeroed<PrDrawList>();
     list->references.storeRelaxed(1);
     list->recording = r;
@@ -1607,12 +1609,12 @@ void prDrawPushTransform(PrDrawList* list, PrDrawTransform transform) {
     DrawRecording* r = recordingOf(list);
     const PrDAffine2& a = transform.affine;
     if (transform.snap == 0 && a.a == 1 && a.b == 0 && a.c == 0 && a.d == 1 && a.e == 0 && a.f == 0) {
-        openScope(r, kDrawNoRecord, false);
+        openScope(r, kDrawNoRecord, markOf(r), false);
         return;
     }
     Writer w = beginScope(r, PrDrawItemKind_Transform, align8(sizeof(PrDrawTransform)));
     *w.place<PrDrawTransform>() = transform;
-    openScope(r, w.start, false);
+    openScope(r, w.start, w.before, false);
 }
 
 void prDrawPushClip(PrDrawList* list, PrDrawClip clip) {
@@ -1624,7 +1626,7 @@ void prDrawPushClip(PrDrawList* list, PrDrawClip clip) {
     if (normal.target)
         w.record()->geometry = PrDrawRecordFlag_Target;
     writeGeometry(w, normal.geometry);
-    openScope(r, w.start, false);
+    openScope(r, w.start, w.before, false);
 }
 
 void prDrawPushLayer(PrDrawList* list, const PrDrawLayer* layer) {
@@ -1637,7 +1639,7 @@ void prDrawPushScroll(PrDrawList* list, uint64_t key, PrRect range) {
     PR_ASSERT(key != 0);
     Writer w = beginScope(r, PrDrawItemKind_Scroll, align8(sizeof(PrDrawItemScrollValue)));
     *w.place<PrDrawItemScrollValue>() = PrDrawItemScrollValue{.key = key, .range = range};
-    openScope(r, w.start, false);
+    openScope(r, w.start, w.before, false);
 }
 
 void prDrawPushMark(PrDrawList* list, uint64_t key) {
@@ -1645,7 +1647,7 @@ void prDrawPushMark(PrDrawList* list, uint64_t key) {
     PR_ASSERT(key != 0);
     Writer w = beginScope(r, PrDrawItemKind_Mark, align8(sizeof(uint64_t)));
     *w.place<uint64_t>() = key;
-    openScope(r, w.start, false);
+    openScope(r, w.start, w.before, false);
 }
 
 void prDrawPop(PrDrawList* list) {

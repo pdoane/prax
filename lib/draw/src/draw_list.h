@@ -70,11 +70,17 @@ constexpr uint32_t kDrawReachKept = kDrawReachSample + 1;
 // The offset of no record: of a scope that records nothing, or of a list's root.
 constexpr uint32_t kDrawNoRecord = 0xffffffffu;
 
+// The counts of a recording's arrays, which removing what was recorded after them restores.
+struct DrawMark {
+    uint32_t fixups;
+    uint32_t resources;
+    uint32_t awaited;
+};
+
 // A scope that is open in a list.
 struct DrawOpenScope {
-    uint32_t record;            // the offset of its record, or kDrawNoRecord for a scope that records nothing
-    uint32_t fixups;            // the counts of the list's arrays when it opened, which removing it restores
-    uint32_t resources;
+    uint32_t record;             // the offset of its record, or kDrawNoRecord for a scope that records nothing
+    DrawMark before;             // the counts of the list's arrays before its record, which removing it restores
     PrDrawListFacts children;    // of what is recorded in it so far, in its space
     uint32_t depth;              // the scopes with records open from the root to it, itself included
     bool knockout;               // a knockout layer, whose children composite against its initial state

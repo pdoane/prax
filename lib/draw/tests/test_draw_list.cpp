@@ -624,6 +624,32 @@ TEST_CASE("a layer that draws nothing is removed with its contents") {
     prTextureRelease(texture);
 }
 
+TEST_CASE("a scope that is removed takes what its own record pointed at, and what follows keeps its pointers") {
+    // A clip whose polyline the record copies, around nothing, is removed. The items that take its place in the block
+    // keep their own copies as the block grows.
+    Lists p;
+    PrVec2 triangle[] = {{0, 0}, {8, 0}, {0, 8}};
+    uint32_t start = 0;
+    uint64_t closed = 1;
+    PrPathPolyline outline{triangle, &start, &closed, 3, 3, 1, 1};
+    PrDrawGeometry shape{.kind = PrDrawGeometryKind_Polyline};
+    shape.polyline = &outline;
+    prDrawPushClip(p.list, PrDrawClip{.geometry = shape});
+    prDrawPop(p.list);
+    for (uint32_t i = 0; i < 1000; ++i)
+        prDrawShape(p.list, shape, {.color = kRed});
+    const PrDrawList* list = p.freeze();
+    uint32_t count = 0;
+    for (PrDrawItem item : prDrawListItems(list)) {
+        ++count;
+        const PrPathPolyline* copy = prDrawItemGeometry(item).polyline;
+        REQUIRE(copy->pointCount == 3);
+        CHECK(copy->points[1] == PrVec2{8, 0});
+        CHECK(copy->points[2] == PrVec2{0, 8});
+    }
+    CHECK(count == 1000);
+}
+
 TEST_CASE("a layer's result spreads past its contents by its filter's spread, within the filter's region") {
     PrDrawFilterNode shadow{.kind = PrDrawFilterKind_Shadow, .inputs = {PrDrawFilterInput_Source}};
     shadow.shadow = PrDrawFilterShadow{.offset = {10, -6}, .sigma = {2, 2}, .color = PR_COLOR16(0, 0, 0, 1)};
