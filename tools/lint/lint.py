@@ -1555,6 +1555,34 @@ def enclosed_by_braces(code, at):
     return False
 
 
+# A designated initializer whose value is a ternary of two constants, as `.kind = c ? Kind_A : Kind_B`.
+CONSTANT_TERNARY = re.compile(r"(?:^|[{,])\s*\.\w+\s*=\s*[^,;{}()?]+\?\s*([A-Za-z_]\w*)\s*:\s*([A-Za-z_]\w*)\s*(?=[,}])",
+                              re.M)
+
+
+# An enum whose typedef names an unsigned type at least as wide as an int: `enum { A }; typedef uint32_t T;`.
+WIDE_ENUM = re.compile(r"\benum\s*\{[^{}]*\}\s*;\s*typedef\s+(?:uint32_t|uint64_t)\s+(\w+)\s*;", re.S)
+
+
+def wide_enum_typedefs(texts):
+    """Returns the typedefs of enums whose type is unsigned and at least as wide as an int."""
+    return {match.group(1) for text in texts for match in WIDE_ENUM.finditer(mask_non_code(text))}
+
+
+def check_enum_ternaries(report, path, text, constants, wide):
+    """A ternary of two enum constants has the enum's type, whose underlying type MSVC takes to be int. A braced
+    initializer rejects narrowing a value that is not a constant, and MSVC rejects the change of sign from an int to
+    an unsigned type as wide (C2397). So a designated initializer whose value is such a ternary, of an enum whose type
+    is `uint32_t` or `uint64_t`, casts an arm to that type, as `.states = c ? PrSemanticStateFlags(A) : B` does."""
+    code = mask_non_code(text)
+    for match in CONSTANT_TERNARY.finditer(code):
+        kind = constants.get(match.group(1))
+        if kind is not None and kind in wide and constants.get(match.group(2)) == kind:
+            report.add(path, line_of(text, match.start()), "enum-ternary",
+                       "a ternary of %s and %s in a braced initializer narrows on MSVC; cast an arm to %s"
+                       % (match.group(1), match.group(2), kind))
+
+
 # An enum's constants and the typedef that names its type: `enum { A, B }; typedef uint8_t T;`.
 ENUM_WITH_TYPEDEF = re.compile(r"\benum\s*(?::\s*\w+\s*)?\{([^{}]*)\}\s*;\s*typedef\s+\w+\s+(\w+)\s*;", re.S)
 ENUMERATOR = re.compile(r"(?:^|,)\s*([A-Za-z_]\w*)\s*(?==|,|$)")
@@ -2947,6 +2975,7 @@ def check_code_file(path):
         check_parallel_enums(report, path, text)
         check_cpp_form(report, path, text)
         check_redundant_casts(report, path, text, shared.constants)
+        check_enum_ternaries(report, path, text, shared.constants, shared.wide_enums)
         check_auto(report, path, text)
     check_builtins(report, path, text)
     if header and not is_public(path) and "/src/" in posix(path) and not posix(path).startswith(
@@ -3102,13 +3131,14 @@ def main():
     bases = handle_bases(texts.values())
     declared = declared_types(texts.values())
     constants = enum_constants(texts.values())
+    wide_enums = wide_enum_typedefs(texts.values())
     classes = objc_classes(texts.values())
 
     global shared
     shared = argparse.Namespace(texts=texts, headers=headers, public_bases=public_bases,
                                 cpp_api_homes=cpp_api_homes, names=names,
                                 typedefs=typedefs, types=types, bases=bases, declared=declared,
-                                constants=constants, classes=classes, defined=None)
+                                constants=constants, wide_enums=wide_enums, classes=classes, defined=None)
     check_each(report, check_code_file, headers + sources)
 
     # Every hand-written C and C++ file, including the harnesses of tools.
