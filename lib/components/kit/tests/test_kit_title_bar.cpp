@@ -107,13 +107,17 @@ TEST_CASE("over a backdrop, a window's root leaves the canvas to the backdrop") 
     KitFixture f;
     PrKitWindow window{};
     f.window = &window;
+    auto canvas = [&] {
+        const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
+        PrColor color = prColorFromColor16(prLayoutSceneCanvasColor(scene));
+        prLayoutSceneRelease(scene);
+        return color;
+    };
     f.frame();
-    PrColor opaque = prColorFromColor16(prLayoutSceneCanvasColor(prLayoutTreeScene(f.tree)));
-    CHECK(opaque.a == 1);
+    CHECK(canvas().a == 1);
     f.backdrop = PrAppWindowBackdrop_Blur;
     f.frame();
-    PrColor shown = prColorFromColor16(prLayoutSceneCanvasColor(prLayoutTreeScene(f.tree)));
-    CHECK(shown.a == 0);
+    CHECK(canvas().a == 0);
 }
 
 TEST_CASE("a kit's palette follows the color scheme, and the same palette changes nothing") {

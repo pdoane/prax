@@ -5679,6 +5679,7 @@ TEST_CASE("a user's scroll starts in the scene where hit testing the tree says i
                     inContainers += expected != kPrLayoutNodeNone ? 1 : 0;
                 }
             }
+            prLayoutSceneRelease(scene);
             return inContainers;
         };
         CHECK(check() > 0);
@@ -6218,6 +6219,7 @@ TEST_CASE("a paged view prints and previews each page on its sheet, with its mar
     CHECK(rgba(shown, 800, x + 46, y + 90) == 0x0000ffffu);
     CHECK((rgba(shown, 800, x + 47, y + 20) & rgba(shown, 800, x + 48, y + 20)) != 0xffffffffu);
     CHECK(rgba(shown, 800, x + 196 + 2, y + 20) != 0xffffffffu);
+    prLayoutPlayerDestroy(player);
 }
 
 TEST_CASE("a paged view's viewport units are of the first page's area, and its media queries see the paper") {
