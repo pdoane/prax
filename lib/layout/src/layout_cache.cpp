@@ -857,7 +857,8 @@ void layoutCacheForget(LayoutCache& cache, LayoutNodeIndex node) {
 void layoutCacheRetire(LayoutCache& cache, const LayoutFragment* PR_NULLABLE fragment) {
     if (fragment == nullptr)
         return;
-    cache.retired.push(fragment);
+    cache.retired.push(LayoutRetired{fragment, fragment->queried});
+    fragment->queried = LayoutFragmentQueried{};
     // A box with a node retires its own fragment when its placement is replaced. Every other fragment in this one, such
     // as an anonymous box, the content of a line or a piece of a box after its first, retires with it.
     for (uint32_t i = 0; i < fragment->childCount; ++i) {

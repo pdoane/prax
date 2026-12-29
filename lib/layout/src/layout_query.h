@@ -15,7 +15,6 @@
 
 #pragma once
 
-#include "pr/hash_index.h"
 #include "pr/layout_query.h"
 #include "pr/raw_array.h"
 
@@ -27,7 +26,7 @@ namespace pr_impl {
 
 struct LayoutTree;
 
-// The area in which a fragment's subtree can be hit, from its top-left corner (LayoutHitBound). `laid` is in layout
+// The area in which a fragment's subtree can be hit, from its top-left corner (LayoutHitEntry). `laid` is in layout
 // coordinates, where its content is as laid out and only the clips that no scroll offset moves cut it: those of boxes
 // that only clip, and clip rectangles. `painted` is as painted: through the transforms of the boxes in it that paint
 // whole, and cut by every clip, a scroll container's at its scrollport. Neither is moved by the fragment's own
@@ -37,9 +36,12 @@ struct LayoutHitArea {
     PrLayoutRect painted;
 };
 
-// The hit area of a fragment's subtree that the queries cache.
-struct LayoutHitBound {
-    const LayoutFragment* fragment; // which the queries hold a reference to
+// The hit area of a fragment's subtree that the queries cache, found for the tree's effects epoch `effects`. The
+// fragment is the one whose slot names the entry (LayoutFragmentQueried), compared and never read, or null for an entry
+// that is free.
+struct LayoutHitEntry {
+    const LayoutFragment* PR_NULLABLE fragment;
+    uint32_t effects;
     LayoutHitArea area;
 };
 
@@ -60,10 +62,16 @@ typedef uint8_t LayoutTextReachFlags;
 // transforms of the boxes in it that paint whole, and through every scroll offset that each scroll container in it can
 // take. Neither is moved by the fragment's own transform.
 struct LayoutTextReach {
-    const LayoutFragment* fragment; // which the queries hold a reference to
     PrLayoutRect laid;
     PrLayoutRect painted;
     LayoutTextReachFlags flags;
+};
+
+// The reach of the text of a fragment's subtree that the queries cache, as LayoutHitEntry holds a hit area.
+struct LayoutReachEntry {
+    const LayoutFragment* PR_NULLABLE fragment;
+    uint32_t effects;
+    LayoutTextReach reach;
 };
 
 // What a query asks of the boxes of a stacking context's list (LayoutListIndex).
@@ -117,16 +125,14 @@ struct LayoutRenderedItem {
 struct LayoutQueries {
     RawArray<PrLayoutRect> boxes;      // scratch: a query's boxes
 
-    // The hit areas hit tests found. Each is valid while the tree holds its fragment and the effects of the tree's
-    // nodes are those it was found for.
-    uint32_t hitEffects;            // the tree's effects epoch that they were found for
-    RawArray<LayoutHitBound> hitBounds;
-    HashIndex hitIndex;             // by the fragment's pointer
-
-    // The reaches of text that searches for the text nearest a point found, valid as the hit areas are.
-    uint32_t reachEffects;          // the tree's effects epoch that they were found for
-    RawArray<LayoutTextReach> reaches;
-    HashIndex reachIndex;           // by the fragment's pointer
+    // The hit areas that hit tests found, and the reaches of text that searches for the text nearest a point found, at
+    // the slots that their fragments name, and the slots that are free. An entry is valid while its fragment names it
+    // and the effects of the tree's nodes are those that it was found for. A fragment that leaves the tree gives up its
+    // entries (layoutQueriesRetire).
+    RawArray<LayoutHitEntry> hits;
+    RawArray<uint32_t> freeHits;
+    RawArray<LayoutReachEntry> reaches;
+    RawArray<uint32_t> freeReaches;
 
     // The indexes of the long stacking lists that queries walked, valid while the tree's layout and effects are those
     // they were found for: where the boxes are and how they paint.
@@ -158,6 +164,10 @@ void layoutQueriesReset(LayoutQueries& queries);
 
 // Drops the cache entries of the fragments that left the final tree in the tree's last layout (LayoutCache::retired).
 void layoutQueriesRetire(LayoutTree* tree);
+
+// Finds the hit areas of the fragments of the tree's last layout that have none current, which are those that the
+// layout made, while it has them at hand, so that a hit test does not walk the whole tree to find them.
+void layoutQueriesFindHitAreas(LayoutTree* tree);
 
 // Returns true if the placements that the last layout recorded match a fresh recording from its fragments. Writes the
 // first node that differs.

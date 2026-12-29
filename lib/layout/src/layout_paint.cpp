@@ -4232,7 +4232,7 @@ void layoutPaintSweep(LayoutPaintCache& cache) {
 
 void layoutPaintRetire(LayoutTree* tree) {
     for (uint32_t i = 0; i < tree->cache.retired.count; ++i)
-        subDrop(tree->paint, tree->cache.retired.data[i]);
+        subDrop(tree->paint, tree->cache.retired.data[i].fragment);
 }
 
 void layoutPaintForget(LayoutTree* tree, LayoutNodeIndex node) {

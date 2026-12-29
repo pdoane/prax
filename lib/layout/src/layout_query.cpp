@@ -2,7 +2,6 @@
 
 #include "layout/src/layout_query.h"
 
-#include "pr/hash.h"
 #include "pr/mem.h"
 #include "pr/search.h"
 #include "pr/sort.h"
@@ -25,36 +24,44 @@ namespace {
 // ---------------------------------------------------------------------------------------------------------------------
 // Hit areas
 
-// Drops the cached areas of `entries`, which `index` finds by fragment.
+// Returns the entry of `entries` that `fragment`'s slot `slot` names if it is current at the effects epoch `effects`,
+// or null (LayoutFragmentQueried).
 template <typename Entry>
-void clearAreas(RawArray<Entry>& entries, HashIndex& index) {
-    for (uint32_t i = 0; i < entries.count; ++i)
-        layoutFragmentRelease(entries.data[i].fragment);
-    entries.clear();
-    index.clear();
+const Entry* PR_NULLABLE cachedEntry(const RawArray<Entry>& entries, const LayoutFragment* fragment, uint32_t slot,
+        uint32_t effects) {
+    if (slot == 0 || slot > entries.count)
+        return nullptr;
+    const Entry& entry = entries.data[slot - 1];
+    return entry.fragment == fragment && entry.effects == effects ? &entry : nullptr;
 }
 
-// Drops the cached area of `fragment` from `entries`, which `index` finds by fragment, if it has one.
+// Returns the entry of `entries` for `fragment`, whose slot is `slot`: the one that the slot names, or a free one that
+// the slot then names.
 template <typename Entry>
-void retireArea(RawArray<Entry>& entries, HashIndex& index, const LayoutFragment* fragment) {
-    uint32_t hash = prHashPointer(fragment, 0);
-    uint32_t at = index.find(hash, [&](uint32_t k) { return entries.data[k].fragment == fragment; });
-    if (at == kHashMissing)
-        return;
-    layoutFragmentRelease(fragment);
-    index.erase(hash, at);
-    uint32_t last = entries.count - 1;
-    if (at != last) {
-        const Entry& moved = entries.data[last];
-        index.relocate(prHashPointer(moved.fragment, 0), last, at);
-        entries.data[at] = moved;
+Entry& entryFor(RawArray<Entry>& entries, RawArray<uint32_t>& free, const LayoutFragment* fragment, uint32_t& slot) {
+    if (slot != 0 && slot <= entries.count && entries.data[slot - 1].fragment == fragment)
+        return entries.data[slot - 1];
+    uint32_t at = 0;
+    if (free.count != 0) {
+        at = free.last();
+        free.pop();
+    } else {
+        at = entries.count;
+        entries.emplace();
     }
-    entries.pop();
+    slot = at + 1;
+    entries.data[at].fragment = fragment;
+    return entries.data[at];
 }
 
-// Drops the cached hit areas.
-void clearHitBounds(LayoutQueries& queries) {
-    clearAreas(queries.hitBounds, queries.hitIndex);
+// Frees the entry of `entries` that the slot `slot` of the fragment `fragment` named as it left the tree, if the
+// fragment holds it still. The fragment may be freed, and is only compared.
+template <typename Entry>
+void freeEntry(RawArray<Entry>& entries, RawArray<uint32_t>& free, const LayoutFragment* fragment, uint32_t slot) {
+    if (slot == 0 || slot > entries.count || entries.data[slot - 1].fragment != fragment)
+        return;
+    entries.data[slot - 1].fragment = nullptr;
+    free.push(slot - 1);
 }
 
 LayoutHitArea placedHitArea(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutVec offset);
@@ -89,14 +96,8 @@ LayoutHitArea hitArea(const LayoutTree* tree, const LayoutFragment* fragment) {
     if (fragment->childCount == 0)
         return LayoutHitArea{own, own};
     LayoutQueries& queries = tree->queries;
-    if (queries.hitEffects != tree->effects) {
-        clearHitBounds(queries);
-        queries.hitEffects = tree->effects;
-    }
-    uint32_t hash = prHashPointer(fragment, 0);
-    uint32_t at = queries.hitIndex.find(hash, [&](uint32_t i) { return queries.hitBounds.data[i].fragment == fragment; });
-    if (at != kHashMissing)
-        return queries.hitBounds.data[at].area;
+    if (const LayoutHitEntry* cached = cachedEntry(queries.hits, fragment, fragment->queried.hit, tree->effects))
+        return cached->area;
     LayoutHitArea area{own, own};
     for (uint32_t i = 0; i < fragment->childCount; ++i) {
         const LayoutChild& child = fragment->children[i];
@@ -113,9 +114,10 @@ LayoutHitArea hitArea(const LayoutTree* tree, const LayoutFragment* fragment) {
         area.laid = layoutRectUnion(area.laid, fragment->overflow);
     area.laid = hitClipped(tree, fragment, own, area.laid, !scrolls);
     area.painted = hitClipped(tree, fragment, own, area.painted, true);
-    layoutFragmentRetain(fragment);
-    queries.hitBounds.push(LayoutHitBound{fragment, area});
-    queries.hitIndex.insert(hash, queries.hitBounds.count - 1);
+    // The children's areas may have grown the entries, so the fragment's entry is found once they are in.
+    LayoutHitEntry& entry = entryFor(queries.hits, queries.freeHits, fragment, fragment->queried.hit);
+    entry.effects = tree->effects;
+    entry.area = area;
     return area;
 }
 
@@ -162,7 +164,7 @@ void reachOver(LayoutTextReach& reach, const LayoutTextReach& child) {
 // Finds the reach of the text of a line at its top-left corner: its line box and each text fragment on it, and the
 // reaches of the atomic inlines on it.
 LayoutTextReach lineTextReach(const LayoutTree* tree, const LayoutFragment* line) {
-    LayoutTextReach reach{.fragment = line};
+    LayoutTextReach reach{};
     PrLayoutRect box = layoutRectAt(kLayoutVecZero, line->extent);
     for (uint32_t i = 0; i < line->childCount; ++i) {
         const LayoutChild& child = line->children[i];
@@ -187,17 +189,11 @@ LayoutTextReach lineTextReach(const LayoutTree* tree, const LayoutFragment* line
 // scroll container's content reaches as far as every scroll offset that the container can take moves it, as painted.
 LayoutTextReach textReach(const LayoutTree* tree, const LayoutFragment* fragment) {
     if (fragment->childCount == 0)
-        return LayoutTextReach{.fragment = fragment};
+        return LayoutTextReach{};
     LayoutQueries& queries = tree->queries;
-    if (queries.reachEffects != tree->effects) {
-        clearAreas(queries.reaches, queries.reachIndex);
-        queries.reachEffects = tree->effects;
-    }
-    uint32_t hash = prHashPointer(fragment, 0);
-    uint32_t at = queries.reachIndex.find(hash, [&](uint32_t i) { return queries.reaches.data[i].fragment == fragment; });
-    if (at != kHashMissing)
-        return queries.reaches.data[at];
-    LayoutTextReach reach{.fragment = fragment};
+    if (const LayoutReachEntry* cached = cachedEntry(queries.reaches, fragment, fragment->queried.reach, tree->effects))
+        return cached->reach;
+    LayoutTextReach reach{};
     if (fragment->kind == LayoutFragmentKind_Line) {
         reach = lineTextReach(tree, fragment);
     } else {
@@ -221,9 +217,9 @@ LayoutTextReach textReach(const LayoutTree* tree, const LayoutFragment* fragment
             .bottom = painted.bottom - range.top,
         };
     }
-    layoutFragmentRetain(fragment);
-    queries.reaches.push(reach);
-    queries.reachIndex.insert(hash, queries.reaches.count - 1);
+    LayoutReachEntry& entry = entryFor(queries.reaches, queries.freeReaches, fragment, fragment->queried.reach);
+    entry.effects = tree->effects;
+    entry.reach = reach;
     return reach;
 }
 
@@ -378,6 +374,7 @@ uint32_t listIndex(const LayoutTree* tree, LayoutListQuery query, LayoutNodeInde
     }
     if (index != nullptr && index->version == list.version && index->end == end && sameBase(*index))
         return uint32_t(index - queries.lists.data);
+    PR_PERF_SCOPE("layout.list_index");
     if (index == nullptr)
         index = &queries.lists.emplace();
     else
@@ -1843,20 +1840,28 @@ void layoutQueriesReset(LayoutQueries& queries) {
     queries.lists.reset();
     queries.rendered.reset();
     queries.boxes.reset();
-    clearHitBounds(queries);
-    queries.hitBounds.reset();
-    queries.hitIndex.reset();
-    clearAreas(queries.reaches, queries.reachIndex);
+    queries.hits.reset();
+    queries.freeHits.reset();
     queries.reaches.reset();
-    queries.reachIndex.reset();
+    queries.freeReaches.reset();
 }
 
 void layoutQueriesRetire(LayoutTree* tree) {
     LayoutQueries& queries = tree->queries;
     for (uint32_t i = 0; i < tree->cache.retired.count; ++i) {
-        const LayoutFragment* fragment = tree->cache.retired.data[i];
-        retireArea(queries.hitBounds, queries.hitIndex, fragment);
-        retireArea(queries.reaches, queries.reachIndex, fragment);
+        const LayoutRetired& retired = tree->cache.retired.data[i];
+        freeEntry(queries.hits, queries.freeHits, retired.fragment, retired.queried.hit);
+        freeEntry(queries.reaches, queries.freeReaches, retired.fragment, retired.queried.reach);
+    }
+}
+
+void layoutQueriesFindHitAreas(LayoutTree* tree) {
+    PR_PERF_SCOPE("layout.hit_areas");
+    if (tree->fragment != nullptr)
+        hitArea(tree, tree->fragment);
+    for (uint32_t i = 0; i < tree->roots.count; ++i) {
+        if (tree->roots.data[i].fragment != nullptr)
+            hitArea(tree, tree->roots.data[i].fragment);
     }
 }
 

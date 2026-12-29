@@ -415,6 +415,12 @@ struct LayoutPositioned {
     uint32_t version;               // the LayoutCache::placed it is current at
 };
 
+// A fragment that left the final tree, and its entries in the queries' caches as it left, which it no longer names.
+struct LayoutRetired {
+    const LayoutFragment* fragment;
+    LayoutFragmentQueried queried;
+};
+
 // The layout cache of a tree.
 struct LayoutCache {
     RawArray<LayoutCacheEntry> entries;        // by LayoutNodeIndex
@@ -448,8 +454,8 @@ struct LayoutCache {
 
     // The fragments that left the final tree during the current layout, with the anonymous boxes and line content in
     // them. A fragment leaves when its placement is replaced or its node is forgotten. The caches keyed by fragment
-    // drop their entries for these fragments when the layout ends.
-    RawArray<const LayoutFragment*> retired;
+    // drop their entries for these fragments when the layout ends, when a fragment may be freed already.
+    RawArray<LayoutRetired> retired;
 
     // The memoized positions and containers of the boxes, which reads fill. A memo is current while `placed` equals the
     // version it records. Layout increments `placed` when the placement of a box changes, and the tree increments it

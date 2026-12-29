@@ -354,7 +354,7 @@ struct LayoutTree {
     LayoutInputFlags laidOutFor;
     LayoutInputFlags paintedFor;
 
-    uint32_t effects;                // raised when a node's effects change, which layout does not see
+    uint32_t effects;                // raised when effects move or cut boxes past what layout sees (effectsMove)
     uint32_t metricsGeneration;      // the styles' metrics generation at the last layout, which all laid-out boxes use
     RawArray<uint64_t> changedFonts; // scratch: a bit set of the font groups whose answers changed (layoutSyncFonts)
 

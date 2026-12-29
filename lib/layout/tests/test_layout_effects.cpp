@@ -602,6 +602,30 @@ TEST_CASE("the clip rectangle clips a box and what it holds, as a container that
     CHECK(verified(s.f.tree));
 }
 
+TEST_CASE("hit testing follows a clip rectangle that changes without a layout") {
+    PrLayoutCompositingStyle c = prLayoutCompositingStyleDefault();
+    c.clips = true;
+    for (uint32_t side = 0; side < PrRectSide_Count; ++side)
+        c.clip[side] = prLayoutLengthAuto();
+    c.clip[PrRectSide_Right] = prLayoutLengthPx(60);
+    Stage s;
+    PrLayoutBoxStyle box = absolute(0, 0, 100, 100);
+    box.clipped = 1;
+    PrLayoutNode clipped = s.add(s.stage, box, kGreen, &c);
+    PrLayoutNode child = s.add(clipped, sized(150, 100), kBlue);
+    s.f.layout(px(200, 200));
+    // The first hit test caches the clipped box's area, which the clip cuts at 60.
+    CHECK(s.f.hit(PrVec2{30, 50}) == child);
+    CHECK(s.f.hit(PrVec2{120, 50}) == s.stage);
+    c.clip[PrRectSide_Right] = prLayoutLengthPx(140);
+    PrLayoutStyle record = prLayoutStyleRecord(s.f.tree, prLayoutNodeStyle(s.f.tree, clipped));
+    record.groups[PrLayoutGroup_Compositing] = prLayoutCompositingStyleIntern(s.f.tree, &c);
+    prLayoutNodeSetStyle(s.f.tree, clipped, prLayoutStyleIntern(s.f.tree, &record));
+    s.f.layout(px(200, 200));
+    CHECK(s.f.hit(PrVec2{120, 50}) == child);
+    CHECK(s.f.hit(PrVec2{145, 50}) == s.stage);
+}
+
 TEST_CASE("a scroll container's clip rectangle clips its scrollbars, as its recordings come and go") {
     PrLayoutCompositingStyle c = prLayoutCompositingStyleDefault();
     c.clips = true;

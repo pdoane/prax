@@ -401,6 +401,21 @@ void markDirty(LayoutTree* tree, LayoutNodeIndex node, Reach reach) {
         markDirtyIn<false>(tree, node, reach);
 }
 
+// Returns true if node `node`'s change of record from `a` to `b` moves or cuts where its boxes and those of its subtree
+// are, as painted, past what layout sees (LayoutTree::effects): its transform, which its children's perspective reads,
+// its clip rectangle, or whether it paints whole. Its opacity, filters, masks, blending and stack level change how it
+// paints, not where.
+bool effectsMove(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutStyleIndex a, PrLayoutStyleIndex b) {
+    PrLayoutEffectStyle x = layoutEffectStyle(tree->styles, a);
+    PrLayoutEffectStyle y = layoutEffectStyle(tree->styles, b);
+    x.opacity = y.opacity;
+    x.zIndex = y.zIndex;
+    const PrLayoutCompositingStyle& c = layoutCompositingStyle(tree->styles, a);
+    const PrLayoutCompositingStyle& d = layoutCompositingStyle(tree->styles, b);
+    return !prMemEquals(&x, &y, sizeof x) || c.clips != d.clips || !prMemEquals(c.clip, d.clip, sizeof c.clip) ||
+        layoutNodePaintsWholeAs(tree, node, a) != layoutNodePaintsWholeAs(tree, node, b);
+}
+
 // Returns true if two records differ in their flex groups only in what a flex or grid container reads of its item: its
 // order, its flexibility and its alignment.
 bool onlyItemFlex(const LayoutStyles* styles, PrLayoutStyleIndex a, PrLayoutStyleIndex b) {
@@ -1521,7 +1536,8 @@ void layoutTreeChangeStyle(LayoutTree* tree, LayoutNodeIndex index, PrLayoutStyl
     // them records again.
     if ((changed & kEffect) != 0) {
         tree->pendingPaint |= LayoutInputFlag_Effects;
-        ++tree->effects;
+        if (effectsMove(tree, index, was, style))
+            ++tree->effects;
         if ((changed & (1u << PrLayoutGroup_Effect)) != 0) {
             markTextClipAround(tree, index);
             const PrLayoutEffectStyle& a = layoutEffectStyle(tree->styles, was);
@@ -2855,6 +2871,7 @@ void prLayoutTreeLayout(PrLayoutTree* tree, const PrLayoutViewport* viewport, co
     layoutPaintRetire(t);
     layoutQueriesRetire(t);
     t->cache.retired.clear();
+    layoutQueriesFindHitAreas(t);
     bool resized = extent != t->viewport;
     t->viewport = extent;
     layoutAnchoringAdjust(t, resized);

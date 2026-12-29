@@ -344,8 +344,18 @@ struct LayoutFragmentPlaceholder {
 // Marks an anchor that has no float fragment among the siblings of its line (LayoutFragmentAnchor).
 constexpr int32_t kLayoutAnchorNone = INT32_MIN;
 
+// A fragment's entries in the caches of its tree's geometry queries (LayoutQueries), each its index plus one, or 0 if
+// it has none. Only the queries write them, and the layout that retires the fragment, which never runs beside a query
+// of its tree. An entry names the fragment that it is for, so an entry that a fragment's slot no longer names is never
+// read for it.
+struct LayoutFragmentQueried {
+    uint32_t hit;                   // LayoutQueries::hits
+    uint32_t reach;                 // LayoutQueries::reaches
+};
+
 // A fragment. Each field serves the kinds that its comment names. Each kind that has fields of its own has its member
-// in the union at the end.
+// in the union at the end. A fragment does not change once it is made and shared, but for its entries in the queries'
+// caches.
 struct LayoutFragment {
     mutable Atomic<uint32_t> references;
     LayoutFragmentKind kind;
@@ -378,6 +388,8 @@ struct LayoutFragment {
     uint32_t floatsFirst;
     uint32_t floatsEnd;
 
+    mutable LayoutFragmentQueried queried;  // Box, Line, Around
+
     union {
         LayoutFragmentBox box;
         LayoutFragmentText text;
@@ -389,7 +401,7 @@ struct LayoutFragment {
 };
 
 // Every box, line and text run of a layout has a fragment.
-PR_SIZE_AUDIT(LayoutFragment, 88);
+PR_SIZE_AUDIT(LayoutFragment, 96);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Making and sharing
