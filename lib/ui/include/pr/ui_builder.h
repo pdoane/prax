@@ -80,7 +80,8 @@ void prUiResourcesDestroy(PrUiResources* PR_NULLABLE resources);
 // their cache; a caller that keeps it longer keeps a clone.
 const PrPath* prUiResourcesPath(PrUiResources* resources, PrStringView data);
 
-// The families that text is set in by default, in a serif style and in a monospaced style.
+// The families that text is set in by default, in a serif style and in a monospaced style. Their names stay valid until
+// the resources are destroyed.
 PrFontFamily prUiResourcesSans(const PrUiResources* resources);
 PrFontFamily prUiResourcesSerif(const PrUiResources* resources);
 PrFontFamily prUiResourcesMono(const PrUiResources* resources);

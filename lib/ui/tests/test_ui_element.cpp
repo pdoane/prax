@@ -1228,6 +1228,44 @@ TEST_CASE("a round's misses name the memo that it built again and the condition 
     prUiSetKeepMissFn(f.ui, nullptr, nullptr);
 }
 
+TEST_CASE("resources keep copies of their families' names in place as styles name more families") {
+    UiFixture f;
+    char sans[] = "Short Sans";
+    char serif[] = "Short Serif";
+    char mono[] = "A monospaced family with a name past the inline capacity";
+    PrUiResourcesDesc desc = prUiResourcesDescDefault(nullptr);
+    desc.sans = prFontFamilyFromName(sans);
+    desc.serif = prFontFamilyFromName(serif);
+    desc.mono = prFontFamilyFromName(mono);
+    PrUiResources* resources = prUiResourcesCreate(&desc);
+    sans[0] = serif[0] = mono[0] = '?';
+    PrFontFamily families[] = {
+        prUiResourcesSans(resources), prUiResourcesSerif(resources), prUiResourcesMono(resources),
+    };
+    auto check = [&] {
+        CHECK(families[0].name == "Short Sans");
+        CHECK(families[1].name == "Short Serif");
+        CHECK(families[2].name == "A monospaced family with a name past the inline capacity");
+    };
+    check();
+
+    PrUiBuilderDesc builderDesc = prUiBuilderDescDefault(f.ui);
+    builderDesc.resources = resources;
+    PrUiBuilder* builder = prUiBuilderCreate(&builderDesc);
+    char name[] = "Family A";
+    PrUiOp first = prUiBuilderFontFamilyOp(builder, prFontFamilyFromName(name));
+    for (char c = 'B'; c <= 'Z'; ++c) {
+        name[7] = c;
+        prUiBuilderFontFamilyOp(builder, prFontFamilyFromName(name));
+    }
+    check();
+    // A family that a style named before is found by its name, and does not join again.
+    CHECK(prUiBuilderFontFamilyOp(builder, prFontFamilyFromName("Family A")).a == first.a);
+    CHECK(prUiBuilderFontFamilyOp(builder, families[1]).a == 1);
+    prUiBuilderDestroy(builder);
+    prUiResourcesDestroy(resources);
+}
+
 TEST_CASE("a path element draws its parts, each parsed once by the resources, scaled from the view box to the styled size") {
     UiFixture f;
     UiResources resources(nullptr);
