@@ -112,6 +112,20 @@ String category(const char* tag, PrIntlPluralType type, const char* digits) {
     return String(prIntlPluralCategoryName(prIntlPluralSelect(localeOf(tag), type, digits, 0)));
 }
 
+// Returns the double that `text` reads as in a format of `tag` in `style`, or NaN if it reads as no number.
+double parsed(const char* tag, const char* text, PrIntlNumberStyle style = PrIntlNumberStyle_Decimal) {
+    PrIntlNumberFormatOptions options = prIntlNumberFormatOptionsDefault();
+    options.style = style;
+    PrIntlNumberFormat* format = prIntlNumberFormatCreate(localeOf(tag), &options);
+    PrIntlNumber number = {};
+    double value = kPrF64Nan;
+    if (prIntlNumberFormatParse(format, text, &number))
+        value = prIntlNumberToDouble(&number);
+    prIntlNumberReset(&number);
+    prIntlNumberFormatDestroy(format);
+    return value;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -504,4 +518,49 @@ TEST_CASE("plural rules read a rounded number's operands as its written digits g
             }
         }
     }
+}
+
+TEST_CASE("a format reads a number as a person writes it in its locale, with its separators, signs and digits") {
+    CHECK(parsed("en", "1,234.5") == 1234.5);
+    CHECK(parsed("en", " -1234 ") == -1234);
+    CHECK(parsed("en", "+.5") == 0.5);
+    CHECK(parsed("en", "12-") == -12);
+    CHECK(parsed("en", "\xe2\x88\x92" "3") == -3);
+    // A German full stop groups, and a comma separates the fraction.
+    CHECK(parsed("de", "1.234,5") == 1234.5);
+    CHECK(parsed("de", "1.5") == 15);
+    // A French group is a narrow no-break space, and a full stop separates the fraction as its comma does.
+    CHECK(parsed("fr", "1\xe2\x80\xaf" "234,5") == 1234.5);
+    CHECK(parsed("fr", "2.25") == 2.25);
+    // Arabic digits, with the locale's decimal separator and its minus sign, which carries a mark of direction.
+    CHECK(parsed("ar-EG", "\xd9\xa1\xd9\xa2\xd9\xab\xd9\xa5") == 12.5);
+    CHECK(parsed("ar-EG", "\xd8\x9c-\xd9\xa3") == -3);
+    // A percent is the fraction that it writes, with or without its sign.
+    CHECK(parsed("en", "50%", PrIntlNumberStyle_Percent) == 0.5);
+    CHECK(parsed("en", "12.5", PrIntlNumberStyle_Percent) == 0.125);
+
+    // Text that is no number.
+    CHECK(prF64IsNan(parsed("en", "")));
+    CHECK(prF64IsNan(parsed("en", "-")));
+    CHECK(prF64IsNan(parsed("en", "1.2.3")));
+    CHECK(prF64IsNan(parsed("en", "--1")));
+    CHECK(prF64IsNan(parsed("en", "1-2")));
+    CHECK(prF64IsNan(parsed("en", "1.5,000")));
+    CHECK(prF64IsNan(parsed("en", "12abc")));
+    CHECK(prF64IsNan(parsed("en", "50%")));
+}
+
+TEST_CASE("a number converts to the nearest double") {
+    PrIntlNumber number = prIntlNumberFromString("0.1");
+    CHECK(prIntlNumberToDouble(&number) == 0.1);
+    prIntlNumberReset(&number);
+    number = prIntlNumberFromString("-2.5e-3");
+    CHECK(prIntlNumberToDouble(&number) == -0.0025);
+    prIntlNumberReset(&number);
+    number = prIntlNumberFromString("Infinity");
+    CHECK(prIntlNumberToDouble(&number) == kPrF64Infinity);
+    prIntlNumberReset(&number);
+    number = prIntlNumberFromString("0");
+    CHECK(prIntlNumberToDouble(&number) == 0);
+    prIntlNumberReset(&number);
 }

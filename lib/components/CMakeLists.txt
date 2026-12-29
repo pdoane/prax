@@ -1,3 +1,2 @@
-# Component libraries: design systems' widgets over lib/ui, each a peer of the others, which no library below them
-# depends on.
+# Studio Kit, the component library on lib/ui's records, which no library below it depends on.
 add_subdirectory(kit)

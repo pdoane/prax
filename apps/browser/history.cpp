@@ -86,8 +86,8 @@ String historyDayLabel(int64_t day, int64_t today) {
     return format("{}, {} {}, {}", kWeekdays[date.weekday], kMonths[date.month - 1], uint32_t(date.day), date.year);
 }
 
-String historyTimeLabel(PrTimeSystem time, int32_t offset) {
-    PrDateTime local = prDateTimeFromSystem(time, offset);
+String historyTimeLabel(PrTimeSystem time, PrTimeZone zone) {
+    PrDateTime local = prTimeZoneDateTime(zone, time);
     return format("{:02}:{:02}", local.hour, local.minute);
 }
 

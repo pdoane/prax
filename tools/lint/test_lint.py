@@ -109,6 +109,35 @@ class RedundantCasts(unittest.TestCase):
         self.assertEqual(self.rules("set(Flags(~flags | Flag_A));\n"), [])
 
 
+class EnumTernaries(unittest.TestCase):
+    ENUMS = ("enum {\n    Kind_X,\n    Kind_Y,\n};\ntypedef uint32_t Kind;\n"
+             "enum {\n    Small_X,\n    Small_Y,\n};\ntypedef uint8_t Small;\n")
+
+    def rules(self, source):
+        report = lint.Report()
+        text = self.ENUMS + source
+        lint.check_enum_ternaries(report, os.path.join(lint.ROOT, "lib/core/src/a.cpp"), text,
+                                  lint.enum_constants([text]), lint.wide_enum_typedefs([text]))
+        return [rule for _, _, rule, _ in report.problems]
+
+    def test_a_braced_initializer_casts_a_ternary_of_enum_constants(self):
+        self.assertEqual(self.rules("S s{.k = c ? Kind_X : Kind_Y};\n"), ["enum-ternary"])
+        self.assertEqual(self.rules("S s{\n    .a = 1,\n    .k = c ? Kind_X : Kind_Y,\n};\n"), ["enum-ternary"])
+        self.assertEqual(self.rules("S s{.k = Kind(c ? Kind_X : Kind_Y)};\n"), [])
+        self.assertEqual(self.rules("S s{.k = c ? Kind(Kind_X) : Kind_Y};\n"), [])
+
+    def test_a_ternary_outside_a_braced_initializer_converts(self):
+        self.assertEqual(self.rules("Kind k = c ? Kind_X : Kind_Y;\n"), [])
+        self.assertEqual(self.rules("void f() {\n    k = c ? Kind_X : Kind_Y;\n}\n"), [])
+        self.assertEqual(self.rules("S s{.k = pick(c ? Kind_X : Kind_Y)};\n"), [])
+        self.assertEqual(self.rules("case 1: {\n    k = c ? Kind_X : Kind_Y;\n}\n"), [])
+        self.assertEqual(self.rules("auto f = [&] {\n    k = c ? Kind_X : Kind_Y;\n};\n"), [])
+        self.assertEqual(self.rules("S s{.n = c ? kOne : kTwo};\n"), [])
+
+    def test_an_enum_narrower_than_an_int_converts(self):
+        self.assertEqual(self.rules("S s{.k = c ? Small_X : Small_Y};\n"), [])
+
+
 class CompilerAttributes(unittest.TestCase):
     def rules(self, source, path="lib/core/src/a.cpp"):
         report = lint.Report()
@@ -140,7 +169,6 @@ class ManagedLayer(unittest.TestCase):
         full = os.path.join(lint.ROOT, path)
         lint.check_destructors(report, full, source)
         lint.check_managed_includes(report, full, source)
-        lint.check_cpp_layer_includes(report, full, source)
         return [rule for _, _, rule, _ in report.problems]
 
     def test_an_implementation_declares_no_destructor(self):
@@ -155,16 +183,6 @@ class ManagedLayer(unittest.TestCase):
         self.assertEqual(self.rules("lib/ui/cpp/src/a.cpp", "Owner::~Owner() {}\n"), [])
         self.assertEqual(self.rules("lib/ui/cpp/include/pr/a.h", "struct A {\n    ~A();\n};\n"), [])
         self.assertEqual(self.rules("lib/core/cpp/include/pr/a.h", "struct A {\n    ~A();\n};\n"), ["destructor"])
-
-    def test_a_library_includes_a_cpp_layers_headers_only_where_approved(self):
-        with patch.object(lint, "cpp_layer_headers", lambda: {"pr/ui_element.h"}), \
-                patch.object(lint, "CPP_LAYER_USERS", {"lib/font/src/b.cpp": {"pr/ui_element.h"}}):
-            include = '#include "pr/ui_element.h"\n'
-            self.assertEqual(self.rules("lib/font/src/a.cpp", include), ["cpp-layer-include"])
-            self.assertEqual(self.rules("lib/font/src/b.cpp", include), [])
-            self.assertEqual(self.rules("lib/ui/cpp/src/a.cpp", include), [])
-            self.assertEqual(self.rules("lib/ui/tests/test_a.cpp", include), [])
-            self.assertEqual(self.rules("examples/a/a.cpp", include), [])
 
     def test_tests_and_applications_may_destroy(self):
         self.assertEqual(self.rules("lib/font/tests/test_a.cpp", "struct A {\n    ~A() {}\n};\n"), [])

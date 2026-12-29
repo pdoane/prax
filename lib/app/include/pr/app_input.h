@@ -378,7 +378,8 @@ typedef struct PrAppTextRange {
 } PrAppTextRange;
 
 // The kind of text being edited. It selects the on-screen keyboard and how the system treats the typed text. Password
-// text bypasses the input method, and other processes cannot observe it while it is typed.
+// text bypasses the input method, and other processes cannot observe it while it is typed. A one-time code is the
+// digits of a code sent to the user, which the system may offer to fill in from a message.
 enum {
     PrAppTextInputKind_Text,
     PrAppTextInputKind_Password,
@@ -388,6 +389,8 @@ enum {
     PrAppTextInputKind_Email,
     PrAppTextInputKind_Url,
     PrAppTextInputKind_Search,
+    PrAppTextInputKind_OneTimeCode,
+    PrAppTextInputKind_Count,
 };
 typedef uint8_t PrAppTextInputKind;
 

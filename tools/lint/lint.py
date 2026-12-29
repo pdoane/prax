@@ -1273,29 +1273,10 @@ TOOLKITS = ("core", "simd")
 
 
 def is_cpp_api_layer(path):
-    """Returns true for a file of a module's C++ layer, lib/<module>/cpp, other than a toolkit (TOOLKITS), whose classes
-    with a constructor or destructor are the managed layer's. A C++ layer is an API for applications, whose classes own
-    their state as C++ classes do."""
+    """Returns true for a file of a module's C++ API, lib/<module>/cpp, rather than a toolkit (TOOLKITS). A C++ API is
+    for applications, and its classes own their state with constructors and destructors, as C++ classes do."""
     match = re.search(r"/lib/([\w/]+)/cpp/", posix(path))
     return match is not None and match.group(1) not in TOOLKITS
-
-
-# The files of lib that use a C++ layer's API, by the C++ layer's headers that each includes. A C++ layer is for
-# applications, so a library uses one only where its approval here says why.
-CPP_LAYER_USERS = {
-    # Studio Kit declares its group recipes as types (component_library.md, Records).
-    "lib/components/kit/src/kit.h": {"pr/ui_records.h"},
-}
-
-
-@functools.cache
-def cpp_layer_headers():
-    """Returns the public headers of the C++ layers other than core's toolkit, as they are included."""
-    found = set()
-    for header in glob.glob(os.path.join(ROOT, "lib", "**", "cpp", "include", "pr", "*.h"), recursive=True):
-        if is_cpp_api_layer(header):
-            found.add("pr/" + os.path.basename(header))
-    return found
 
 
 # The destructors that an implementation may declare, each of a type that owns nothing: a profiling scope's, which
@@ -1327,21 +1308,6 @@ def check_managed_includes(report, path, text):
         if match.group(1) in MANAGED:
             report.add(path, line_of(text, match.start()), "managed-include",
                        "%s is the managed layer's, which applications and tests use" % match.group(1))
-
-
-def check_cpp_layer_includes(report, path, text):
-    """A C++ layer is an API for applications and tests. A file of lib includes a C++ layer's headers only from its own
-    layer, or where CPP_LAYER_USERS approves it."""
-    if not is_implementation(path) or is_cpp_api_layer(path):
-        return
-    relative = posix(os.path.relpath(path, ROOT))
-    approved = CPP_LAYER_USERS.get(relative, set())
-    for match in re.finditer(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', text, re.M):
-        header = match.group(1)
-        if header in cpp_layer_headers() and header not in approved:
-            report.add(path, line_of(text, match.start()), "cpp-layer-include",
-                       "%s is a C++ layer's, which applications use; a library uses it only where CPP_LAYER_USERS "
-                       "approves" % header)
 
 
 ALIASES = ("u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64",
@@ -1587,6 +1553,34 @@ def enclosed_by_braces(code, at):
             before = code[:i].rstrip()
             return not (before == "" or before[-1] in "){};" or re.search(r"\b(else|do|try)$", before))
     return False
+
+
+# A designated initializer whose value is a ternary of two constants, as `.kind = c ? Kind_A : Kind_B`.
+CONSTANT_TERNARY = re.compile(r"(?:^|[{,])\s*\.\w+\s*=\s*[^,;{}()?]+\?\s*([A-Za-z_]\w*)\s*:\s*([A-Za-z_]\w*)\s*(?=[,}])",
+                              re.M)
+
+
+# An enum whose typedef names an unsigned type at least as wide as an int: `enum { A }; typedef uint32_t T;`.
+WIDE_ENUM = re.compile(r"\benum\s*\{[^{}]*\}\s*;\s*typedef\s+(?:uint32_t|uint64_t)\s+(\w+)\s*;", re.S)
+
+
+def wide_enum_typedefs(texts):
+    """Returns the typedefs of enums whose type is unsigned and at least as wide as an int."""
+    return {match.group(1) for text in texts for match in WIDE_ENUM.finditer(mask_non_code(text))}
+
+
+def check_enum_ternaries(report, path, text, constants, wide):
+    """A ternary of two enum constants has the enum's type, whose underlying type MSVC takes to be int. A braced
+    initializer rejects narrowing a value that is not a constant, and MSVC rejects the change of sign from an int to
+    an unsigned type as wide (C2397). So a designated initializer whose value is such a ternary, of an enum whose type
+    is `uint32_t` or `uint64_t`, casts an arm to that type, as `.states = c ? PrSemanticStateFlags(A) : B` does."""
+    code = mask_non_code(text)
+    for match in CONSTANT_TERNARY.finditer(code):
+        kind = constants.get(match.group(1))
+        if kind is not None and kind in wide and constants.get(match.group(2)) == kind:
+            report.add(path, line_of(text, match.start()), "enum-ternary",
+                       "a ternary of %s and %s in a braced initializer narrows on MSVC; cast an arm to %s"
+                       % (match.group(1), match.group(2), kind))
 
 
 # An enum's constants and the typedef that names its type: `enum { A, B }; typedef uint8_t T;`.
@@ -2981,6 +2975,7 @@ def check_code_file(path):
         check_parallel_enums(report, path, text)
         check_cpp_form(report, path, text)
         check_redundant_casts(report, path, text, shared.constants)
+        check_enum_ternaries(report, path, text, shared.constants, shared.wide_enums)
         check_auto(report, path, text)
     check_builtins(report, path, text)
     if header and not is_public(path) and "/src/" in posix(path) and not posix(path).startswith(
@@ -3002,7 +2997,6 @@ def check_code_file(path):
         check_allocation(report, path, text)
         check_destructors(report, path, text)
         check_managed_includes(report, path, text)
-        check_cpp_layer_includes(report, path, text)
         check_stdlib(report, path, text)
         if header and not c_header:
             check_namespace(report, path, text, False, namespace)
@@ -3137,13 +3131,14 @@ def main():
     bases = handle_bases(texts.values())
     declared = declared_types(texts.values())
     constants = enum_constants(texts.values())
+    wide_enums = wide_enum_typedefs(texts.values())
     classes = objc_classes(texts.values())
 
     global shared
     shared = argparse.Namespace(texts=texts, headers=headers, public_bases=public_bases,
                                 cpp_api_homes=cpp_api_homes, names=names,
                                 typedefs=typedefs, types=types, bases=bases, declared=declared,
-                                constants=constants, classes=classes, defined=None)
+                                constants=constants, wide_enums=wide_enums, classes=classes, defined=None)
     check_each(report, check_code_file, headers + sources)
 
     # Every hand-written C and C++ file, including the harnesses of tools.

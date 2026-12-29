@@ -147,6 +147,20 @@ TEST_CASE("a local time has the offsets of the moments that show it: none in a g
     CHECK(offsets[0] == -4 * 3600);
 }
 
+TEST_CASE("a zone's clock shows the date and time of a moment at its offset then, a day apart from UTC's at times") {
+    PrTimeZone tokyo = zoneNamed("Asia/Tokyo");
+    PrTimeSystem lateUtc = prDateTimeToSystem(PrDateTime{.year = 2026, .month = 12, .day = 31, .hour = 20});
+    PrDateTime shown = prTimeZoneDateTime(tokyo, lateUtc);
+    CHECK(shown.year == 2027);
+    CHECK(shown.month == 1);
+    CHECK(shown.day == 1);
+    CHECK(shown.hour == 5);
+    PrDateTime summer = prTimeZoneDateTime(zoneNamed("America/New_York"),
+        prDateTimeToSystem(PrDateTime{.year = 2026, .month = 7, .day = 1, .hour = 2}));
+    CHECK(summer.day == 30);
+    CHECK(summer.hour == 22);
+}
+
 TEST_CASE("every zone of the database that the build includes reads, with offsets within a day of UTC") {
     const int64_t kTimes[] = {secondsOf(1800, 1, 1, 0, 0), secondsOf(2026, 7, 15, 12, 0), secondsOf(2300, 1, 1, 0, 0)};
     for (PrTimeZone zone = 0; zone < prTimeZoneCount(); ++zone) {

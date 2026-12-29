@@ -36,7 +36,7 @@ if (PR_DEVELOP)
     pr_module_tests(browser_model tests/test_address.cpp tests/test_favorites.cpp tests/test_frame_state.cpp
                                   tests/test_history.cpp tests/test_pdf_navigation.cpp tests/test_statistics.cpp
                                   tests/test_tab_info.cpp)
-    target_link_libraries(browser_model_tests PRIVATE kit_fixture prax::components_kit)
+    target_link_libraries(browser_model_tests PRIVATE kit_fixture prax::components_kit prax::date_time)
     target_link_libraries(browser_model_tests PRIVATE harness_codecs harness_files prax::pdf)
     # The tests' own directory, as an absolute path: __FILE__ is relative under a compiler cache with a base directory,
     # as CI's is. The tests write their pictures, for a person to look at, to the build's directory.

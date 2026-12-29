@@ -49,6 +49,29 @@ TEST_CASE("the public headers compile as C") {
     CHECK(prTestColorCApi() == 0);
 }
 
+TEST_CASE("a CSS hex color reads in its short and long forms, with and without alpha, and nothing else reads") {
+    PrColor color{};
+    REQUIRE(prColorFromHexText("#4a8cff", &color));
+    CHECK(prColor8FromColor(color).r == 0x4a);
+    CHECK(prColor8FromColor(color).g == 0x8c);
+    CHECK(prColor8FromColor(color).b == 0xff);
+    CHECK(color.a == 1);
+    REQUIRE(prColorFromHexText("#F0A", &color));
+    CHECK(prColor8FromColor(color).r == 0xff);
+    CHECK(prColor8FromColor(color).g == 0x00);
+    CHECK(prColor8FromColor(color).b == 0xaa);
+    REQUIRE(prColorFromHexText("#00000080", &color));
+    CHECK(prColor8FromColor(color).a == 0x80);
+    REQUIRE(prColorFromHexText("#0008", &color));
+    CHECK(prColor8FromColor(color).a == 0x88);
+    PrColor kept = color;
+    CHECK_FALSE(prColorFromHexText("4a8cff", &color));
+    CHECK_FALSE(prColorFromHexText("#4a8cf", &color));
+    CHECK_FALSE(prColorFromHexText("#4a8cfg", &color));
+    CHECK_FALSE(prColorFromHexText("", &color));
+    CHECK(color.a == kept.a);
+}
+
 TEST_CASE("every 8-bit channel survives a 16-bit float and back") {
     for (uint32_t code = 0; code < 256; ++code) {
         float channel = prColorFromColor8(PrColor8{uint8_t(code), 0, 0, 255}).r;

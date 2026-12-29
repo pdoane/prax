@@ -96,6 +96,10 @@ enum {
     PrIconKind_WindowMaximize,
     PrIconKind_WindowRestore,
     PrIconKind_Sidebar,              // a panel along a window's start, which shows or hides
+    PrIconKind_House,
+    PrIconKind_Inbox,
+    PrIconKind_File,                 // a page with a folded corner, as a document
+    PrIconKind_Paperclip,            // what attaches a file
     PrIconKind_Count,
 };
 typedef uint16_t PrIconKind;

@@ -354,7 +354,8 @@ using namespace pr_impl;
     self.editing = editing;
     self.inputKind = kind;
     switch (kind) {
-        case PrAppTextInputKind_Number: self.keyboardType = UIKeyboardTypeNumberPad; break;
+        case PrAppTextInputKind_Number:
+        case PrAppTextInputKind_OneTimeCode: self.keyboardType = UIKeyboardTypeNumberPad; break;
         case PrAppTextInputKind_Decimal: self.keyboardType = UIKeyboardTypeDecimalPad; break;
         case PrAppTextInputKind_Phone: self.keyboardType = UIKeyboardTypePhonePad; break;
         case PrAppTextInputKind_Email: self.keyboardType = UIKeyboardTypeEmailAddress; break;
@@ -364,6 +365,7 @@ using namespace pr_impl;
     }
     self.returnKeyType = kind == PrAppTextInputKind_Search ? UIReturnKeySearch : UIReturnKeyDefault;
     self.secureTextEntry = kind == PrAppTextInputKind_Password;
+    self.textContentType = kind == PrAppTextInputKind_OneTimeCode ? UITextContentTypeOneTimeCode : nil;
     if (self.isFirstResponder)
         [self reloadInputViews];
     else if (self.window != nil)

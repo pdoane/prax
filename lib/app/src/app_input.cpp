@@ -61,8 +61,10 @@ static_assert(countOf(kGestureKinds) == PrAppGestureKind_Swipe + 1, "a name for 
 const char* const kGesturePhases[] = {"Begin", "Change", "End", "Cancel"};
 static_assert(countOf(kGesturePhases) == PrAppGesturePhase_Cancel + 1, "a name for each phase of a gesture");
 
-const char* const kTextInputKinds[] = {"Text", "Password", "Number", "Decimal", "Phone", "Email", "Url", "Search"};
-static_assert(countOf(kTextInputKinds) == PrAppTextInputKind_Search + 1, "a name for each kind of text input");
+const char* const kTextInputKinds[] = {
+    "Text", "Password", "Number", "Decimal", "Phone", "Email", "Url", "Search", "OneTimeCode",
+};
+static_assert(countOf(kTextInputKinds) == PrAppTextInputKind_Count, "a name for each kind of text input");
 } // namespace
 
 } // namespace pr_impl

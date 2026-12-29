@@ -633,6 +633,35 @@ PrLayoutNode prLayoutTreeFrameParent(const PrLayoutTree* tree, PrLayoutNode node
     return layoutNodeName(tree, frame.created.data[frame.positions.data[index]].parent);
 }
 
+uint32_t prLayoutTreeFrameChildren(const PrLayoutTree* tree, PrLayoutNode node, PrLayoutNode* PR_NULLABLE out,
+        uint32_t capacity) {
+    LayoutNodeIndex parent = layoutNodeIndex(tree, node);
+    const LayoutFrame& frame = tree->frame;
+    PR_ASSERT(frame.open && parent != kPrLayoutNodeNone && parent < frame.positions.count && created(frame, parent));
+    uint32_t count = 0;
+    auto add = [&](LayoutNodeIndex child) {
+        if (count < capacity)
+            out[count] = layoutNodeName(tree, child);
+        ++count;
+    };
+    const LayoutFrameLinks* links = parent < frame.links.count ? &frame.links.data[parent] : nullptr;
+    if (links == nullptr || links->frame != frame.frame || !links->relinked) {
+        // The frame keeps the node's committed children in their order, less those that it has not created under it.
+        for (LayoutNodeIndex child = tree->nodes.data[parent].first; child != kPrLayoutNodeNone;
+                child = tree->nodes.data[child].next) {
+            if (created(frame, child) && frame.created.data[frame.positions.data[child]].parent == parent)
+                add(child);
+        }
+        return count;
+    }
+    // The frame changed the node's children, which are its creations under the node, after the node's own.
+    for (uint32_t i = frame.positions.data[parent] + 1; i < frame.created.count; ++i) {
+        if (frame.created.data[i].parent == parent)
+            add(frame.created.data[i].node);
+    }
+    return count;
+}
+
 uint32_t prLayoutTreeFrameOrder(const PrLayoutTree* tree, PrLayoutNode node) {
     const LayoutFrame& frame = tree->frame;
     PR_ASSERT(frame.open);

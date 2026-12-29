@@ -8,6 +8,7 @@
 #include "pr/string.h"
 #include "pr/string_view.h"
 #include "pr/time.h"
+#include "pr/time_zone.h"
 
 #include <stdint.h>
 
@@ -44,9 +45,8 @@ Array<uint32_t> historySearch(const Array<Visit>& history, PrStringView query);
 // the date, as in "Thursday, October 29, 2026".
 String historyDayLabel(int64_t day, int64_t today);
 
-// Returns the time of day of `time` on a 24-hour clock, as in "09:05", as a clock `offset` seconds ahead of UTC shows
-// it (prDateTimeFromSystem).
-String historyTimeLabel(PrTimeSystem time, int32_t offset);
+// Returns the time of day of `time` on a 24-hour clock, as in "09:05", as the clock of `zone` shows it.
+String historyTimeLabel(PrTimeSystem time, PrTimeZone zone);
 
 // Reads visits from JSON `text`: an array of objects whose members `url` and `title` are strings and whose member
 // `time` is a number of milliseconds since the Unix epoch. An object without a URL is skipped, as is a member of

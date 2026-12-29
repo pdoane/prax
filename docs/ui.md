@@ -3,7 +3,7 @@
 `lib/ui` provides the interaction that an immediate-mode UI needs beside layout: input routing, focus, capture,
 scrolling and retained state, and what the component libraries over it share. It works over a layout tree that the
 application declares whole every round (layout.md, Frames). Component libraries are written over `lib/ui` and
-`lib/layout`, and Studio Kit (`lib/components/kit`) is one of them.
+`lib/layout`, and Forma (`lib/forma`) and Studio Kit (`lib/components/kit`) are two of them.
 
 ## One tree
 
@@ -92,9 +92,9 @@ another must meet belongs to the context, so that no library owns it:
 - **Edit gestures.** A bound control reports the phases of each edit (`prUiEdit`) to the sink of the nearest node
   above it that set one (`prUiSetEditSink`), so the application records one undo entry for a gesture on any library's
   control.
-- **Records.** The context keeps the groups that libraries' recipes made and a cache of the last frame's records by
-  their place in the round (component_library.md, Records). It ages both by its rounds, so a library needs no call to
-  begin a round.
+- **Records.** The context keeps a cache of the last frame's records by their place in the round, which the element
+  builder reads (component_library.md, Records), and the groups that Studio Kit's recipes made. It ages both by its
+  rounds, so a library needs no call to begin a round.
 - **Keeping subtrees.** A library that knows what a subtree's build reads, such as a memo's inputs, can keep the
   subtree instead of building it (`prUiKeep`), and the context answers for the rest. A tracked build
   (`prUiTrackBegin`, `prUiTrackEnd`) owns its node and the nodes under it that no tracked build inside it owns, and
@@ -131,7 +131,7 @@ another must meet belongs to the context, so that no library owns it:
 
 A widget is a function of its library that takes a parent, its content and its style, and returns a node that the
 caller places, restyles or puts children under. [component_library.md](component_library.md) describes how a library
-is written over `lib/ui` and `lib/layout`, with Studio Kit as its example.
+is written over `lib/ui`'s elements, with Forma as its example.
 
 A component library is opinionated, and its vocabulary is its own. `lib/layout` uses the web's names because it is the
 substrate. A library built on it chooses the concepts it exposes, as each web component library does, and is not
