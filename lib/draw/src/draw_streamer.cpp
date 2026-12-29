@@ -70,6 +70,7 @@ struct Walk {
                                               // zero
     bool knockout;                            // the surface drawn into is a knockout layer's
     uint32_t snapshotReads;                   // the draws so far that read a snapshot, which no fragment holds
+    uint32_t emptyReads;                      // the paints so far of an empty texture, which no fragment holds
     bool unsettled;
     uint32_t ownSpaces;
     PrDrawStats& stats;
@@ -1084,8 +1085,10 @@ bool imageInk(Walk& w, const ImagePaint& paint, PrAffine2 fromSurface, PrColor16
         return false;
     const DrawPlanTexture& read = drawTextureRead(w.storage, paint.source.texture);
     const PrTextureView& view = read.view;
-    if (view.texture.id == 0)
+    if (view.texture.id == 0) {
+        ++w.emptyReads;
         return false;
+    }
     const PrRect texels = prTextureViewRect(&view, paint.source.rect, paint.source.orientation);
     if (prRectIsEmpty(texels))
         return false;
@@ -2265,6 +2268,7 @@ void walkList(Walk& w, const PrDrawList* list, PrDVec2 offset) {
     DrawStreamMark mark{};
     const uint32_t draws = w.stats.plan.draws;
     const uint32_t snapshotReads = w.snapshotReads;
+    const uint32_t emptyReads = w.emptyReads;
     if (kept) {
         // Where what the list covers, as misses() widens it, lies within the clips' whole pixels, no clip cuts or culls
         // what it adds, whatever the clips: they are left out of its key.
@@ -2292,8 +2296,9 @@ void walkList(Walk& w, const PrDrawList* list, PrDVec2 offset) {
         mark = drawStreamMark(w.stream);
     }
     walkItems(w, prDrawListItems(list));
-    // A snapshot's box grows to what reads it, which a fragment added again would not.
-    if (kept && w.snapshotReads == snapshotReads &&
+    // A snapshot's box grows to what reads it, which a fragment added again would not. A texture that held nothing adds
+    // nothing that notes it, so a fragment would show it empty after it fills.
+    if (kept && w.snapshotReads == snapshotReads && w.emptyReads == emptyReads &&
             drawStreamFragmentAdd(w.stream, key, mark, w.stats.plan.draws - draws, drawAtlasStamp(w.planner.atlas)))
         ++w.stats.fragmentsPlanned;
     w.space = outer;

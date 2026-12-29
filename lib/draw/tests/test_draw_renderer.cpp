@@ -620,6 +620,10 @@ TEST_CASE("a list that samples a texture keeps its plan while the texture holds 
     PrTextureView none{};
     prTextureSet(texture, nullptr, &none, 0);
     CHECK(imagesOf(r.prepare(play)).count() == 0);
+    // And once it holds a view, the plan draws it, rather than what was planned while it held nothing.
+    prTextureSet(texture, nullptr, &moved, 0);
+    REQUIRE(imagesOf(r.prepare(play)).count() == 1);
+    CHECK(imagesOf(r.prepare(play))[0].image.texture.id == 8);
     prTextureRelease(texture);
 }
 
