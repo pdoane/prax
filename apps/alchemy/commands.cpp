@@ -337,6 +337,7 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Mode",
         .run = [](Shell& s, PrCommandCall*) { setMode(s, OperationMode_Generate); },
         .state = [](Shell& s) { return checkedIf(s.state->mode == OperationMode_Generate); },
+        .flags = PrCommandFlag_Checkable,
     },
     {
         .id = "alchemy.mode.upscale",
@@ -344,6 +345,7 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Mode",
         .run = [](Shell& s, PrCommandCall*) { setMode(s, OperationMode_Upscale); },
         .state = [](Shell& s) { return checkedIf(s.state->mode == OperationMode_Upscale); },
+        .flags = PrCommandFlag_Checkable,
     },
     {
         .id = "alchemy.mode.outpaint",
@@ -351,6 +353,7 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Mode",
         .run = [](Shell& s, PrCommandCall*) { setMode(s, OperationMode_Outpaint); },
         .state = [](Shell& s) { return checkedIf(s.state->mode == OperationMode_Outpaint); },
+        .flags = PrCommandFlag_Checkable,
     },
     {
         .id = "alchemy.mode.detail",
@@ -358,6 +361,7 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Mode",
         .run = [](Shell& s, PrCommandCall*) { setMode(s, OperationMode_Detail); },
         .state = [](Shell& s) { return checkedIf(s.state->mode == OperationMode_Detail); },
+        .flags = PrCommandFlag_Checkable,
     },
 
     // Parameters.
@@ -376,6 +380,7 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Parameters",
         .run = [](Shell& s, PrCommandCall*) { s.state->params.seedLocked = !s.state->params.seedLocked; },
         .state = [](Shell& s) { return checkedIf(s.state->params.seedLocked); },
+        .flags = PrCommandFlag_Checkable,
     },
     {
         .id = "alchemy.swapDimensions",
@@ -573,6 +578,7 @@ constexpr CommandSpec kSpecs[] = {
         .category = "View",
         .run = [](Shell& s, PrCommandCall*) { s.state->showInfo = !s.state->showInfo; },
         .state = [](Shell& s) { return checkedIf(s.state->showInfo); },
+        .flags = PrCommandFlag_Checkable,
     },
     {
         .id = "alchemy.togglePreview",
@@ -580,6 +586,7 @@ constexpr CommandSpec kSpecs[] = {
         .category = "View",
         .run = [](Shell& s, PrCommandCall*) { s.state->showPreview = !s.state->showPreview; },
         .state = [](Shell& s) { return checkedIf(s.state->showPreview); },
+        .flags = PrCommandFlag_Checkable,
     },
     {
         .id = "view.fullscreen",
@@ -589,6 +596,7 @@ constexpr CommandSpec kSpecs[] = {
         .state = [](Shell& s) {
             return checkedIf(s.window != nullptr && prAppWindowState(s.window) == PrAppWindowState_Fullscreen);
         },
+        .flags = PrCommandFlag_Checkable,
     },
     {
         .id = "view.palette",

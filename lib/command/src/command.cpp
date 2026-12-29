@@ -27,6 +27,7 @@ struct Command {
 struct CommandRegistry {
     RawArray<Command*> commands;    // by PrCommandIndex
     uint64_t generation;
+    uint64_t stateGeneration;
 };
 
 struct CommandCall {
@@ -259,6 +260,13 @@ private:
     PrRawString message{};
 };
 
+// Notes that a command ran, or that its deferred call ended, which may have changed the state of the registry's
+// commands unless it is a query.
+void ranCommand(CommandRegistry* registry, const PrCommandDesc& desc) {
+    if ((desc.flags & PrCommandFlag_Query) == 0)
+        ++registry->stateGeneration;
+}
+
 // Ends `call`: tells its caller how it ended, and frees it.
 void finish(CommandCall* call) {
     PrCommandOutcome outcome{.status = call->status, .message = prRawStringView(&call->message)};
@@ -267,8 +275,10 @@ void finish(CommandCall* call) {
         outcome.text = prRawStringView(&call->text);
         outcome.image = PrByteView{call->image.data, call->image.count};
     }
-    if (call->deferred)
+    if (call->deferred) {
         --call->command->pending;
+        ranCommand(call->registry, call->command->desc);
+    }
     if (call->done != nullptr)
         call->done(call->context, &outcome);
     prJsonWriterDestroy(call->result);
@@ -396,6 +406,7 @@ void prCommandRegistryAdd(PrCommandRegistry* registry, const PrCommandDesc* desc
     command->tag = prCommandTag(desc->id);
     registry->commands.push(command);
     ++registry->generation;
+    ++registry->stateGeneration;
 }
 
 bool prCommandRegistryRemove(PrCommandRegistry* registry, PrStringView id) {
@@ -405,11 +416,20 @@ bool prCommandRegistryRemove(PrCommandRegistry* registry, PrStringView id) {
     freeCommand(registry->commands.data[index]);
     registry->commands.erase(index);
     ++registry->generation;
+    ++registry->stateGeneration;
     return true;
 }
 
 uint64_t prCommandRegistryGeneration(const PrCommandRegistry* registry) {
     return registry->generation;
+}
+
+uint64_t prCommandRegistryStateGeneration(const PrCommandRegistry* registry) {
+    return registry->stateGeneration;
+}
+
+void prCommandRegistryStateChanged(PrCommandRegistry* registry) {
+    ++registry->stateGeneration;
 }
 
 uint32_t prCommandRegistryCount(const PrCommandRegistry* registry) {
@@ -514,6 +534,7 @@ PrCommandCall* PR_NULLABLE prCommandRegistryRun(PrCommandRegistry* registry, con
     call->running = true;
     desc.run(desc.context, call);
     call->running = false;
+    ranCommand(registry, desc);
     if (call->deferred && !call->completed)
         return call;
     finish(call);

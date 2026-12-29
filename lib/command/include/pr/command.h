@@ -94,6 +94,7 @@ enum {
     PrCommandFlag_Input = 1u << 3,      // acts as the user's input does, such as a key or a click
     PrCommandFlag_Danger = 1u << 4,     // ends or harms what the user has, or reaches outside the application
     PrCommandFlag_Image = 1u << 5,      // its result is an image (prCommandCallImage)
+    PrCommandFlag_Checkable = 1u << 6,  // its state's Checked says whether what it turns on or chooses is in effect
 };
 typedef uint8_t PrCommandFlags;
 
@@ -147,6 +148,16 @@ bool prCommandRegistryRemove(PrCommandRegistry* registry, PrStringView id);
 // Returns a number that changes whenever a command is added or removed, so that a caller that lists the commands knows
 // when to list them again.
 uint64_t prCommandRegistryGeneration(const PrCommandRegistry* registry);
+
+// Returns a number that changes whenever what an entry point shows of the commands may have changed: as the generation
+// does, as a command that is not a Query runs or its deferred call ends, and as the application says that their states
+// changed (prCommandRegistryStateChanged). An entry point that keeps what it showed, as a kept build does, shows it
+// again when the number changes.
+uint64_t prCommandRegistryStateGeneration(const PrCommandRegistry* registry);
+
+// Says that the state of the registry's commands may have changed, as when the application's model changed what their
+// state functions report.
+void prCommandRegistryStateChanged(PrCommandRegistry* registry);
 
 // Return the number of commands, and the command at `index` as it was added. The views of the command are valid until
 // it is removed.

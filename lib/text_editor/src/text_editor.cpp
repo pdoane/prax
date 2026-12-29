@@ -1369,11 +1369,26 @@ void stepDiagnostic(TextEditor* editor, bool forward) {
 // Adds a command and binds its chord in `keys`: the editor's own context for keys that move the cursor and edit text,
 // and otherwise the application's context.
 void addCommand(TextEditor* editor, const char* id, const char* title, const char* PR_NULLABLE chord,
-        PrCommandRunFn run, void* context, PrCommandStateFn PR_NULLABLE state = nullptr, PrStringView keys = "") {
-    PrCommandDesc desc{.id = id, .title = title, .category = "Editor", .run = run, .state = state, .context = context};
+        PrCommandRunFn run, void* context, PrCommandStateFn PR_NULLABLE state = nullptr, PrStringView keys = "",
+        PrCommandFlags flags = 0) {
+    PrCommandDesc desc{
+        .id = id,
+        .title = title,
+        .category = "Editor",
+        .flags = flags,
+        .run = run,
+        .state = state,
+        .context = context,
+    };
     prCommandRegistryAdd(editor->commands, &desc);
     if (chord != nullptr)
         prAppKeymapBind(editor->keymap, chord, id, keys, PrAppKeyBindingKind_Normal);
+}
+
+// Adds a command whose state says whether what it turns on or chooses is in effect (PrCommandFlag_Checkable).
+void addCheckable(TextEditor* editor, const char* id, const char* title, const char* PR_NULLABLE chord,
+        PrCommandRunFn run, void* context, PrCommandStateFn state) {
+    addCommand(editor, id, title, chord, run, context, state, "", PrCommandFlag_Checkable);
 }
 
 PrCommandStateFlags needsDocument(void* PR_NULLABLE context) {
@@ -1484,13 +1499,13 @@ void registerCommands(TextEditor* e) {
         bool savable = document != nullptr && !prRawStringIsEmpty(&document->path) && !document->loading;
         return savable ? 0 : PrCommandStateFlag_Disabled;
     });
-    addCommand(e, "view.toggleWrap", "Word Wrap", "Alt Z", [](void* c, PrCommandCall*) {
+    addCheckable(e, "view.toggleWrap", "Word Wrap", "Alt Z", [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         editor.options.wrap = !editor.options.wrap;
         if (editor.shown != nullptr)
             prTextViewReveal(editor.shown->view);
     }, e, [](void* c) -> PrCommandStateFlags { return editorOf(c).options.wrap ? PrCommandStateFlag_Checked : 0; });
-    addCommand(e, "view.lineNumbers", "Line Numbers", nullptr, [](void* c, PrCommandCall*) {
+    addCheckable(e, "view.lineNumbers", "Line Numbers", nullptr, [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         editor.options.lineNumbers = !editor.options.lineNumbers;
     }, e, [](void* c) -> PrCommandStateFlags {
@@ -1498,7 +1513,7 @@ void registerCommands(TextEditor* e) {
     });
     for (uint32_t i = 0; i < countOf(kDirections); ++i) {
         e->directionContexts[i] = ChoiceContext{e, i};
-        addCommand(e, kDirections[i].id, kDirections[i].title, nullptr, [](void* c, PrCommandCall*) {
+        addCheckable(e, kDirections[i].id, kDirections[i].title, nullptr, [](void* c, PrCommandCall*) {
             ChoiceContext& choice = *static_cast<ChoiceContext*>(c);
             choice.editor->options.direction = kDirections[choice.index].direction;
             if (choice.editor->shown != nullptr)
@@ -1511,7 +1526,7 @@ void registerCommands(TextEditor* e) {
     }
     for (uint32_t i = 0; i < countOf(kWritingModes); ++i) {
         e->writingModeContexts[i] = ChoiceContext{e, i};
-        addCommand(e, kWritingModes[i].id, kWritingModes[i].title, nullptr, [](void* c, PrCommandCall*) {
+        addCheckable(e, kWritingModes[i].id, kWritingModes[i].title, nullptr, [](void* c, PrCommandCall*) {
             ChoiceContext& choice = *static_cast<ChoiceContext*>(c);
             choice.editor->options.writingMode = kWritingModes[choice.index].mode;
             if (choice.editor->shown != nullptr)
@@ -1687,7 +1702,7 @@ void registerCommands(TextEditor* e) {
     addCommand(e, "merge.previousConflict", "Previous Conflict", "Shift F8", [](void* c, PrCommandCall*) {
         stepConflict(&editorOf(c), false);
     }, e, isMerge);
-    addCommand(e, "merge.toggleBase", "Show Base", nullptr, [](void* c, PrCommandCall*) {
+    addCheckable(e, "merge.toggleBase", "Show Base", nullptr, [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         if (editor.diff != nullptr)
             prTextEditorDiffSetBaseShown(editor.diff->handle, !editor.diff->baseShown);

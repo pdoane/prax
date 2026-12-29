@@ -341,6 +341,7 @@ constexpr CommandSpec kSpecs[] = {
             return favorite ? PrCommandStateFlag_Checked : 0;
         },
         .chords = {"Cmd D"},
+        .flags = PrCommandFlag_Checkable,
     },
     {
         .id = "favorites.toggleBar",
@@ -351,6 +352,7 @@ constexpr CommandSpec kSpecs[] = {
             return PrCommandStateFlags(b.chrome.favoritesBar ? PrCommandStateFlag_Checked : 0);
         },
         .chords = {"Cmd Shift B"},
+        .flags = PrCommandFlag_Checkable,
     },
 
     // History.
@@ -409,6 +411,7 @@ constexpr CommandSpec kSpecs[] = {
             return PrCommandStateFlags(b.chrome.statistics ? PrCommandStateFlag_Checked : 0);
         },
         .chords = {"Cmd Alt S"},
+        .flags = PrCommandFlag_Checkable,
     },
 
     // A PDF that the active tab shows.
@@ -421,6 +424,7 @@ constexpr CommandSpec kSpecs[] = {
             return PrCommandStateFlags(whenPdf(b) | (b.chrome.pdfSidebar ? PrCommandStateFlag_Checked : 0));
         },
         .chords = {"Cmd Alt 1", "F4"},
+        .flags = PrCommandFlag_Checkable,
     },
     {
         .id = kCommandGoToPage,
