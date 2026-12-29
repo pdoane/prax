@@ -19,7 +19,8 @@
 //     update, which a change made meanwhile, such as a hover, waits for; the total time of the rendering updates; and
 //     the hovers made during the load, each timed to the committed frame that shows it
 //   - scroll: frames presented across the document after the load, visiting each position once and then again
-//   - hover: hit testing a point, and a frame after the hovered element changes
+//   - hover: hit testing a point, and a frame after the hovered element changes; and hit testing a point after an
+//     element's opacity changed, as a transition on hover changes it
 //   - navigate: a click on a link to a fragment of the document, through the frame that shows the target
 //   - geometry: a script's read of the bounding rectangle of an element at the end of the document, after the script
 //     changed the paint or the layout of an element in the middle, or the viewport's scroll
@@ -367,7 +368,7 @@ int main(int argc, char** argv) {
     b.net = prNetNullCreate(manualClock());
     PrFetchNetworkDesc fetcherDesc{.net = b.net, .clock = systemClock(), .fs = systemFiles(), .compress = b.compress};
     b.fetcher = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &fetcherDesc);
-    PrHtmlHost host = prHtmlHostDefault(nullptr);
+    PrHtmlHost host = prHtmlHostDefault(systemClock());
     host.context = &b;
     host.fetcher = b.fetcher;
     host.agent = b.agent;
@@ -503,6 +504,36 @@ int main(int argc, char** argv) {
     row(first, "scroll frame first visit", cold);
     row(first, "scroll frame", warm);
 
+    // Scrolls the page as a user's wheel does, by an event to the view, to each position once and then again. A sample
+    // is the event and the frame that shows what the page painted where it scrolled to, once its job is done.
+    Measure paintedCold;
+    Measure paintedWarm;
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        float at = 0;
+        for (uint32_t i = 1; i <= kScrollSamples; ++i) {
+            float to = prLayoutScrollRangeToPx(info.range).bottom * float(i) / float(kScrollSamples);
+            PrAppEvent wheel{
+                .kind = PrAppEventKind_Scroll,
+                .scroll = {.position = PrVec2{kWidth / 2, kHeight / 2}, .delta = PrVec2{0, to - at}},
+            };
+            at = to;
+            (pass == 0 ? paintedCold : paintedWarm).sample([&] {
+                wheel.time = prClockNow(systemClock());
+                prHtmlViewEvent(b.view, &wheel);
+                frameNow(b, extent);
+            });
+        }
+        PrAppEvent home{
+            .kind = PrAppEventKind_Scroll,
+            .time = prClockNow(systemClock()),
+            .scroll = {.position = PrVec2{kWidth / 2, kHeight / 2}, .delta = PrVec2{0, -at}},
+        };
+        prHtmlViewEvent(b.view, &home);
+        frameNow(b, extent);
+    }
+    row(first, "scroll painted first visit", paintedCold);
+    row(first, "scroll painted", paintedWarm);
+
     // Hovers points of the window, at the top of the document.
     Measure hits;
     Measure hovers;
@@ -521,9 +552,24 @@ int main(int argc, char** argv) {
     row(first, "hover hit test", hits);
     row(first, "hover frame", hovers);
 
+    // Changes the opacity of a link in the window, and hit tests a point in the frame that shows it.
+    PrDomHtmlCollection* links = prDomHtmlCollectionCreateByTagName(prDomDocumentAsNode(document), "a");
+    Measure effectHits;
+    if (prDomHtmlCollectionLength(links) != 0) {
+        PrDomElement* faded = prDomHtmlCollectionElementAt(links, 0);
+        for (uint32_t i = 0; i < kHoverSamples; ++i) {
+            prDomElementSetAttribute(faded, "style", i % 2 == 0 ? "opacity: 0.5" : "opacity: 0.75");
+            frameNow(b, extent);
+            PrLayoutVec point = prLayoutVecFromPx(PrVec2{random(kWidth), random(kHeight)});
+            effectHits.sample([&] { prCssPresentationHitTest(presentation, point); });
+        }
+        prDomElementRemoveAttribute(faded, "style");
+        frameNow(b, extent);
+    }
+    row(first, "hit test after effect", effectHits);
+
     // Clicks links to fragments of the document, spread through it.
     Measure navigations;
-    PrDomHtmlCollection* links = prDomHtmlCollectionCreateByTagName(prDomDocumentAsNode(document), "a");
     std::vector<PrDomElement*> fragments;
     for (uint32_t i = 0; i < prDomHtmlCollectionLength(links); ++i) {
         PrDomElement* link = prDomHtmlCollectionElementAt(links, i);
@@ -610,6 +656,7 @@ int main(int argc, char** argv) {
     PrAppEvent pointer{.kind = PrAppEventKind_PointerMove, .pointer = {.clicks = 1}};
     auto send = [&](PrAppEventKind kind, PrVec2 position) {
         pointer.kind = kind;
+        pointer.time = prClockNow(systemClock());
         pointer.pointer.position = position;
         prHtmlViewEvent(b.view, &pointer);
     };
@@ -646,10 +693,12 @@ int main(int argc, char** argv) {
         frameNow(b, extent);
         PrAppEvent key{.kind = PrAppEventKind_KeyDown, .modifiers = kPrAppPrimaryModifier, .keyboard = {.key = 'A'}};
         selectAll.sample([&] {
+            key.time = prClockNow(systemClock());
             prHtmlViewEvent(b.view, &key);
             frameNow(b, extent);
         });
         key.kind = PrAppEventKind_KeyUp;
+        key.time = prClockNow(systemClock());
         prHtmlViewEvent(b.view, &key);
     }
     PrRawString all = prCssSelectionToString(selection);
