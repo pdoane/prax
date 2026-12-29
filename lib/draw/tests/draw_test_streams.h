@@ -206,7 +206,7 @@ struct TestPlan {
         };
         // The pixels to the points of the tile from (0, 0) to (1, 1).
         const PrDrawStreamSampleRecord record = drawStreamSample(drawStreamTileMap(fromSurface, tile, PrVec2{1, 1}), 0, x, y,
-            clamped, sampling, image.levelCount, false);
+            clamped, sampling);
         const DrawStreamInk ink = drawStreamImage(stream, record, streamed, color);
         prTextureRelease(texture);
         return ink;

@@ -948,34 +948,6 @@ DrawStepsHost stepsHost(Walk& w) {
     return DrawStepsHost{.planner = &w.planner, .storage = &w.storage, .context = &w, .passFn = pass, .fillFn = fill};
 }
 
-// The most texels along a side of a cubic upscale of an image (cubicUpscale).
-constexpr float kUpscaleSide = 2048;
-
-// The extent that a Cubic paint magnifies its image's texels, `texels` of them, to on the pass's pixels, where its
-// tile, of `tile` units of brush space, shows them, and `fromSurface` maps the pixels to brush space; or zero if it
-// magnifies them along neither axis: the extent of a cubic upscale, which the paint then samples bilinearly at about a
-// texel a pixel. Its scale rounds up to a half octave, so that a scale that animates makes few upscales, and its sides
-// stop at kUpscaleSide, past which the upscale is magnified bilinearly.
-PrUVec2 cubicUpscale(PrAffine2 fromSurface, PrVec2 texels, PrVec2 tile) {
-    const float kx = texels.x / tile.x;
-    const float ky = texels.y / tile.y;
-    // The texels a pixel along x and y, and the pixels a texel along each axis of the texels.
-    const float a = fromSurface.a * kx;
-    const float b = fromSurface.c * kx;
-    const float c = fromSurface.b * ky;
-    const float d = fromSurface.d * ky;
-    const float det = prF32Abs(a * d - b * c);
-    const float alongX = prF32Sqrt(c * c + d * d) / det;
-    const float alongY = prF32Sqrt(a * a + b * b) / det;
-    if (!prF32IsFinite(alongX) || !prF32IsFinite(alongY) || !(prF32Max(alongX, alongY) > 1))
-        return PrUVec2{0, 0};
-    auto side = [](float extent, float pixels) {
-        const float scale = prF32Exp2(prF32Ceil(prF32Log2(prF32Max(pixels, 1)) * 2) / 2);
-        return uint32_t(prF32Max(prF32Min(prF32Ceil(extent * scale), prF32Max(kUpscaleSide, extent)), 1));
-    };
-    return PrUVec2{side(texels.x, alongX), side(texels.y, alongY)};
-}
-
 // What an image paint samples, in the pass: its source, of which `tile` of brush space shows one copy, repeated along
 // each axis as `x` and `y` say, each copy filtered on its own if `clamped`, how it samples and limits it, and for a
 // list, the pass's pixels that a unit of the tile covers, at which the list renders.
@@ -1021,7 +993,6 @@ void viewInk(Walk& w, const ImagePaint& paint, uint32_t surface, PrAffine2 fromS
     const PrDrawPlanSurface& made = w.storage.surfaces.data[surface];
     const PrIRect box = made.box;
     const PrDrawSurfaceFormat format = made.format;
-    const bool mipmapped = (made.flags & PrDrawSurfaceFlag_Mipmapped) != 0;
     uint32_t view = viewAdd(w, surface);
     if (paint.limit > 0 && (paint.limit < 1 || format != PrDrawSurfaceFormat_Color8)) {
         const uint32_t limited = surfaceAdd(w, box, format, PrDrawSurfaceCause_Source);
@@ -1031,14 +1002,13 @@ void viewInk(Walk& w, const ImagePaint& paint, uint32_t surface, PrAffine2 fromS
         stepsAdd(w, limited, &step, 1, surface);
         view = viewAdd(w, limited);
     }
-    // The view's texels, rendered at the scale that the paint samples them at, read bilinearly for Cubic.
+    // The view's texels, rendered at the scale that the paint samples them at.
     uint32_t key = 0;
     const uint32_t slot = slotOf(w, view, true, &key);
     const PrDrawSampling kind = PrDrawSampling(paint.sampling & PrDrawSamplingFlag_Kind);
-    const PrDrawSampling read = kind == PrDrawSampling_Cubic ? PrDrawSampling_Linear : kind;
     const PrDrawStreamSampleRecord record = drawStreamSample(
         drawStreamTileMap(fromSurface, paint.tile, PrVec2{float(prIRectWidth(box)), float(prIRectHeight(box))}),
-        slot | kPrDrawStreamImageView, paint.x, paint.y, paint.clamped, read, mipmapped ? 2 : 1, false);
+        slot | kPrDrawStreamImageView, paint.x, paint.y, paint.clamped, kind);
     *out = DrawStreamInk{
         .color = color,
         .paint = PrDrawStreamPaintForm_Image,
@@ -1093,9 +1063,6 @@ bool imageInk(Walk& w, const ImagePaint& paint, PrAffine2 fromSurface, PrColor16
     if (prRectIsEmpty(texels))
         return false;
     const PrDrawSampling kind = PrDrawSampling(paint.sampling & PrDrawSamplingFlag_Kind);
-    PrUVec2 upscale{0, 0};
-    if (kind == PrDrawSampling_Cubic)
-        upscale = cubicUpscale(fromSurface, PrVec2{prRectWidth(texels), prRectHeight(texels)}, tileExtent);
     const PrDrawStreamImage image{
         .texture = paint.source.texture,
         .changes = read.changes,
@@ -1110,12 +1077,11 @@ bool imageInk(Walk& w, const ImagePaint& paint, PrAffine2 fromSurface, PrColor16
             .changes = view.changes,
         },
         .texels = texels,
-        .upscale = upscale,
         .limit = paint.limit,
         .sampling = kind,
     };
     const PrDrawStreamSampleRecord record = drawStreamSample(drawStreamTileMap(fromSurface, tile, PrVec2{1, 1}), 0, paint.x,
-        paint.y, paint.clamped, kind, view.levelCount, upscale.x != 0);
+        paint.y, paint.clamped, kind);
     *out = drawStreamImage(w.stream, record, image, color);
     return true;
 }
@@ -2528,7 +2494,7 @@ uint32_t resampled(Walk& w, uint32_t depth, const PrMatrix3& toThere, PrIRect bo
         uint32_t key = 0;
         const uint32_t slot = slotOf(w, b.views[i] - 1, true, &key);
         const PrDrawStreamSampleRecord record = projectiveRecord(toThere, slot | kPrDrawStreamImageView,
-            drawStreamSampler(PrDrawExtend_Pad, PrDrawExtend_Pad, PrDrawSampling_Linear, 1, false));
+            drawStreamSampler(PrDrawExtend_Pad, PrDrawExtend_Pad, PrDrawSampling_Linear));
         const DrawStreamInk ink{
             .color = prColor16FromColor(PrColor{1, 1, 1, 1}),
             .paint = PrDrawStreamPaintForm_Image,
@@ -2761,8 +2727,8 @@ void drawOwn(Walk& w, PrDrawItem item, const PrDrawLayer& layer, PrIRect visible
     uint32_t key = 0;
     const uint32_t slot = slotOf(w, result - 1, true, &key);
     const PrDrawStreamSampleRecord record = projectiveRecord(fromPass, slot | kPrDrawStreamImageView,
-        drawStreamSampler(PrDrawExtend_Pad, PrDrawExtend_Pad, projected ? PrDrawSampling_Mipmap : PrDrawSampling_Linear,
-            projected ? 2 : 1, false));
+        drawStreamSampler(PrDrawExtend_Pad, PrDrawExtend_Pad,
+            projected ? PrDrawSampling_Mipmap : PrDrawSampling_Linear));
     const Blend how = blendOf(layer);
     const float o = how.plain() ? layer.opacity * w.opacity : 1.0f;
     const DrawStreamInk ink{

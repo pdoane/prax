@@ -54,11 +54,6 @@ typedef struct PrTextureFlatAsk {
     // makes no copy of its own: a texture's own levels are as its owner made them.
     bool levels;
 
-    // Whether the region is resampled by a Catmull-Rom cubic over the sixteen nearest texels, each channel kept within
-    // the range of the texels that it reads, rather than bilinearly: an upscale for a consumer that magnifies the
-    // picture, which then samples the copy bilinearly at about one texel a pixel.
-    bool cubic;
-
     // Whether the region is copied in parts, apart: the cuts part it into three along each axis, as a nine-slice parts
     // its source, and each part's whole texels lie at their own texels in a cell of their own
     // (prTextureFlatPlaceParts), padded by their edge texels, so that filtering a part at any level of the copy reads

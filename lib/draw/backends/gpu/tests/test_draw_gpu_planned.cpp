@@ -726,42 +726,6 @@ TEST_CASE("draw gpu: colors beyond one stay unclamped until a surface stores the
     prDrawListRelease(list);
 }
 
-TEST_CASE("draw gpu: cubic sampling stays within the texels that it reads, without clipping a texture beyond one") {
-    Array<PrFloat16> texels = hdrTexels();
-    onEachTier([&](PrGpuDevice* device) {
-        PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba16F, PrUVec2{4, 4}, PrGpuTextureUsageFlag_Sampled);
-        PrGpuTexture texture{};
-        REQUIRE(prGpuTextureCreate(device, &desc, &texture) == PrStatus_Ok);
-        prGpuTextureWrite(device, texture, PrIVec2{0, 0},
-            PrPixelView{reinterpret_cast<const uint8_t*>(texels.data()), 4 * sizeof(PrFloat16) * 4, {4, 4}});
-        PrTextureView view = prTextureViewWhole(device, texture, PrTextureAlpha_Premultiplied);
-        PrTexture* handle = prTextureCreate(device, &view, 0);
-        const PrDrawList* list = recordCubic(handle);
-        const PrUVec2 extent{32, 8};
-        {
-            GpuRender wide(device, extent, 0, PrPixelFormat_RgbaF16);
-            Array<uint8_t> halves = wide.run(list);
-            PrColor bright = halfPixel(halves, extent, 2, 4);
-            CHECK(bright.r == doctest::Approx(2).epsilon(0.01));
-            CHECK(bright.a == doctest::Approx(1).epsilon(0.01));
-            PrColor green = halfPixel(halves, extent, 29, 4);
-            CHECK(green.g == doctest::Approx(1).epsilon(0.01));
-            CHECK(green.r == doctest::Approx(0).epsilon(0.01));
-            for (uint32_t x = 0; x < extent.x; ++x) {
-                PrColor c = halfPixel(halves, extent, x, 4);
-                CHECK(c.r >= 0);
-                CHECK(c.r <= 2.002f);
-                CHECK(c.g >= 0);
-                CHECK(c.g <= 2.002f);
-                CHECK(c.a == doctest::Approx(1).epsilon(0.01));
-            }
-        }
-        prDrawListRelease(list);
-        prTextureRelease(handle);
-        prGpuTextureRelease(device, texture);
-    });
-}
-
 TEST_CASE("draw gpu: a limit scales down the texels of a texture and the colors of a list") {
     Array<PrFloat16> texels = hdrTexels();
     onEachTier([&](PrGpuDevice* device) {

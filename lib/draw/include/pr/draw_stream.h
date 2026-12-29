@@ -71,16 +71,14 @@ typedef struct PrDrawStreamSlot {
 
 // An image that a stream's Image paints sample: the texels `texels` of a texture's first level, as the plan read the
 // texture (its view, `image`, as of its count of changes, `changes`), which the stream holds a reference to; the
-// brightest color that it paints, or zero for no limit (PrDrawImageFill::limit); how its paints sample it, by kind
-// alone; and of a Cubic paint that magnifies it, the extent that it is magnified to (a cubic upscale), or zero. Its
-// paints' records (PrDrawStreamSampleRecord) map pixels to points of `texels` from (0, 0) to (1, 1), whatever texture
-// an executor holds them in.
+// brightest color that it paints, or zero for no limit (PrDrawImageFill::limit); and how its paints sample it, by kind
+// alone. Its paints' records (PrDrawStreamSampleRecord) map pixels to points of `texels` from (0, 0) to (1, 1),
+// whatever texture an executor holds them in.
 typedef struct PrDrawStreamImage {
     const PrTexture* texture;
     uint64_t changes;
     PrDrawPlanImage image;
     PrRect texels;
-    PrUVec2 upscale;
     float limit;
     PrDrawSampling sampling;
 } PrDrawStreamImage;

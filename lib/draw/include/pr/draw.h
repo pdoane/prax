@@ -214,13 +214,10 @@ typedef uint8_t PrDrawExtend;
 
 // How an image is sampled between its texels, and the flags beside it. Every source is sampled the same way, whatever
 // its kind. Mipmap sampling reads the source's own mip levels; a renderer gives an image and a list rendered for Mipmap
-// sampling every level down to one texel, and reads a host texture's levels as the host made them. Cubic sampling is a
-// hint of quality, as Canvas's high smoothing quality is: where it minifies, a renderer may sample as Mipmap does, and
-// where it magnifies, by a cubic upscale of the texels, which it then samples as Linear does.
+// sampling every level down to one texel, and reads a host texture's levels as the host made them.
 enum {
     PrDrawSampling_Nearest,
     PrDrawSampling_Linear,
-    PrDrawSampling_Cubic,      // Catmull-Rom over the sixteen nearest texels, as a hint (see below)
     PrDrawSampling_Mipmap,     // Linear, from the two levels that the footprint's minor axis falls between
 
     PrDrawSamplingFlag_Kind = 0x0f,    // the sampling, one of the values above

@@ -524,8 +524,8 @@ offset of its items, a texture's count of changes.
   filter: a shader moves a tap into its copy, or clamps it within a part of a texture, and reads no texels of an image
   itself. Whatever depends on a texture alone is a flat texture (`pr/texture_flat.h`), made once and keyed by the
   texture's count of changes: a picture of straight alpha premultiplied, a picture of Y'CbCr resolved into RGB, a limit
-  applied to its texels, a part of a texture that repeats or is minified on its own extracted with levels of its own,
-  and a cubic upscale of an image that Cubic sampling magnifies. Blends that the API lacks read the destination, by a
+  applied to its texels, and a part of a texture that repeats or is minified on its own extracted with levels of its
+  own. Blends that the API lacks read the destination, by a
   Read program of a color or a view's paint (the walk draws any other paint into a view first), through framebuffer
   fetch or a snapshot. A head reads its input through the sampler anywhere: every surface that a step reads at other
   pixels than its own has a transparent gutter of a texel around its box, and a head's taps clamp to the gutter; what

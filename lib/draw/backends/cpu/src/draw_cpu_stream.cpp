@@ -838,9 +838,8 @@ void drawInstance(const DrawCpuStream& s, PrDrawStreamMode mode, const PrDrawStr
     }
     const bool unit = color.r >= 0 && color.g >= 0 && color.b >= 0 && color.a >= 0 && color.r <= 1 && color.g <= 1 &&
         color.b <= 1 && color.a <= 1;
-    // An image is read in 8 bits where its texels are, unlimited and not upscaled.
-    const bool lowImage = d.image == nullptr ||
-        (d.limit == 0 && !d.image->source.texture->planar && d.image->source.sampling != PrDrawSampling_Cubic);
+    // An image is read in 8 bits where its texels are, and unlimited.
+    const bool lowImage = d.image == nullptr || (d.limit == 0 && !d.image->source.texture->planar);
     const bool lowp = unit && masks == 0 && drawCpuIsLowp(target.format) && drawCpuCompositeIsLowp(how) && d.ramp == nullptr &&
         (d.view == nullptr || drawCpuViewIsLowp(*d.view)) && lowImage;
     for (int32_t y = box.top; y < box.bottom; ++y) {

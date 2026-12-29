@@ -1016,15 +1016,12 @@ PrColor convertColor(PrColor color, PrColorSpace from, PrColorSpace to) {
 
 // --- Paint ---
 
-// Returns the sampling that images are drawn with (html/#dom-context-2d-imagesmoothingenabled).
+// Returns the sampling that images are drawn with (html/#dom-context-2d-imagesmoothingenabled). The quality is a
+// preference that the user agent weighs, and high smoothing minifies from mip levels as medium does.
 PrDrawSampling samplingOf(const CanvasState& state) {
     if (!state.smoothing)
         return PrDrawSampling_Nearest;
-    switch (state.smoothingQuality) {
-        case PrCanvasImageSmoothingQuality_Medium: return PrDrawSampling_Mipmap;
-        case PrCanvasImageSmoothingQuality_High: return PrDrawSampling_Cubic;
-        default: return PrDrawSampling_Linear;
-    }
+    return state.smoothingQuality == PrCanvasImageSmoothingQuality_Low ? PrDrawSampling_Linear : PrDrawSampling_Mipmap;
 }
 
 // Writes the brush of a gradient, from gradient space into the space of the draw through `transform`. Returns false if

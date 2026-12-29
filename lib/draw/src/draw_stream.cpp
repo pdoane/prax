@@ -419,7 +419,6 @@ struct ImageKey {
     uint64_t texture;
     uint64_t changes;
     PrRect texels;
-    PrUVec2 upscale;
     float limit;
     uint32_t sampling;
 };
@@ -430,7 +429,6 @@ ImageKey imageKey(const PrDrawStreamImage& image) {
         .texture = uint64_t(reinterpret_cast<uintptr_t>(image.texture)),
         .changes = image.changes,
         .texels = image.texels,
-        .upscale = image.upscale,
         .limit = image.limit,
         .sampling = image.sampling,
     };
@@ -1103,7 +1101,7 @@ bool drawStreamGradient(const PrDrawBrush& brush, PrAffine2 fromSurface, PrDrawS
     return true;
 }
 
-uint32_t drawStreamSampler(PrDrawExtend x, PrDrawExtend y, PrDrawSampling kind, uint32_t levelCount, bool upscaled) {
+uint32_t drawStreamSampler(PrDrawExtend x, PrDrawExtend y, PrDrawSampling kind) {
     auto address = [](PrDrawExtend mode) -> uint32_t {
         if (mode == PrDrawExtend_Repeat)
             return PrDrawStreamAddress_Repeat;
@@ -1112,8 +1110,7 @@ uint32_t drawStreamSampler(PrDrawExtend x, PrDrawExtend y, PrDrawSampling kind, 
     const uint32_t sampler = address(x) * PrDrawStreamAddress_Count + address(y);
     if (kind == PrDrawSampling_Nearest)
         return sampler + kPrDrawStreamNearestSamplers;
-    const bool reads = kind == PrDrawSampling_Mipmap || (kind == PrDrawSampling_Cubic && !upscaled);
-    return levelCount > 1 && reads ? sampler + kPrDrawStreamAnisotropicSamplers : sampler;
+    return kind == PrDrawSampling_Mipmap ? sampler + kPrDrawStreamAnisotropicSamplers : sampler;
 }
 
 PrAffine2 drawStreamTileMap(PrAffine2 fromSurface, PrRect tile, PrVec2 to) {
@@ -1123,7 +1120,7 @@ PrAffine2 drawStreamTileMap(PrAffine2 fromSurface, PrRect tile, PrVec2 to) {
 }
 
 PrDrawStreamSampleRecord drawStreamSample(PrAffine2 m, uint32_t texture, PrDrawExtend x, PrDrawExtend y, bool clamped,
-        PrDrawSampling kind, uint32_t levelCount, bool upscaled) {
+        PrDrawSampling kind) {
     auto copiesOf = [](PrDrawExtend mode, uint32_t repeat, uint32_t reflect) {
         if (mode == PrDrawExtend_Repeat)
             return repeat;
@@ -1135,7 +1132,7 @@ PrDrawStreamSampleRecord drawStreamSample(PrAffine2 m, uint32_t texture, PrDrawE
             copiesOf(y, kPrDrawStreamCopiesRepeatY, kPrDrawStreamCopiesReflectY);
     const PrDrawExtend alongX = copies != 0 ? PrDrawExtend_Pad : x;
     const PrDrawExtend alongY = copies != 0 ? PrDrawExtend_Pad : y;
-    const uint32_t sampler = drawStreamSampler(alongX, alongY, kind, levelCount, upscaled);
+    const uint32_t sampler = drawStreamSampler(alongX, alongY, kind);
     return PrDrawStreamSampleRecord{
         .uv = {m.e, m.f, 1},
         .dx = {m.a, m.b, 0},

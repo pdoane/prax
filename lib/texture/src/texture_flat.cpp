@@ -22,10 +22,10 @@ struct FlatCopy {
     PrUVec2 extent;
     float limit;
     uint32_t levels;
-    uint32_t cubic;
     uint32_t parts;
     float cutsX[2];
     float cutsY[2];
+    uint32_t _pad;
 };
 PR_NO_PADDING_END
 
@@ -66,8 +66,6 @@ struct CopyArguments {
     PrVec2 scale;
     float limit;
     uint32_t alpha;
-    uint32_t cubic;
-    uint32_t _pad[3];
 };
 static_assert(kTextureFlatShadersUniformBytes == 0 || sizeof(CopyArguments) == kTextureFlatShadersUniformBytes);
 
@@ -261,7 +259,6 @@ PrStatus makeCopy(TextureFlats& s, const PrTextureView& view, PrGpuTexture plain
             PrVec2{prRectWidth(held.region) / float(held.extent.x), prRectHeight(held.region) / float(held.extent.y)},
         .limit = passes(view.format, held.limit) ? held.limit : 0,
         .alpha = view.alpha,
-        .cubic = held.cubic,
     };
     PrGpuCommands* commands = prGpuCommandsBeginDeviceWork(s.device);
     if (commands == nullptr) {
@@ -355,9 +352,7 @@ PrStatus takeCopy(TextureFlats& s, const PrTextureView& view, const PrTextureFla
         }
         held.limit = passes(view.format, ask->limit) ? ask->limit : 0;
         held.levels = ask->levels ? 1 : 0;
-        held.cubic = ask->cubic && !prRectIsEmpty(ask->region) ? 1 : 0;
         if (ask->parts && !prRectIsEmpty(ask->region)) {
-            held.cubic = 0;
             held.parts = 1;
             prMemCopy(held.cutsX, ask->cutsX, sizeof(held.cutsX));
             prMemCopy(held.cutsY, ask->cutsY, sizeof(held.cutsY));

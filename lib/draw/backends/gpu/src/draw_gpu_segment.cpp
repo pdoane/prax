@@ -61,33 +61,25 @@ uint32_t rampPlace(DrawGpuEncoder& e, const PrDrawRampTable& table) {
 }
 
 // Takes the flat texture of a stream's image (pr/texture_flat.h) that its paints sample: its texels alone, so that the
-// sampler extends them as their paints' samplers say (draw_streamer.cpp); upscaled where a Cubic paint magnifies them;
-// limited; and with levels where its paints read them. An image whose flat texture cannot be made samples a texture of
-// none. Returns false if the flat texture is not held.
+// sampler extends them as their paints' samplers say (draw_streamer.cpp); limited; and with levels where its paints
+// read them. An image whose flat texture cannot be made samples a texture of none. Returns false if the flat texture is
+// not held.
 bool streamFlat(DrawGpuEncoder& e, const PrDrawStreamImage& image, PrGpuTexture* out) {
     const PrDrawPlanImage& plan = image.image;
     PrTextureFlatAsk ask{.limit = image.limit};
     const PrRect& t = image.texels;
     const bool whole = t.left == 0 && t.top == 0 && t.right == float(plan.extent.x) && t.bottom == float(plan.extent.y);
-    const bool levels = plan.levelCount > 1 &&
-        (image.sampling == PrDrawSampling_Mipmap || (image.sampling == PrDrawSampling_Cubic && image.upscale.x == 0));
-    if (image.upscale.x != 0) {
+    const bool levels = plan.levelCount > 1 && image.sampling == PrDrawSampling_Mipmap;
+    if (!whole) {
         ask.region = t;
-        ask.extent = image.upscale;
-        ask.cubic = true;
-    } else {
-        if (!whole) {
-            ask.region = t;
-            ask.extent = PrUVec2{
-                uint32_t(prF32Max(prF32Round(prRectWidth(t)), 1)),
-                uint32_t(prF32Max(prF32Round(prRectHeight(t)), 1)),
-            };
-        }
-        // A copy of straight texels, which the set makes whatever the ask, keeps levels for a paint that reads them.
-        ask.levels = levels;
+        ask.extent = PrUVec2{
+            uint32_t(prF32Max(prF32Round(prRectWidth(t)), 1)),
+            uint32_t(prF32Max(prF32Round(prRectHeight(t)), 1)),
+        };
     }
-    const bool asks =
-        image.upscale.x != 0 || !whole || image.limit > 0 || (levels && plan.alpha == PrTextureAlpha_Straight);
+    // A copy of straight texels, which the set makes whatever the ask, keeps levels for a paint that reads them.
+    ask.levels = levels;
+    const bool asks = !whole || image.limit > 0 || (levels && plan.alpha == PrTextureAlpha_Straight);
     PrTextureView view{
         .texture = plan.texture,
         .format = plan.format,

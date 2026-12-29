@@ -335,19 +335,8 @@ struct Points {
 };
 
 // The filter that a level reads with.
-enum { Filter_Nearest, Filter_Linear, Filter_Cubic };
+enum { Filter_Nearest, Filter_Linear };
 typedef uint8_t Filter;
-
-// Catmull-Rom weights of the four taps around a fraction.
-PR_FORCE_INLINE void cubicWeights(F32x8 t, F32x8 (&w)[4]) {
-    const F32x8 half = F32x8::splat(0.5f);
-    const F32x8 t2 = t * t;
-    const F32x8 t3 = t2 * t;
-    w[0] = (t2 + t2 - t3 - t) * half;
-    w[1] = (F32x8::splat(3) * t3 - F32x8::splat(5) * t2 + F32x8::splat(2)) * half;
-    w[2] = (F32x8::splat(4) * t2 - F32x8::splat(3) * t3 + t) * half;
-    w[3] = (t3 - t2) * half;
-}
 
 // A level of a source and its axes, as its texels' scale places them.
 struct LevelOf {
@@ -623,11 +612,11 @@ void sampleLevel(const Source& s, const LevelOf& at, Filter filter, const Points
     const DrawCpuLevel& texels = *at.texels;
     const Axis& ax = at.ax;
     const Axis& ay = at.ay;
-    const uint32_t taps = filter == Filter_Nearest ? 1 : filter == Filter_Linear ? 2 : 4;
-    alignas(32) int32_t xs[4][kDrawCpuChunk];
-    alignas(32) int32_t ys[4][kDrawCpuChunk];
-    alignas(32) float wx[4][kDrawCpuChunk];
-    alignas(32) float wy[4][kDrawCpuChunk];
+    const uint32_t taps = filter == Filter_Nearest ? 1 : 2;
+    alignas(32) int32_t xs[2][kDrawCpuChunk];
+    alignas(32) int32_t ys[2][kDrawCpuChunk];
+    alignas(32) float fx[kDrawCpuChunk]; // the weights of the second taps, which linear reads alone have
+    alignas(32) float fy[kDrawCpuChunk];
     for (uint32_t h = 0; h < kDrawCpuChunk; h += 8) {
         I32x8 valid = I32x8::load(p.valid + h);
         F32x8 u = place(ax, F32x8::load(p.u + h) * F32x8::splat(s.pointScale.x * scale), valid) + F32x8::splat(s.shift.x * scale);
@@ -640,30 +629,14 @@ void sampleLevel(const Source& s, const LevelOf& at, Filter filter, const Points
         const F32x8 v0 = floor(v);
         const F32x8 fu = u - u0;
         const F32x8 fv = v - v0;
-        F32x8 weightsX[4];
-        F32x8 weightsY[4];
-        F32x8 start = F32x8::splat(0);
-        if (filter == Filter_Nearest) {
-            weightsX[0] = weightsY[0] = F32x8::splat(1);
-        } else if (filter == Filter_Linear) {
-            weightsX[0] = F32x8::splat(1) - fu;
-            weightsX[1] = fu;
-            weightsY[0] = F32x8::splat(1) - fv;
-            weightsY[1] = fv;
-        } else {
-            cubicWeights(fu, weightsX);
-            cubicWeights(fv, weightsY);
-            start = F32x8::splat(-1);
-        }
         for (uint32_t k = 0; k < taps; ++k) {
-            const F32x8 step = start + F32x8::splat(float(k));
+            const F32x8 step = F32x8::splat(float(k));
             select(valid, tapIndex(ax, u0 + step), I32x8::splat(-1)).store(xs[k] + h);
             select(valid, tapIndex(ay, v0 + step), I32x8::splat(-1)).store(ys[k] + h);
-            // Nearest reads weigh nothing, and linear ones by the second tap's weights.
-            if (filter == Filter_Cubic || (filter == Filter_Linear && k == 1)) {
-                weightsX[k].store(wx[k] + h);
-                weightsY[k].store(wy[k] + h);
-            }
+        }
+        if (filter == Filter_Linear) {
+            fu.store(fx + h);
+            fv.store(fy + h);
         }
     }
     // Every tap reads a texel where every point samples and each axis reads one wherever a tap lies.
@@ -684,42 +657,15 @@ void sampleLevel(const Source& s, const LevelOf& at, Filter filter, const Points
         read(0, 0, out);
         return;
     }
-    if (filter == Filter_Linear) {
-        const V fx = drawCpuWeights<L>(Highp::load(wx[1]));
-        const V fy = drawCpuWeights<L>(Highp::load(wy[1]));
-        V c[4][4];
-        read(0, 0, c[0]);
-        read(1, 0, c[1]);
-        read(0, 1, c[2]);
-        read(1, 1, c[3]);
-        for (uint32_t k = 0; k < 4; ++k)
-            out[k] = drawCpuLerp<L>(drawCpuLerp<L>(c[0][k], c[2][k], fy), drawCpuLerp<L>(c[1][k], c[3][k], fy), fx);
-        return;
-    }
-    if constexpr (isSame<L, Highp>) {
-        // The cubic rings past what it read: each channel stays within the taps' range.
-        V low[4];
-        V high[4];
-        for (uint32_t k = 0; k < 4; ++k) {
-            out[k] = Highp::zero();
-            low[k] = Highp::splat(kPrF32Infinity);
-            high[k] = Highp::splat(-kPrF32Infinity);
-        }
-        for (uint32_t j = 0; j < 4; ++j) {
-            for (uint32_t i = 0; i < 4; ++i) {
-                V c[4];
-                read(i, j, c);
-                const V w = Highp::load(wx[i]) * Highp::load(wy[j]);
-                for (uint32_t k = 0; k < 4; ++k) {
-                    out[k] = out[k] + c[k] * w;
-                    low[k] = Highp::least(low[k], c[k]);
-                    high[k] = Highp::most(high[k], c[k]);
-                }
-            }
-        }
-        for (uint32_t k = 0; k < 4; ++k)
-            out[k] = Highp::least(Highp::most(out[k], low[k]), high[k]);
-    }
+    const V wx = drawCpuWeights<L>(Highp::load(fx));
+    const V wy = drawCpuWeights<L>(Highp::load(fy));
+    V c[4][4];
+    read(0, 0, c[0]);
+    read(1, 0, c[1]);
+    read(0, 1, c[2]);
+    read(1, 1, c[3]);
+    for (uint32_t k = 0; k < 4; ++k)
+        out[k] = drawCpuLerp<L>(drawCpuLerp<L>(c[0][k], c[2][k], wy), drawCpuLerp<L>(c[1][k], c[3][k], wy), wx);
 }
 
 // Samples a level of a picture of Y'CbCr: its planes, each as an image is, then converted, since conversion is affine
@@ -785,8 +731,6 @@ void sampleRun(const Source& s, const DrawCpuImage& image, int32_t x, int32_t y,
     Filter filter = Filter_Linear;
     if (s.sampling == PrDrawSampling_Nearest)
         filter = Filter_Nearest;
-    else if (s.sampling == PrDrawSampling_Cubic)
-        filter = Filter_Cubic;
     if (filter == Filter_Linear && image.affine && uniform.taps == 0 && toTexels.a == 1 && toTexels.b == 0 &&
             toTexels.c == 0 && toTexels.d == 1 && toTexels.e == prF32Floor(toTexels.e) &&
             toTexels.f == prF32Floor(toTexels.f)) {
@@ -816,7 +760,7 @@ void sampleRun(const Source& s, const DrawCpuImage& image, int32_t x, int32_t y,
             p.valid[k] = valid ? -1 : 0;
         }
     };
-    const bool direct = shared && uniform.taps <= 1 && filter != Filter_Cubic && s.channels == 0 && !t.planar;
+    const bool direct = shared && uniform.taps <= 1 && s.channels == 0 && !t.planar;
     if (direct) {
         // One level, or two mixed, read alike by every pixel, in the form.
         uint32_t levels[2] = {0, 0};

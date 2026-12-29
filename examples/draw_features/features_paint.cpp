@@ -258,11 +258,8 @@ void images(PrDrawList* list, float width, float height, double) {
     Grid grid{width, height, 4, 3};
     PrRect whole{0, 0, 64, 64};
     // Upscaled by each sampling.
-    PrDrawSampling samplings[] = {
-        PrDrawSampling_Nearest, PrDrawSampling_Linear,
-        PrDrawSampling_Cubic, PrDrawSampling_Mipmap,
-    };
-    for (uint32_t i = 0; i < 4; ++i)
+    PrDrawSampling samplings[] = {PrDrawSampling_Nearest, PrDrawSampling_Linear, PrDrawSampling_Mipmap};
+    for (uint32_t i = 0; i < 3; ++i)
         drawImage(list, card, PrRect{16, 16, 40, 40}, squareIn(grid.at(i, 10), 200), samplings[i], 1);
     // Downscaled: linear aliases where mipmap does not.
     PrRect c = grid.at(4, 10);
@@ -300,8 +297,8 @@ void images(PrDrawList* list, float width, float height, double) {
     const char* captions[] = {
         "nearest",
         "linear",
-        "cubic",
         "mipmap",
+        "",
         "down: linear, mipmap; up 2x",
         "rotated",
         "tinted, half alpha",

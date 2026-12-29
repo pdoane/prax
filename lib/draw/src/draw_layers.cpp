@@ -24,7 +24,6 @@ PrUVec2 drawLayerExtent(PrVec2 extent, PrVec2 scale, uint32_t limit) {
 
 PrDrawImageFill drawImageFillWithin(const PrDrawImageFill* image, PrAffine2 toPixels, PrIRect visible) {
     PrDrawImageFill out = *image;
-    PrDrawSampling kind = PrDrawSampling(image->sampling & PrDrawSamplingFlag_Kind);
     const PrRect& tile = image->tiles.tile;
     PrAffine2 inverse{};
     if (image->source.kind != PrDrawSourceKind_List || prRectIsEmpty(tile) || !prAffine2Invert(toPixels, &inverse))
@@ -35,14 +34,14 @@ PrDrawImageFill drawImageFillWithin(const PrDrawImageFill* image, PrAffine2 toPi
         return out;
     // What the pixels read: their centers, and around them as far as the filter's taps reach, in texels. The kept part
     // reaches a pixel past the pixels, out to whole texels from its copy's corner.
-    float reach = (kind == PrDrawSampling_Cubic ? 1.5f : 0.5f) / scale;
+    float reach = 0.5f / scale;
     PrRect centers{
         float(visible.left) + 0.5f, float(visible.top) + 0.5f, float(visible.right) - 0.5f,
         float(visible.bottom) - 0.5f,
     };
     PrRect reads = prAffine2MapRect(inverse, centers);
     reads = prRectOutset(reads, reach);
-    PrRect within = prAffine2MapRect(inverse, prRectFromIRect(prIRectOutset(visible, kind == PrDrawSampling_Cubic ? 2 : 1)));
+    PrRect within = prAffine2MapRect(inverse, prRectFromIRect(prIRectOutset(visible, 1)));
     // Keeps, along one axis, the part from `lo` to `hi` of the copy of the tile that holds what is read, from `readLo`
     // to `readHi`, and writes the copy's start to `copy`. Returns false if the axis stays whole. A kept part of no
     // length paints nothing. A read that strays into the next copy by rounding alone, by a millionth of a period,

@@ -472,20 +472,19 @@ bool drawStreamGradient(const PrDrawBrush& brush, PrAffine2 fromSurface, PrDrawS
 
 // Returns the sampler that an Image paint reads its image through (kPrDrawStreamSamplers): along each axis, the address
 // mode of its extend, as an executor holds the image's texels alone in a texture of their own; and nearest for Nearest,
-// trilinear and anisotropic for Mipmap of an image of levels, and bilinear for any other, of which Cubic reads a cubic
-// upscale where it magnifies (`upscaled`) and its levels where it has them otherwise.
-uint32_t drawStreamSampler(PrDrawExtend x, PrDrawExtend y, PrDrawSampling kind, uint32_t levelCount, bool upscaled);
+// trilinear and anisotropic for Mipmap, which reads the levels of an image that has them, and bilinear for Linear.
+uint32_t drawStreamSampler(PrDrawExtend x, PrDrawExtend y, PrDrawSampling kind);
 
 // Returns `fromSurface`, which maps the pass's pixels to brush space, then the map of an image paint's tile of brush
 // space to the rectangle from (0, 0) to `to`.
 PrAffine2 drawStreamTileMap(PrAffine2 fromSurface, PrRect tile, PrVec2 to);
 
 // Returns the record of an Image paint that maps the pass's pixels by `m` to the points of its texture, which holds one
-// copy, read through `texture` at `levelCount` levels, of a cubic upscale if `upscaled`, and repeated along each axis
-// as `x` and `y` say: by its sampler (drawStreamSampler), but for copies filtered each on their own (`clamped`), which
-// the record reads of the copy alone (PrDrawStreamSampleRecord::copies).
+// copy, read through `texture`, and repeated along each axis as `x` and `y` say: by its sampler (drawStreamSampler),
+// but for copies filtered each on their own (`clamped`), which the record reads of the copy alone
+// (PrDrawStreamSampleRecord::copies).
 PrDrawStreamSampleRecord drawStreamSample(PrAffine2 m, uint32_t texture, PrDrawExtend x, PrDrawExtend y, bool clamped,
-    PrDrawSampling kind, uint32_t levelCount, bool upscaled);
+    PrDrawSampling kind);
 
 // Writes the record of a clip's shape, a rounded rectangle, to the stream's shapes, and returns its cover.
 PrDrawStreamCoverRef drawStreamClipShape(DrawStream& s, const PrDrawPlanCornerRect& shape, PrAffine2 fromSurface);

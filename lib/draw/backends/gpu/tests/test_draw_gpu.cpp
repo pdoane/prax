@@ -936,9 +936,9 @@ TEST_CASE("draw gpu: an image of Y'CbCr draws as the picture's RGB, in its plane
                         sampling));
             }, &stats);
         };
-        // Nearest samples the planes, and a cubic the resolve, each by the image program. (Filtering the planes differs
+        // Nearest samples the planes, and Mipmap the resolve, each by the image program. (Filtering the planes differs
         // from filtering RGB where the conversion clamps.)
-        const PrDrawSampling samplings[] = {PrDrawSampling_Nearest, PrDrawSampling_Cubic};
+        const PrDrawSampling samplings[] = {PrDrawSampling_Nearest, PrDrawSampling_Mipmap};
         for (PrDrawSampling sampling : samplings) {
             CAPTURE(sampling);
             Array<uint8_t> drawn = draw(PrDrawPlanImage{

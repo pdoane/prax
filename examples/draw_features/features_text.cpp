@@ -480,7 +480,7 @@ void textEffects(PrDrawList* list, float width, float height, double) {
     masked.mask = &mask;
     masked.bounds = photo;
     prDrawPushLayer(list, &masked);
-    drawImage(list, testCard(), PrRect{0, 0, 64, 64}, photo, PrDrawSampling_Cubic, 1);
+    drawImage(list, testCard(), PrRect{0, 0, 64, 64}, photo, PrDrawSampling_Mipmap, 1);
     prDrawPop(list);
     prDrawListRelease(textMask);
 

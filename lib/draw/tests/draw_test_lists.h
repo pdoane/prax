@@ -661,18 +661,6 @@ inline Array<PrFloat16> hdrTexels() {
     return texels;
 }
 
-// Records a list of the 4 by 4 texture, sampled Cubic over 0 to 32 across and 0 to 8 down.
-inline const PrDrawList* recordCubic(const PrTexture* texture) {
-    PrDrawList* list = prDrawListCreate();
-    PrDrawImageDraw image{
-        .source = prDrawSourceTexture(texture, PrRect{0, 0, 4, 4}, 0),
-        .destination = PrRect{0, 0, 32, 8},
-        .sampling = PrDrawSampling_Cubic,
-    };
-    prDrawImage(list, &image, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
-    return prDrawListFreeze(list);
-}
-
 // Records the 4 by 4 texture over 0 to 16 across and 0 to 8 down, and a list of (3, 0.5, 0) over 16 to 32, each filled
 // by an image brush limited to `limit` (PrDrawImageFill::limit).
 inline const PrDrawList* recordLimited(const PrTexture* texture, float limit) {

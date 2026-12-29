@@ -1091,40 +1091,6 @@ TEST_CASE("colors beyond one stay unclamped until a surface stores them") {
     prDrawListRelease(list);
 }
 
-TEST_CASE("cubic sampling stays within the texels that it reads, without clipping a texture beyond one") {
-    CpuRenderer r;
-    Array<PrFloat16> texels = hdrTexels();
-    PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba16F, PrUVec2{4, 4}, PrGpuTextureUsageFlag_Sampled);
-    PrGpuTexture texture{};
-    REQUIRE(prGpuTextureCreate(r.device, &desc, &texture) == PrStatus_Ok);
-    prGpuTextureWrite(r.device, texture, PrIVec2{0, 0},
-        PrPixelView{reinterpret_cast<const uint8_t*>(texels.data()), 4 * sizeof(PrFloat16) * 4, {4, 4}});
-    PrTextureView view = prTextureViewWhole(r.device, texture, PrTextureAlpha_Premultiplied);
-    PrTexture* handle = prTextureCreate(r.device, &view, 0);
-    const PrDrawList* list = recordCubic(handle);
-    const PrUVec2 extent{32, 8};
-    Array<uint8_t> wide = r.render(PrDrawPlay{.list = list}, extent, nullptr, nullptr, PrPixelFormat_RgbaF16);
-    // Within each half, the texels are alike, and the cubic is what they hold.
-    PrColor bright = halfPixel(wide, extent, 2, 4);
-    CHECK(bright.r == doctest::Approx(2).epsilon(0.01));
-    CHECK(bright.a == doctest::Approx(1).epsilon(0.01));
-    PrColor green = halfPixel(wide, extent, 29, 4);
-    CHECK(green.g == doctest::Approx(1).epsilon(0.01));
-    CHECK(green.r == doctest::Approx(0).epsilon(0.01));
-    // Across the edge, no channel rings past the range of the texels.
-    for (uint32_t x = 0; x < extent.x; ++x) {
-        PrColor c = halfPixel(wide, extent, x, 4);
-        CHECK(c.r >= 0);
-        CHECK(c.r <= 2.002f);
-        CHECK(c.g >= 0);
-        CHECK(c.g <= 2.002f);
-        CHECK(c.a == doctest::Approx(1).epsilon(0.01));
-    }
-    prDrawListRelease(list);
-    prTextureRelease(handle);
-    prGpuTextureRelease(r.device, texture);
-}
-
 TEST_CASE("a faded layer renders what its surface would, which an 8-bit surface clips before the layer's opacity") {
     PrDrawList* list = prDrawListCreate();
     // A color past one, and a gradient whose colors are past one, each alone in a layer at half opacity.
