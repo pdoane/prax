@@ -273,7 +273,14 @@ PrStatus prDrawDisplayPrepare(PrDrawDisplay* display, PrDrawFrame* frame, PrGpuC
     if (desc->play != nullptr) {
         // What lies beneath the play is the clear color, which backdrops read.
         PrDrawBeneath beneath{.kind = PrDrawBeneathKind_Color, .color = desc->clear};
-        PrDrawTarget drawn{.extent = desc->extent, .format = format, .commands = commands, .beneath = &beneath};
+        PrDrawTarget drawn{
+            .extent = desc->extent,
+            .format = format,
+            .commands = commands,
+            .beneath = &beneath,
+            .times = desc->times,
+            .timesContext = desc->timesContext,
+        };
         status = prDrawFramePrepare(frame, desc->play, &drawn);
     }
     if (status != PrStatus_Ok || pipeline.id == 0)

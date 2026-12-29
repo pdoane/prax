@@ -70,7 +70,7 @@ void prDrawDisplayDraw(PrDrawDisplay* display, PrGpuPass* pass, PrGpuTexture sou
 // color that the target is cleared to, such as a scene's canvas color. `display` is the display that shows the frame
 // (PrAppDisplay's color), which the frame is mapped to (PrDrawDisplayDesc), with SDR white in the swap chain's values
 // from prGpuSdrWhite. `done`, if not null, is called with `doneContext` once the commands that render the frame are
-// done (prGpuCommandsOnDone).
+// done (prGpuCommandsOnDone). `times`, if not null, takes the GPU's time on the play's prepare (PrDrawTarget).
 typedef struct PrDrawDisplayPresentDesc {
     const PrDrawPlay* PR_NULLABLE play;
     PrUVec2 extent;
@@ -78,6 +78,8 @@ typedef struct PrDrawDisplayPresentDesc {
     PrColorDisplay display;
     PrGpuDoneFn PR_NULLABLE done;
     void* PR_NULLABLE doneContext;
+    PrDrawGpuTimesFn PR_NULLABLE times;
+    void* PR_NULLABLE timesContext;
 } PrDrawDisplayPresentDesc;
 
 // Prepares `desc->play`, if it is not null, with `frame` for a frame of a swap chain that `info` describes, recording

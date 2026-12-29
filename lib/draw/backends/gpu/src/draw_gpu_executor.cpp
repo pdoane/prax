@@ -338,6 +338,15 @@ struct DrawGpuDraw {
     uint64_t pixels;
 };
 
+// What a span of a prepare's work was for: a surface's cause, or kTimedData for the frame's data. A span that holds
+// several surfaces' passes has an entry for each.
+struct DrawGpuTimed {
+    uint32_t span;                  // the index of its time (prGpuCommandsBeginSpan)
+    PrDrawSurfaceCause cause;
+};
+
+constexpr PrDrawSurfaceCause kTimedData = PrDrawSurfaceCause_Count;
+
 struct DrawGpuFrame {
     PrDrawExecutorFrame base;
     DrawGpuExecutor* executor;
@@ -372,6 +381,7 @@ struct DrawGpuFrame {
     RawArray<DrawGpuNeeds> asks;    // the pipelines that it draws with once they compile, and with others until then
     uint64_t drawable;              // the last plan whose pipelines were found to draw, or zero
     PrDrawStats stats;
+    RawArray<DrawGpuTimed> timed;   // the spans of the prepare in hand, while it times its work
 };
 
 struct DrawGpuExecutor {
@@ -2251,6 +2261,58 @@ void describeSurfaces(DrawGpuExecutor* x, DrawGpuFrame* f, const PrDrawPlan* pla
 // ---------------------------------------------------------------------------------------------------------------------
 // The executor's functions
 
+// The spans of a prepare's work, in one allocation with their entries, until the host's function takes their times.
+struct DrawGpuTiming {
+    PrDrawGpuTimesFn times;
+    void* PR_NULLABLE context;
+    uint32_t count;                 // entries, grouped by span
+    uint32_t untimed;               // spans that the device did not time
+    DrawGpuTimed* timed;
+};
+
+// Adds up the times of a prepare's spans by what they were for, and hands them to the host. Called on the device's
+// thread.
+void timingDone(void* PR_NULLABLE context, const PrGpuSpanTime* PR_NULLABLE spans, uint32_t count) {
+    DrawGpuTiming* t = static_cast<DrawGpuTiming*>(context);
+    if (spans == nullptr) {
+        t->times(t->context, nullptr);
+        prMemoryFree(t);
+        return;
+    }
+    PrDrawGpuTimes times{.untimed = t->untimed};
+    for (uint32_t i = 0; i < t->count;) {
+        uint32_t span = t->timed[i].span;
+        uint32_t end = i + 1;
+        while (end < t->count && t->timed[end].span == span)
+            ++end;
+        double share = span < count ? spans[span].share * 1e3 / double(end - i) : 0;
+        for (; i < end; ++i) {
+            PrDrawSurfaceCause cause = t->timed[i].cause;
+            (cause == kTimedData ? times.data : times.surfaces[cause]) += share;
+        }
+    }
+    t->times(t->context, &times);
+    prMemoryFree(t);
+}
+
+// Hands the prepare's spans to the command buffer, for their times once its work is done.
+void timingSubmit(DrawGpuFrame* f, const PrDrawTarget* target, uint32_t untimed) {
+    if (f->timed.count == 0 && untimed == 0)
+        return;
+    size_t bytes = sizeof(DrawGpuTiming) + sizeof(DrawGpuTimed) * f->timed.count;
+    uint8_t* block = static_cast<uint8_t*>(prMemoryAlloc(bytes));
+    DrawGpuTiming* t = reinterpret_cast<DrawGpuTiming*>(block);
+    *t = DrawGpuTiming{
+        .times = target->times,
+        .context = target->timesContext,
+        .count = f->timed.count,
+        .untimed = untimed,
+        .timed = reinterpret_cast<DrawGpuTimed*>(block + sizeof(DrawGpuTiming)),
+    };
+    prMemCopy(t->timed, f->timed.data, sizeof(DrawGpuTimed) * f->timed.count);
+    prGpuCommandsOnSpans(target->commands, timingDone, t);
+}
+
 PrStatus framePrepare(PrDrawExecutorFrame* frame, const PrDrawPlan* plan, const PrDrawTarget* target) {
     DrawGpuFrame* f = reinterpret_cast<DrawGpuFrame*>(frame);
     DrawGpuExecutor* x = f->executor;
@@ -2286,8 +2348,35 @@ PrStatus framePrepare(PrDrawExecutorFrame* frame, const PrDrawPlan* plan, const 
         f->drawable = draws == PrStatus_Ok ? plan->id : 0;
     }
     prGpuCommandsPushGroup(commands, "draw prepare");
+    // Each run of work that one render pass holds is a span, while the host times the prepare: the frame's data, each
+    // copy, and each render pass with the prepasses and mipmaps of its surfaces.
+    bool timing = target->times != nullptr &&
+        (prGpuDeviceInfo(x->base.device).features & PrGpuFeatureFlag_SpanTimestamps) != 0;
+    f->timed.clear();
+    uint32_t untimed = 0;
+    uint32_t span = kPrGpuSpanUntimed;
+    bool spanOpen = false;
+    auto beginSpan = [&](PrDrawSurfaceCause cause) {
+        if (!timing)
+            return;
+        if (!spanOpen) {
+            span = prGpuCommandsBeginSpan(commands);
+            spanOpen = true;
+            untimed += span == kPrGpuSpanUntimed ? 1 : 0;
+        }
+        if (span != kPrGpuSpanUntimed)
+            f->timed.push(DrawGpuTimed{.span = span, .cause = cause});
+    };
+    auto endSpan = [&]() {
+        if (!spanOpen)
+            return;
+        prGpuCommandsEndSpan(commands);
+        spanOpen = false;
+    };
+    beginSpan(kTimedData);
     placeSegments(x, f, commands);
     writeData(x, f, commands);
+    endSpan();
     f->prepared = true;
     bindFrame(x, f, commands);
     // The passes, as the frame's order runs them. Consecutive passes into one shared texture are one render pass.
@@ -2311,10 +2400,14 @@ PrStatus framePrepare(PrDrawExecutorFrame* frame, const PrDrawPlan* plan, const 
         const PrDrawPlanPass& p = plan->passes[i];
         const PrDrawPlanSurface& s = plan->surfaces[p.surface];
         const DrawGpuSurface& g = f->surfaces.data[p.surface];
-        if (open != nullptr && (g.pack == 0 || g.pack != openPack))
+        if (open != nullptr && (g.pack == 0 || g.pack != openPack)) {
             close();
+            endSpan();
+        }
+        beginSpan(s.cause);
         if (p.kind == PrDrawPassKind_Copy) {
             encodeCopy(f, plan, p, commands);
+            endSpan();
             continue;
         }
         if (k >= prepared) {
@@ -2325,8 +2418,11 @@ PrStatus framePrepare(PrDrawExecutorFrame* frame, const PrDrawPlan* plan, const 
             for (uint32_t m = k; m < prepared; ++m)
                 encodePrePasses(x, f, f->passPre.data[f->order.data[m]], f->passPreEnd.data[f->order.data[m]], commands);
         }
-        if (g.texture.id == 0)
+        if (g.texture.id == 0) {
+            if (open == nullptr)
+                endSpan();
             continue;
+        }
         if (open == nullptr) {
             prGpuCommandsTextureBarrier(commands, g.texture, PrGpuSubresources{}, PrGpuAccessFlag_ShaderRead,
                 PrGpuAccessFlag_ColorAttachment);
@@ -2366,9 +2462,14 @@ PrStatus framePrepare(PrDrawExecutorFrame* frame, const PrDrawPlan* plan, const 
             prGpuCommandsGenerateMipmaps(commands, g.texture, PrGpuAccessFlag_FragmentRead);
             bindFrame(x, f, commands);
         }
+        if (open == nullptr)
+            endSpan();
     }
     close();
+    endSpan();
     prGpuCommandsPopGroup(commands);
+    if (timing)
+        timingSubmit(f, target, untimed);
     // The statistics of the executor's work.
     for (uint32_t k = 0; k < kDrawGpuStats; ++k)
         f->stats.pipelines[k].name = PrStringView(statName(k));
@@ -2459,6 +2560,7 @@ void frameDestroy(PrDrawExecutorFrame* frame) {
     f->surfaces.reset();
     f->packs.reset();
     f->order.reset();
+    f->timed.reset();
     f->views.reset();
     f->prePasses.reset();
     f->passPre.reset();

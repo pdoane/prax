@@ -78,6 +78,20 @@ typedef struct PrDrawBeneath {
     void* PR_NULLABLE context;
 } PrDrawBeneath;
 
+// The GPU's time on the work that preparing a frame recorded, in milliseconds, by what the work was for: the spans'
+// shares (PrGpuSpanTime), which split the time during which several spans' work ran between them, so the times add up
+// to at most the command buffer's. The render into the caller's pass is the caller's to time.
+typedef struct PrDrawGpuTimes {
+    double data;                                // placing the frame's data
+    double surfaces[PrDrawSurfaceCause_Count];  // the passes into each cause's surfaces, with the steps that feed them;
+                                                // passes that share a render pass share its time evenly
+    uint32_t untimed;                           // spans of the work that the device did not time (kPrGpuMaxSpans)
+} PrDrawGpuTimes;
+
+// Called once the commands that a prepare recorded into are done, on the thread that a PrGpuSpansFn is called on, with
+// the times of the prepare's work, or with null if the commands were cancelled or the device was lost.
+typedef void (*PrDrawGpuTimesFn)(void* PR_NULLABLE context, const PrDrawGpuTimes* PR_NULLABLE times);
+
 // What a frame renders into. A render blends encoded extended sRGB; an 8-bit target clamps to [0, 1], and an RgbaF16
 // target keeps colors outside it. The renderer maps no colors for a display.
 typedef struct PrDrawTarget {
@@ -88,6 +102,12 @@ typedef struct PrDrawTarget {
     PrGpuCommands* commands;
 
     const PrDrawBeneath* PR_NULLABLE beneath;  // null for transparent
+
+    // Times the prepare's work on the GPU, where the device has PrGpuFeatureFlag_SpanTimestamps: the prepare spans its
+    // work (prGpuCommandsBeginSpan), and `times` takes their times. Null to time nothing. A prepare that records
+    // nothing calls nothing.
+    PrDrawGpuTimesFn PR_NULLABLE times;
+    void* PR_NULLABLE timesContext;
 } PrDrawTarget;
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -41,6 +41,8 @@ struct GpuRender {
     PrGpuTexture texture{};
     PrUVec2 extent;
     PrPixelFormat format;
+    PrDrawGpuTimesFn PR_NULLABLE times = nullptr;   // what the prepares of run() time their work with, if not null
+    void* PR_NULLABLE timesContext = nullptr;
 
     // Renders into a texture of `f`, Rgba8 or RgbaF16, with the executor's reference flags `executorReference`.
     GpuRender(PrGpuDevice* d, PrUVec2 e, PrDrawPlanReferenceFlags reference = 0, PrPixelFormat f = PrPixelFormat_Rgba8,
@@ -69,7 +71,13 @@ struct GpuRender {
     Array<uint8_t> run(const PrDrawPlay& play) {
         PrGpuCommands* commands = nullptr;
         REQUIRE(prGpuCommandsBegin(device, nullptr, &commands));
-        PrDrawTarget target{.extent = extent, .format = format, .commands = commands};
+        PrDrawTarget target{
+            .extent = extent,
+            .format = format,
+            .commands = commands,
+            .times = times,
+            .timesContext = timesContext,
+        };
         REQUIRE(prDrawFramePrepare(frame, &play, &target) == PrStatus_Ok);
         return render(commands);
     }
@@ -564,6 +572,45 @@ TEST_CASE("draw gpu: what draws before a backdrop stays drawn outside the clips 
         CHECK(corner[3] == 255);
         GpuRender snapshots(device, extent, 0, PrPixelFormat_Rgba8, PrDrawGpuReferenceFlag_Snapshots);
         CHECK(differenceOf(pixels, snapshots.run(picture)).worst <= 1);
+    });
+    prDrawPictureRelease(picture);
+    prDrawRecorderDestroy(recorder);
+}
+
+TEST_CASE("draw gpu: a prepare times its work by the causes of its surfaces, within the command buffer's time") {
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    const PrDrawPicture* picture = recordBackdrops(recorder);
+    const PrUVec2 extent{64, 32};
+    onEachTier([&](PrGpuDevice* device) {
+        struct Timed {
+            uint32_t calls = 0;
+            PrDrawGpuTimes times{};
+        } timed;
+        GpuRender gpu(device, extent);
+        gpu.times = [](void* PR_NULLABLE context, const PrDrawGpuTimes* PR_NULLABLE times) {
+            Timed& t = *static_cast<Timed*>(context);
+            ++t.calls;
+            if (times != nullptr)
+                t.times = *times;
+        };
+        gpu.timesContext = &timed;
+        Array<uint8_t> pixels = gpu.run(picture);
+        // The device calls the function on its thread once the work is done, which the run waited for.
+        for (int i = 0; i < 1000 && timed.calls == 0; ++i)
+            prGpuDeviceWaitIdle(device);
+        if ((prGpuDeviceInfo(device).features & PrGpuFeatureFlag_SpanTimestamps) == 0) {
+            CHECK(timed.calls == 0);
+            return;
+        }
+        CHECK(timed.calls == 1);
+        CHECK(timed.times.untimed == 0);
+        CHECK(timed.times.surfaces[PrDrawSurfaceCause_Backdrop] > 0);
+        CHECK(timed.times.surfaces[PrDrawSurfaceCause_Filter] == 0);
+        double total = timed.times.data;
+        for (double ms : timed.times.surfaces)
+            total += ms;
+        // A small frame's offscreen work is well under a frame's time.
+        CHECK(total < 16);
     });
     prDrawPictureRelease(picture);
     prDrawRecorderDestroy(recorder);

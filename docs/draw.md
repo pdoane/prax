@@ -569,6 +569,12 @@ executor's device passes and draws, primitives by pipeline, uploads and the byte
 surfaces. `./dev.sh bench draw`, `pr_shell --draw-stats` and the browser's statistics panel show them, and
 `prDrawPlanDump` prints a frame's plan.
 
+A host that passes `PrDrawTarget::times` learns the GPU's time on what the prepare recorded, by the causes of the
+surfaces that it drew (`PrDrawGpuTimes`), on a device with span timestamps. The prepare makes each run of work that one
+render pass holds a span of the command buffer, and adds up the spans' shares (`PrGpuSpanTime`), so that work that
+runs at once on the GPU is not counted twice. The browser's statistics panel shows them beside the frame's whole GPU
+time, whose rest is the render into the window.
+
 ## GPU integration
 
 - The host owns the device and the passes. Preparing a play (outside any pass, given only the size and the target
