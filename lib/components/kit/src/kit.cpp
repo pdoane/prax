@@ -150,6 +150,7 @@ void KitToneInk::make(const PrKit& kit, PrLayoutColorStyle& color) const {
 
 void KitContainerBox::make(const PrKit&, PrLayoutBoxStyle& box) const {
     box.display = PrLayoutDisplay_Flex;
+    box.boxSizing = PrLayoutBoxSizing_BorderBox;
     kitSetPadding(box, style.padding);
     switch (style.overflow) {
         case PrKitOverflow_Clip:

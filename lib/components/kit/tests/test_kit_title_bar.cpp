@@ -81,15 +81,18 @@ TEST_CASE("a window's root pads its content to the safe area, below its own titl
     KitFixture f;
     PrKitWindow window{};
     f.window = &window;
-    f.safeArea = PrAppInsets{.top = 20, .right = 0, .bottom = 10, .left = 30};
+    f.safeArea = PrAppInsets{.top = 20, .right = 40, .bottom = 10, .left = 30};
     PrLayoutNode inner = kPrLayoutNodeNone;
-    f.build = [&](PrLayoutNode root) { inner = prKitBox(f.kit, root, PrKitBox{}, {}); };
+    PrKitBoxStyle fill{.place = {.flex = PrKitFlex_Fill}};
+    f.build = [&](PrLayoutNode root) { inner = prKitBox(f.kit, root, PrKitBox{}, fill); };
     f.frame();
     f.frame();
     CHECK(f.parts.titleBar == kPrLayoutNodeNone);
     PrRect content = f.bounds(inner);
     CHECK(content.left == 30);
     CHECK(content.top == 20);
+    CHECK(content.right == float(f.kRenderWidth) - 40);
+    CHECK(content.bottom == float(f.kRenderHeight) - 10);
     CHECK(regionsOf(f).isEmpty());
 
     // A custom title bar is at the top, and drags the window. The content fills the rest.
@@ -99,6 +102,8 @@ TEST_CASE("a window's root pads its content to the safe area, below its own titl
     REQUIRE(f.parts.titleBar != kPrLayoutNodeNone);
     CHECK(f.parts.content != f.parts.titleBar);
     CHECK(f.bounds(inner).top >= 28);
+    CHECK(f.bounds(inner).right == float(f.kRenderWidth) - 40);
+    CHECK(f.bounds(inner).bottom == float(f.kRenderHeight) - 10);
     REQUIRE(!regionsOf(f).isEmpty());
     CHECK(regionsOf(f)[0].kind == PrAppTitleBarRegionKind_Drag);
 }
