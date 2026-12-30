@@ -31,14 +31,24 @@ enum : uint8_t {
 };
 typedef uint8_t UiKind;
 
-// The code of the first op of a style, which no caller writes. It holds what the record depends on beside the ops: the
-// element's kind and number of ops in `aux` (kUiHeaderKindBits), and the parent's font and color groups in `a` and `b`,
-// so that two styles compare by their headers first.
-constexpr PrUiOpCode kUiOpHeader = 0xff;
-static_assert(PrUiOpCode_Count <= kUiOpHeader);
+// What an element created under another inherits: a font group and a color group.
+struct Inherited {
+    PrLayoutGroupIndex font;
+    PrLayoutGroupIndex color;
 
-// The low bits of a header's `aux` that hold the element's kind. The bits above them hold the number of ops.
-constexpr uint32_t kUiHeaderKindBits = 2;
+    bool operator==(const Inherited&) const = default;
+};
+
+// What closing an element does for some styles alone, by the ops that ask for it.
+enum : uint8_t {
+    StyleNeed_Place = 1 << 0,       // an op applies at some places among the parent's children, or to the children
+    StyleNeed_ChildRule = 1 << 1,   // an op spaces or divides the children, or applies to them
+    StyleNeed_Transition = 1 << 2,
+    StyleNeed_Context = 1 << 3,     // an op sets the context's state of the element (contextOf)
+    StyleNeed_Scroll = 1 << 4,      // the element scrolls (contextOf)
+    StyleNeed_Selection = 1 << 5,   // an op colors the element's selection
+};
+typedef uint8_t StyleNeeds;
 
 // What a font that the resources made was made of: its size, weight, width, family as an index of the resources'
 // families, slant, language, and the values of its variable axes, in the order that the style set them.
@@ -101,8 +111,15 @@ struct UiResourcesState {
 // and a border's width, color and style on each axis.
 constexpr uint32_t kMaxChildOps = 8;
 
-// A builder's state: its context and tree, its resources, and the text of an element that nothing above sets text for.
-struct UiBuilderState {
+// The cursor or the selection of an element whose style sets none (UiBuilderState::Closed).
+constexpr uint8_t kNotSet = 0xff;
+
+// The rule of a parent that has none (UiBuilderState::Element).
+constexpr uint32_t kNoRule = 0xffffffffu;
+
+// A builder's state, after its head: its context and tree, its resources, and the text of an element that nothing above
+// sets text for.
+struct UiBuilderState : PrUiBuilderHead {
     PrUi* ui;
     PrLayoutTree* tree;
     UiResourcesState* PR_NULLABLE fonts;
@@ -112,27 +129,60 @@ struct UiBuilderState {
 
     bool ending;                    // whether the end of the round's build is deferred (endBuild)
 
-    // The style of an element that the round closed: its node and kind, its place among its parent's children, and its
-    // ops in `closedOps`, header aside, as its build gave them.
+    // An element that a build closed, and what it closed with: the cursor and the selection that its ops set in the
+    // context, or kNotSet; its ops as its build gave them, and those that applied to it at its place, the same ops
+    // unless some apply at some places alone, both ranges of the build's ops; what the element inherited and what it
+    // gives to those under it; its record; and its values that a transition moves, a range of the build's tweens.
     struct Closed {
         PrLayoutNode node;          // none once the element is open again
         UiKind kind;
-        uint32_t index;
+        StyleNeeds needs;           // of the ops that applied
+        PrAppCursor cursor;
+        PrUiUserSelect select;
+        uint32_t index;             // its place among its parent's children
         uint32_t first;
         uint32_t count;
+        uint32_t placedFirst;
+        uint32_t placedCount;
+        uint32_t tweenFirst;
+        uint32_t tweenCount;
+        Inherited inherited;
+        Inherited gives;
+        PrLayoutStyleIndex record;
     };
 
-    // The open element, whose style its setters write, its place among its parent's children, and its style, header
-    // first. `ops` is empty while no element is open.
-    PrLayoutNode open;
-    UiKind openKind;
-    uint32_t openIndex;
-    RawArray<PrUiOp> ops;
+    // A value of an element's style that a transition moves, by its key among the element's: where it moves from and
+    // to, where it is, and when its target last changed. A value at rest has none.
+    struct Tween {
+        uint64_t key;
+        float from;
+        float target;
+        float value;
+        PrClockTime start;
+    };
 
-    // The styles of the elements that the round closed, which an element opened again starts from. The build's end
-    // empties them.
-    RawArray<Closed> closed;
-    RawArray<PrUiOp> closedOps;
+    // The elements that a build closed, and the ops and the tweens of their styles, one element's after another's. The
+    // builder has two: the build in progress, which starts empty, and the one before it, which each element of the
+    // round compares its style with. The tree holds the records of the one before until the round commits.
+    struct Build {
+        RawArray<Closed> closed;
+        RawArray<PrUiOp> ops;
+        RawArray<Tween> tweens;
+    };
+    Build now;
+    Build last;
+
+    // Of the open element (PrUiBuilderHead::open): its parent, what it inherits, and its parent's rule in `childRules`
+    // for its children if that has ops that end their styles, or kNoRule; its place among its parent's children and
+    // whether it is taken to be the last of them; and where its style starts in the build's ops, whose count takes in
+    // its ops once it closes.
+    PrLayoutNode openParent;
+    Inherited openInherits;
+    uint32_t openRule;
+    UiKind openKind;
+    bool openLast;
+    uint32_t openIndex;
+    uint32_t openFirst;
 
     // What the children of an element that the round closed take from its style: from its space and divide ops, the ops
     // that each child after the first starts its style with; and from its ops for its children (PrUiWhere_Children),
@@ -147,29 +197,28 @@ struct UiBuilderState {
     RawArray<ChildRule> childRules;
     RawArray<PrUiOp> tailOps;
 
-    // What the round created under a parent, by the parent's slot: the number of its children and the latest of them,
-    // with the place of its style in `closed` once it closed; the last child that the parent's children had when the
-    // builder last created them, which a child closes as the last if it is, and the place of its style in `closed`; the
-    // parent's rule in `childRules`, if it has one; and whether a child's style has ops for the last child, which the
-    // build's end settles. `build` tells the round's entries from those of earlier rounds; `settling` holds the slots
-    // of the parents to settle.
-    struct Siblings {
-        PrLayoutNode parent;
-        PrLayoutNode last;
-        PrLayoutNode previous;
+    // What the builds hold of a node, by its slot. For an element: its places in the closed elements of the build in
+    // progress and of the one before, or kArrayMissing. For a parent: the number of its children and the latest of
+    // them; the last child that its children had when the builder last created them, which a child closes as the last
+    // if it is; its rule in `childRules`, if it has one; and whether a child's style has ops for the last child, which
+    // the build's end settles. `build` tells the round's entries from those of earlier rounds; `settling` holds the
+    // slots of the parents to settle.
+    struct Element {
+        PrLayoutNode node;
+        PrLayoutNode lastChild;
+        PrLayoutNode previousLast;
         uint32_t build;
-        uint32_t count;
-        uint32_t lastClosed;
-        uint32_t previousClosed;
+        uint32_t closed;
+        uint32_t closedBefore;
+        uint32_t childCount;
         uint32_t rule;
         bool settles;
     };
-    RawArray<Siblings> siblings;
+    RawArray<Element> elements;
     RawArray<uint32_t> settling;
     uint32_t build;
-    uint32_t memoIndex;             // the place of the memo whose root the build opens next among its parent's children
 
-    RawArray<PrUiOp> styled;        // scratch: the ops that style the element that closes, where they apply to it
+    RawArray<PrUiOp> tweened;       // scratch: the style of the element that closes, with the values that move
 
     // The round's path elements, whose content closing them sets, in the color that their style resolves to if they
     // draw in the current color, and the parts of their paths. The build's end empties them.
@@ -181,35 +230,9 @@ struct UiBuilderState {
     };
     RawArray<PathElement> paths;
     RawArray<PrLayoutPathPart> pathParts;
-
-    // The elements whose transitions run, and those under them that inherit a text color that moves, with the ops that
-    // the last build of each gave it in `transitionOps`, header aside. The end of each round's build styles them again
-    // from their ops at the round's time, so that a round that keeps them unbuilt still moves them, and forgets each
-    // once it rests where its ops put it.
-    struct Transitioning {
-        PrLayoutNode node;
-        UiKind kind;
-        uint32_t first;
-        uint32_t count;
-        bool currentColor;          // a path element whose path is in the current color, which its record gives
-        bool inherits;              // its text color moves, which the elements under it inherit
-    };
-    RawArray<Transitioning> transitions;
-    RawArray<PrUiOp> transitionOps;
-    RawArray<Transitioning> nextTransitions; // scratch: moveTransitions
-    RawArray<PrUiOp> nextTransitionOps;
-
-    // The root of the memo that the builder built last.
-    PrLayoutNode built;
-
-    // The builder's handle, which a memo's build takes.
-    PrUiBuilder* handle;
 };
 
 namespace {
-
-// The identity of an element's style in the context's record cache, and the owner of the tweens of its transitions.
-constexpr char kStyleType = 0;
 
 // The easing of a transition without an ease op.
 constexpr PrLayoutEasing kTransitionEasing{
@@ -284,12 +307,6 @@ uint32_t filtersOf(const FilterOrder* order, const float* amounts, uint32_t coun
     return written;
 }
 
-// What an element inherits from the node that it is created under: its text's font and color groups.
-struct Inherited {
-    PrLayoutGroupIndex font;
-    PrLayoutGroupIndex color;
-};
-
 // How the open element's style transitions: the properties that move, and how they move.
 struct Transition {
     PrUiTransitionFlags properties;     // none for a style that does not transition
@@ -297,26 +314,6 @@ struct Transition {
     float delay;                        // milliseconds
     PrLayoutEasing easing;
 };
-
-// The identity of the builder's state on a memo's root.
-constexpr char kMemoOwner = 0;
-
-// What the builder keeps on a memo's root: the ops of the root's style that its last build gave it, which a call on a
-// kept root starts from.
-struct MemoRoot {
-    UiKind kind;
-    uint32_t opCount;
-    PrUiOp* PR_NULLABLE ops;
-};
-
-void destroyMemoRoot(void* data) {
-    prMemoryFree(static_cast<MemoRoot*>(data)->ops);
-}
-
-MemoRoot& memoRootOf(UiBuilderState& b, PrLayoutNode node) {
-    void* data = prUiStateWithDestroy(b.ui, node, &kMemoOwner, 0, uint32_t(sizeof(MemoRoot)), destroyMemoRoot);
-    return *static_cast<MemoRoot*>(data);
-}
 
 PrLayoutLength lengthOf(const PrUiOp& op) {
     return PrLayoutLength{op.a};
@@ -472,17 +469,6 @@ const UiFontKey& keyFor(const UiBuilderState& b, PrTextFont* PR_NULLABLE font) {
             return b.fonts->made.data[i].key;
     }
     return b.defaultKey;
-}
-
-// Returns what an element created under `node` inherits: the groups of the node's record, which may be another
-// library's, or the builder's defaults at the root and for a group that the node leaves at layout's default.
-Inherited inheritedFrom(const UiBuilderState& b, PrLayoutNode node) {
-    if (node == kPrLayoutNodeNone)
-        return Inherited{.font = b.defaultFont, .color = b.defaultColor};
-    PrLayoutStyle record = prLayoutStyleRecord(b.tree, prLayoutTreeFrameStyle(b.tree, node));
-    PrLayoutGroupIndex font = record.groups[PrLayoutGroup_Font];
-    PrLayoutGroupIndex color = record.groups[PrLayoutGroup_Color];
-    return Inherited{.font = font != 0 ? font : b.defaultFont, .color = color != 0 ? color : b.defaultColor};
 }
 
 // The glyphs of numbers that a style chooses, packed as UiFeatureKey::numeric's bits: ordinal markers, a slashed zero,
@@ -646,52 +632,50 @@ Tweened tweenedOf(PrUiOpCode code) {
     }
 }
 
-// Returns the op of `code` that comes `nth` among the ops of its code in `ops`, of which there are `count`, header
-// aside, or null.
+// Returns the op of `code` that comes `nth` among the ops of its code in the `count` ops at `ops`, or null.
 const PrUiOp* PR_NULLABLE nthOp(const PrUiOp* PR_NULLABLE ops, uint32_t count, PrUiOpCode code, uint32_t nth) {
-    for (uint32_t i = 1; ops != nullptr && i < count; ++i) {
+    for (uint32_t i = 0; i < count; ++i) {
         if (ops[i].code == code && nth-- == 0)
             return &ops[i];
     }
     return nullptr;
 }
 
-// A value of an element's style that a transition moves, kept on the element under its key: where it moves from and to,
-// where it is, and when its target last changed.
-struct StyleTween {
-    float from;
-    float target;
-    float value;
-    PrClockTime start;
-    bool started;
-};
-
 // Moves the value of the open element's style under `key` toward `target`, over `duration` milliseconds from `delay`
-// milliseconds after the target last changed, along `easing`, and returns its value at the round's time. Its first
-// value is `from`, if it has one and the value moves, and else the target. A value that moves asks for the next frame,
-// in which the builder moves it again whether or not the build runs (moveTransitions), so the build reads no time.
-float styleTween(UiBuilderState& b, uint64_t key, float target, const float* PR_NULLABLE from, double duration,
-        double delay, const PrLayoutEasing& easing) {
-    StyleTween& t = *static_cast<StyleTween*>(prUiState(b.ui, b.open, &kStyleType, key, uint32_t(sizeof(StyleTween))));
-    PrClockTime now = prUiCurrentRound(b.ui)->time;
-    if (duration <= 0 || (!t.started && from == nullptr)) {
-        t = StyleTween{.from = target, .target = target, .value = target, .start = now, .started = true};
+// milliseconds after the target last changed, along `easing`, and returns its value at the round's time. It moves on
+// from where it was if `was`, the element in the build before, was moving it. Otherwise it starts at `from`, where it
+// was at rest, or at its target without one. A value that moves is one of the build's tweens, and asks for the next
+// frame.
+float styleTween(UiBuilderState& b, const UiBuilderState::Closed* PR_NULLABLE was, uint64_t key, float target,
+        const float* PR_NULLABLE from, double duration, double delay, const PrLayoutEasing& easing) {
+    if (duration <= 0)
         return target;
+    PrClockTime now = prUiCurrentRound(b.ui)->time;
+    const UiBuilderState::Tween* moving = nullptr;
+    for (uint32_t i = 0; was != nullptr && i < was->tweenCount && moving == nullptr; ++i) {
+        const UiBuilderState::Tween& t = b.last.tweens.data[was->tweenFirst + i];
+        if (t.key == key)
+            moving = &t;
     }
-    if (!t.started)
-        t = StyleTween{.from = *from, .target = *from, .value = *from, .start = now, .started = true};
-    if (t.target != target) {
-        t.from = t.value;
-        t.target = target;
-        t.start = now;
+    UiBuilderState::Tween t{};
+    if (moving != nullptr) {
+        t = *moving;
+        if (t.target != target) {
+            t.from = t.value;
+            t.target = target;
+            t.start = now;
+        }
+    } else if (from != nullptr) {
+        t = UiBuilderState::Tween{.key = key, .from = *from, .target = target, .value = *from, .start = now};
+    } else {
+        return target;
     }
     double progress = (now - t.start - delay) / duration;
-    if (progress >= 1 || t.from == target) {
-        t.value = target;
+    if (progress >= 1 || t.from == target)
         return target;
-    }
     double eased = prLayoutEase(&easing, progress < 0 ? 0 : progress, false);
     t.value = float(double(t.from) + (double(target) - double(t.from)) * eased);
+    b.now.tweens.push(t);
     prUiRequestFrame(b.ui);
     return t.value;
 }
@@ -727,30 +711,34 @@ bool readsLast(const PrUiOp* PR_NULLABLE ops, uint32_t count) {
     return false;
 }
 
-// Moves each value of the open element's style that `transition` moves toward its target, in place. Each value's tween
-// is keyed by its op's place among the style's ops of its code, so that a style with the same ops in each round tweens
-// each value on its own. A value that starts to move moves from the one that `before` held, the style that the element
-// had at the last frame, of `beforeCount` ops, as a CSS transition moves from the before-change style; without one, it
-// starts at its target.
-void tweenOps(UiBuilderState& b, const Transition& transition, const PrUiOp* PR_NULLABLE before, uint32_t beforeCount) {
+// Moves each value of `ops`, the open element's style of `count` ops, that `transition` moves toward its target, in
+// place. Each value is keyed by its op's place among the style's ops of its code, so that a style with the same ops in
+// each round moves each value on its own. A value that starts to move moves from the one that the style of `was`, the
+// element in the build before, gave it, as a CSS transition moves from the before-change style. An op whose value is at
+// rest stays as it is.
+void tweenOps(UiBuilderState& b, PrUiOp* ops, uint32_t count, const Transition& transition,
+        const UiBuilderState::Closed* PR_NULLABLE was) {
+    const PrUiOp* before = was != nullptr ? b.last.ops.data + was->placedFirst : nullptr;
+    uint32_t beforeCount = was != nullptr ? was->placedCount : 0;
     uint8_t seen[PrUiOpCode_Count] = {};
     double duration = double(transition.duration);
     double delay = double(transition.delay);
-    // Tweens a value under `key`, from the value that `from` gives where the style had one, and else from its target.
-    auto tween = [&](uint64_t key, float target, const PrUiOp* PR_NULLABLE was, auto from) {
-        if (was == nullptr)
-            return styleTween(b, key, target, nullptr, duration, delay, transition.easing);
-        float start = from(*was);
-        return styleTween(b, key, target, &start, duration, delay, transition.easing);
+    // Moves a value under `key`, from the value that `from` gives of `prior`, the op that gave it before, if any.
+    auto tween = [&](uint64_t key, float target, const PrUiOp* PR_NULLABLE prior, auto from) {
+        if (prior == nullptr)
+            return styleTween(b, was, key, target, nullptr, duration, delay, transition.easing);
+        float start = from(*prior);
+        return styleTween(b, was, key, target, &start, duration, delay, transition.easing);
     };
-    for (uint32_t i = 1; i < b.ops.count; ++i) {
-        PrUiOp& op = b.ops.data[i];
+    for (uint32_t i = 0; i < count; ++i) {
+        PrUiOp op = ops[i];
         Tweened tweened = tweenedOf(op.code);
         if ((tweened.property & transition.properties) == 0 || forLast(op.where))
             continue;
         uint32_t nth = seen[op.code]++;
         uint64_t key = (uint64_t(op.code) << 16) | (uint64_t(nth) << 4);
-        const PrUiOp* was = nthOp(before, beforeCount, PrUiOpCode(op.code), nth);
+        const PrUiOp* prior = nthOp(before, beforeCount, PrUiOpCode(op.code), nth);
+        uint32_t moving = b.now.tweens.count;
         switch (tweened.kind) {
             case TweenKind_Length: {
                 // A length moves in its own kind: px and percentages each have a tween, so that a change of kind, which
@@ -758,7 +746,7 @@ void tweenOps(UiBuilderState& b, const Transition& transition, const PrUiOp* PR_
                 uint32_t word = op.a;
                 PrLayoutWordKind kind = prLayoutWordKind(word);
                 // A value before of another kind has nothing to move from.
-                const PrUiOp* same = was != nullptr && prLayoutWordKind(was->a) == kind ? was : nullptr;
+                const PrUiOp* same = prior != nullptr && prLayoutWordKind(prior->a) == kind ? prior : nullptr;
                 if (kind == PrLayoutWordKind_Px) {
                     float px = tween(key, prLayoutUnitToPx(prLayoutWordPxValue(word)), same,
                         [](const PrUiOp& o) { return prLayoutUnitToPx(prLayoutWordPxValue(o.a)); });
@@ -782,7 +770,7 @@ void tweenOps(UiBuilderState& b, const Transition& transition, const PrUiOp* PR_
                 float channels[4] = {};
                 for (uint32_t c = 0; c < 4; ++c) {
                     channels[c] =
-                        tween(key | c, premultiplied(op, c), was, [&](const PrUiOp& o) { return premultiplied(o, c); });
+                        tween(key | c, premultiplied(op, c), prior, [&](const PrUiOp& o) { return premultiplied(o, c); });
                 }
                 float alpha = channels[3];
                 float unmultiply = alpha > 0 ? 1 / alpha : 0;
@@ -792,22 +780,24 @@ void tweenOps(UiBuilderState& b, const Transition& transition, const PrUiOp* PR_
             }
             case TweenKind_Floats:
                 op.b = bitCast<uint32_t>(
-                    tween(key | 1, secondFloatOf(op), was, [](const PrUiOp& o) { return secondFloatOf(o); }));
-                op.a = bitCast<uint32_t>(tween(key, floatOf(op), was, [](const PrUiOp& o) { return floatOf(o); }));
+                    tween(key | 1, secondFloatOf(op), prior, [](const PrUiOp& o) { return secondFloatOf(o); }));
+                op.a = bitCast<uint32_t>(tween(key, floatOf(op), prior, [](const PrUiOp& o) { return floatOf(o); }));
                 break;
             case TweenKind_Float:
-                op.a = bitCast<uint32_t>(tween(key, floatOf(op), was, [](const PrUiOp& o) { return floatOf(o); }));
+                op.a = bitCast<uint32_t>(tween(key, floatOf(op), prior, [](const PrUiOp& o) { return floatOf(o); }));
                 break;
             case TweenKind_None: break;
         }
+        if (b.now.tweens.count != moving)
+            ops[i] = op;
     }
 }
 
-// Returns how the open element's style transitions, from its transition ops wherever they stand.
-Transition transitionOf(const UiBuilderState& b) {
+// Returns how a style of the `count` ops at `ops` transitions, from its transition ops wherever they stand.
+Transition transitionOf(const PrUiOp* ops, uint32_t count) {
     Transition transition{.duration = 150, .easing = kTransitionEasing};
-    for (uint32_t i = 1; i < b.ops.count; ++i) {
-        const PrUiOp& op = b.ops.data[i];
+    for (uint32_t i = 0; i < count; ++i) {
+        const PrUiOp& op = ops[i];
         switch (op.code) {
             case PrUiOpCode_TransitionProperty: transition.properties = PrUiTransitionFlags(op.a); break;
             case PrUiOpCode_TransitionDuration: transition.duration = floatOf(op); break;
@@ -1032,31 +1022,8 @@ uint32_t paintingLayers(Layers& layers, PrLayoutBackgroundLayer* out) {
     return count;
 }
 
-// Returns the record of the open element's style under `inherited`: the memo's, if the last frame made the same style
-// at this place in the round, or one made from the style's ops. An element that the round styles again after its build
-// is at no place in the round, and is not `placed`: its record is made from its ops.
-PrLayoutStyleIndex recordOf(UiBuilderState& b, const Inherited& inherited, const Transition& transition, bool placed = true) {
-    b.ops.data[0] = PrUiOp{
-        .code = kUiOpHeader,
-        .aux = uint16_t(b.openKind | b.ops.count << kUiHeaderKindBits),
-        .a = inherited.font,
-        .b = inherited.color,
-    };
-    PrLayoutStyleIndex kept = 0;
-    const void* found = placed ? prUiRecordFind(b.ui, &kStyleType, &b, &kept) : nullptr;
-    // A transition moves the values from those of the style at this place in the last frame, which it held then.
-    if (transition.properties != 0) {
-        const PrUiOp* before = static_cast<const PrUiOp*>(found);
-        uint32_t beforeCount = before != nullptr ? uint32_t(before[0].aux >> kUiHeaderKindBits) : 0;
-        tweenOps(b, transition, before, beforeCount);
-    }
-    const PrUiOp* ops = b.ops.data;
-    uint32_t count = b.ops.count;
-    uint32_t bytes = uint32_t(sizeof(PrUiOp) * count);
-    // The kept style is as long as its header says, so the rest compares once the headers match.
-    if (found != nullptr && prMemEquals(found, ops, sizeof(PrUiOp)) && prMemEquals(found, ops, bytes))
-        return kept;
-
+// Returns the record of the style of the `count` ops at `ops` for the open element, under `inherited`.
+PrLayoutStyleIndex recordOf(UiBuilderState& b, const PrUiOp* ops, uint32_t count, const Inherited& inherited) {
     PrLayoutBoxStyle box = prLayoutBoxStyleDefault();
     box.display = b.openKind == UiKind_Span ? PrLayoutDisplay_Inline : PrLayoutDisplay_Block;
     box.boxSizing = PrLayoutBoxSizing_BorderBox;
@@ -1161,7 +1128,7 @@ PrLayoutStyleIndex recordOf(UiBuilderState& b, const Inherited& inherited, const
     // The style's direction, which resolves the sides and corners named for the axes: its own, or the one it inherits.
     bool rtl = false;
     bool directionSet = false;
-    for (uint32_t i = count; i-- > 1;) {
+    for (uint32_t i = count; i-- > 0;) {
         if (ops[i].code == PrUiOpCode_Direction) {
             rtl = ops[i].a == PrTextDirection_Rtl;
             directionSet = true;
@@ -1171,7 +1138,7 @@ PrLayoutStyleIndex recordOf(UiBuilderState& b, const Inherited& inherited, const
     if (!directionSet)
         rtl = prLayoutFontStyleRecord(b.tree, inherited.font).direction == PrTextDirection_Rtl;
 
-    for (uint32_t i = 1; i < count; ++i) {
+    for (uint32_t i = 0; i < count; ++i) {
         const PrUiOp& op = ops[i];
         switch (op.code) {
             // Layout
@@ -1759,8 +1726,8 @@ PrLayoutStyleIndex recordOf(UiBuilderState& b, const Inherited& inherited, const
                 scrollSet = true;
                 break;
             case PrUiOpCode_WillChange: effect.layer = op.a != 0; effectSet = true; break;
-            // The context holds the cursor, what the user may select and the color of the selection (closeAs), and a
-            // text input reads its colors from its ops (prUiBuilderEdit).
+            // The context holds the cursor, what the user may select and the color of the selection (closeElement), and
+            // a text input reads its colors from its ops (prUiBuilderEdit).
             case PrUiOpCode_UserSelect:
             case PrUiOpCode_Cursor:
             case PrUiOpCode_CaretColor:
@@ -1890,92 +1857,120 @@ PrLayoutStyleIndex recordOf(UiBuilderState& b, const Inherited& inherited, const
         record.groups[PrLayoutGroup_Font] = inherited.font;
     }
     record.groups[PrLayoutGroup_Color] = colorRead ? prLayoutColorStyleIntern(b.tree, &color) : inherited.color;
-    PrLayoutStyleIndex style = prLayoutStyleIntern(b.tree, &record);
-    if (!placed)
-        return style;
-    PrUiPart part{.type = &kStyleType, .owner = &b, .bytes = ops, .size = bytes};
-    return prUiRecordStore(b.ui, &part, style, 0);
+    return prLayoutStyleIntern(b.tree, &record);
 }
 
-// The rule of a parent that has none (UiBuilderState::Siblings).
-constexpr uint32_t kNoRule = 0xffffffffu;
-
-// Returns what the round created under `parent`, which is nothing at the round's start.
-UiBuilderState::Siblings& siblingsOf(UiBuilderState& b, PrLayoutNode parent) {
-    uint32_t slot = prLayoutNodeSlot(parent);
-    if (slot >= b.siblings.count) {
-        uint32_t count = b.siblings.count;
-        b.siblings.resize(prLayoutTreeSlotCount(b.tree));
-        prMemZero(b.siblings.data + count, (b.siblings.count - count) * sizeof(UiBuilderState::Siblings));
+// Returns what the builds hold of `node`, which is nothing of the round at its start.
+UiBuilderState::Element& elementOf(UiBuilderState& b, PrLayoutNode node) {
+    uint32_t slot = prLayoutNodeSlot(node);
+    if (slot >= b.elements.count) {
+        uint32_t count = b.elements.count;
+        b.elements.resize(prLayoutTreeSlotCount(b.tree));
+        prMemZero(b.elements.data + count, (b.elements.count - count) * sizeof(UiBuilderState::Element));
     }
-    UiBuilderState::Siblings& siblings = b.siblings.data[slot];
-    if (siblings.build != b.build || siblings.parent != parent) {
-        siblings = UiBuilderState::Siblings{
-            .parent = parent,
-            .last = kPrLayoutNodeNone,
-            .previous = siblings.parent == parent ? siblings.last : kPrLayoutNodeNone,
+    UiBuilderState::Element& e = b.elements.data[slot];
+    if (e.build != b.build || e.node != node) {
+        bool same = e.node == node;
+        e = UiBuilderState::Element{
+            .node = node,
+            .lastChild = kPrLayoutNodeNone,
+            .previousLast = same ? e.lastChild : kPrLayoutNodeNone,
             .build = b.build,
-            .lastClosed = kArrayMissing,
-            .previousClosed = kArrayMissing,
+            .closed = kArrayMissing,
+            .closedBefore = same && e.build + 1 == b.build ? e.closed : kArrayMissing,
             .rule = kNoRule,
         };
     }
-    return siblings;
+    return e;
 }
 
-// Counts a child of `parent` among the parent's children, writing its place among them to `index`, and returns the
-// number of the ops that it takes for the space and the divide between it and the child before it, which it writes to
-// `out`.
-uint32_t childOps(UiBuilderState& b, PrLayoutNode parent, PrUiOp* out, uint32_t* index) {
-    *index = 0;
-    if (parent == kPrLayoutNodeNone)
-        return 0;
-    UiBuilderState::Siblings& siblings = siblingsOf(b, parent);
-    *index = siblings.count++;
-    if (*index == 0 || siblings.rule == kNoRule)
-        return 0;
-    const UiBuilderState::ChildRule& rule = b.childRules.data[siblings.rule];
-    prMemCopy(out, rule.ops, rule.opCount * sizeof(PrUiOp));
-    return rule.opCount;
+// Returns what an element created under `node` inherits: what the node gives if the build closed it, or else the groups
+// of its record, which is another library's, or the builder's defaults at the root and for a group that the node leaves
+// at layout's default.
+Inherited inheritedFrom(UiBuilderState& b, const UiBuilderState::Element* PR_NULLABLE parent) {
+    if (parent == nullptr)
+        return Inherited{.font = b.defaultFont, .color = b.defaultColor};
+    if (parent->closed != kArrayMissing)
+        return b.now.closed.data[parent->closed].gives;
+    PrLayoutStyle record = prLayoutStyleRecord(b.tree, prLayoutTreeFrameStyle(b.tree, parent->node));
+    PrLayoutGroupIndex font = record.groups[PrLayoutGroup_Font];
+    PrLayoutGroupIndex color = record.groups[PrLayoutGroup_Color];
+    return Inherited{.font = font != 0 ? font : b.defaultFont, .color = color != 0 ? color : b.defaultColor};
 }
 
 // Returns the rule that the children of `parent` take, or null if they take none.
 const UiBuilderState::ChildRule* PR_NULLABLE ruleOf(UiBuilderState& b, PrLayoutNode parent) {
     if (parent == kPrLayoutNodeNone)
         return nullptr;
-    uint32_t rule = siblingsOf(b, parent).rule;
+    uint32_t rule = elementOf(b, parent).rule;
     return rule != kNoRule ? &b.childRules.data[rule] : nullptr;
 }
 
-// Styles the open element where it is: keeps of its ops, which its build gave it, those that apply to it at
-// `b.openIndex` among the children of `parent`, the last of them if `last`, and adds the ops of the parent's rule for
-// its children that apply to it, after its own, which they override. The ops in `b.styled` are the style's, header
-// aside. Returns whether an op waits on whether the element is the last child.
-bool placeOps(UiBuilderState& b, PrLayoutNode parent, bool last) {
-    b.styled.clear();
+// Returns what an op of `code` needs, wherever it applies.
+constexpr StyleNeeds needOf(uint32_t code) {
+    switch (code) {
+        case PrUiOpCode_SpaceX:
+        case PrUiOpCode_SpaceY:
+        case PrUiOpCode_DivideX:
+        case PrUiOpCode_DivideY: return StyleNeed_ChildRule;
+        case PrUiOpCode_TransitionProperty: return StyleNeed_Transition;
+        case PrUiOpCode_OverflowX:
+        case PrUiOpCode_OverflowY:
+        case PrUiOpCode_Cursor:
+        case PrUiOpCode_UserSelect: return StyleNeed_Context;
+        case PrUiOpCode_SelectionColor: return StyleNeed_Context | StyleNeed_Selection;
+        default: return 0;
+    }
+}
+
+// Returns what the `count` ops at `ops` need.
+StyleNeeds needsOf(const PrUiOp* PR_NULLABLE ops, uint32_t count) {
+    static constexpr struct Table {
+        StyleNeeds needs[PrUiOpCode_Count] = {};
+
+        constexpr Table() {
+            for (uint32_t code = 0; code < PrUiOpCode_Count; ++code)
+                needs[code] = needOf(code);
+        }
+    } kTable;
+    StyleNeeds needs = 0;
+    PrUiWhere where = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        needs |= kTable.needs[ops[i].code];
+        where |= ops[i].where;
+    }
+    if (where != PrUiWhere_Always)
+        needs |= StyleNeed_Place;
+    if ((where & PrUiWhere_Children) != 0)
+        needs |= StyleNeed_ChildRule;
+    return needs;
+}
+
+// Appends to the build's ops the style that the open element has where it is: those of its own ops, the `count` from
+// the start of its style, that apply to it at its place among its parent's children, then those of `rule`, its parent's
+// for its children, that do, which override its own. Returns whether an op waits on whether the element is the last
+// child.
+bool placeOps(UiBuilderState& b, uint32_t count, const UiBuilderState::ChildRule* PR_NULLABLE rule) {
     bool waits = false;
-    auto keep = [&](const PrUiOp& op) {
+    auto keep = [&](PrUiOp op) {
         waits = waits || forLast(op.where);
-        if (applies(op.where, b.openIndex, last))
-            b.styled.push(op);
+        if (applies(op.where, b.openIndex, b.openLast))
+            b.now.ops.push(op);
     };
-    for (uint32_t i = 1; i < b.ops.count; ++i) {
-        if ((b.ops.data[i].where & PrUiWhere_Children) == 0)
-            keep(b.ops.data[i]);
+    for (uint32_t i = 0; i < count; ++i) {
+        PrUiOp op = b.now.ops.data[b.openFirst + i];
+        if ((op.where & PrUiWhere_Children) == 0)
+            keep(op);
     }
-    if (const UiBuilderState::ChildRule* rule = ruleOf(b, parent)) {
-        for (uint32_t i = 0; i < rule->tailCount; ++i)
-            keep(b.tailOps.data[rule->tailFirst + i]);
-    }
-    b.ops.resize(1);
-    b.ops.append(b.styled.data, b.styled.count);
+    for (uint32_t i = 0; rule != nullptr && i < rule->tailCount; ++i)
+        keep(b.tailOps.data[rule->tailFirst + i]);
     return waits;
 }
 
-// Keeps what the children of the open element take from its style, for the round's children of it that follow: from its
-// space and divide ops, and from those of the `count` ops at `given`, which its build gave it, that are for its
-// children.
-void keepChildRule(UiBuilderState& b, const PrUiOp* given, uint32_t count) {
+// Keeps what the children of the open element take from its style, for the round's children of it that follow: from the
+// space and divide ops of its style where it is, the `count` ops at `ops`, and from those of the `given` ops that its
+// build gave it that are for its children.
+void keepChildRule(UiBuilderState& b, const PrUiOp* ops, uint32_t count, uint32_t given) {
     PrLayoutLength space[2] = {prLayoutLengthPx(0), prLayoutLengthPx(0)};
     float divide[2] = {0, 0};
     bool spaced[2] = {false, false};
@@ -1984,8 +1979,8 @@ void keepChildRule(UiBuilderState& b, const PrUiOp* given, uint32_t count) {
     bool colorSet = false;
     PrDrawBorderStyle divideStyle = PrDrawBorderStyle_Solid;
     bool styleSet = false;
-    for (uint32_t i = 1; i < b.ops.count; ++i) {
-        const PrUiOp& op = b.ops.data[i];
+    for (uint32_t i = 0; i < count; ++i) {
+        const PrUiOp& op = ops[i];
         switch (op.code) {
             case PrUiOpCode_SpaceX:
             case PrUiOpCode_SpaceY:
@@ -2020,25 +2015,25 @@ void keepChildRule(UiBuilderState& b, const PrUiOp* given, uint32_t count) {
     }
     PR_ASSERT(rule.opCount <= kMaxChildOps);
     rule.tailFirst = b.tailOps.count;
-    for (uint32_t i = 0; i < count; ++i) {
-        PrUiOp op = given[i];
+    for (uint32_t i = 0; i < given; ++i) {
+        PrUiOp op = b.now.ops.data[b.openFirst + i];
         if ((op.where & PrUiWhere_Children) == 0)
             continue;
         op.where = PrUiWhere(op.where & ~PrUiWhere_Children);
         b.tailOps.push(op);
         ++rule.tailCount;
     }
-    UiBuilderState::Siblings& siblings = siblingsOf(b, b.open);
-    if (siblings.rule != kNoRule) {
-        b.childRules.data[siblings.rule] = rule;
+    UiBuilderState::Element& element = elementOf(b, b.open);
+    if (element.rule != kNoRule) {
+        b.childRules.data[element.rule] = rule;
     } else if (rule.opCount != 0 || rule.tailCount != 0) {
-        siblings.rule = b.childRules.count;
+        element.rule = b.childRules.count;
         b.childRules.push(rule);
     }
 }
 
-// Sets the content of the open element, a path element, in the color that its record resolves to if its path is in the
-// current color.
+// Sets the content of the open element, a replaced one, if it is a path element, in the color that its record resolves
+// to if its path is in the current color.
 void setPathContent(UiBuilderState& b, PrLayoutStyleIndex record) {
     for (uint32_t i = b.paths.count; i-- > 0;) {
         const UiBuilderState::PathElement& element = b.paths.data[i];
@@ -2057,306 +2052,258 @@ void setPathContent(UiBuilderState& b, PrLayoutStyleIndex record) {
     }
 }
 
-// Returns true if the open element's path is in the current color.
-bool inCurrentColor(const UiBuilderState& b) {
-    for (uint32_t i = b.paths.count; i-- > 0;) {
-        if (b.paths.data[i].node == b.open)
-            return b.paths.data[i].currentColor;
-    }
-    return false;
-}
-
-// Gives the open element's path the color of `record`, for an element whose path is in the current color: the path that
-// the round gave it, or the one that it kept.
-void setCurrentColor(UiBuilderState& b, PrLayoutStyleIndex record) {
-    for (uint32_t i = b.paths.count; i-- > 0;) {
-        if (b.paths.data[i].node == b.open) {
-            setPathContent(b, record);
-            return;
-        }
-    }
-    PrLayoutContent content = prLayoutNodeContent(b.tree, b.open);
-    if (content.kind != PrLayoutContentKind_Path)
-        return;
-    PrLayoutGroupIndex color = prLayoutStyleRecord(b.tree, record).groups[PrLayoutGroup_Color];
-    content.path.color = prLayoutColorStyleRecord(b.tree, color).color;
-    prLayoutTreeFrameSetContent(b.tree, b.open, &content);
-}
-
-// Returns true if the open element's style, as its transition moved it, differs from `target`, the ops that its build
-// gave it, header aside, and writes whether its text color differs to `text`.
-bool moved(const UiBuilderState& b, const PrUiOp* target, bool* text) {
-    bool any = false;
-    *text = false;
-    for (uint32_t i = 1; i < b.ops.count; ++i) {
-        if (prMemEquals(&b.ops.data[i], &target[i - 1], sizeof(PrUiOp)))
-            continue;
-        any = true;
-        *text = *text || b.ops.data[i].code == PrUiOpCode_TextColor;
-    }
-    return any;
-}
-
-// Returns true if `node` is under an element of `list` whose text color moves, as the open frame created them.
-bool underMovingText(const UiBuilderState& b, PrLayoutNode node, const RawArray<UiBuilderState::Transitioning>& list) {
-    bool any = false;
-    for (const UiBuilderState::Transitioning& t : list)
-        any = any || t.inherits;
-    if (!any)
-        return false;
-    for (PrLayoutNode at = prLayoutTreeFrameParent(b.tree, node); at != kPrLayoutNodeNone;
-            at = prLayoutTreeFrameParent(b.tree, at)) {
-        for (const UiBuilderState::Transitioning& t : list) {
-            if (t.inherits && t.node == at)
-                return true;
-        }
-    }
-    return false;
-}
-
-// Notes what the open element's transitions need of the rounds after this one, which just styled it from `target`, the
-// `count` ops that its build gave it: an element whose values move, or that inherits a text color that moves, is styled
-// again at the end of each round's build until it rests (moveTransitions), with the ops of its latest build.
-void noteTransitions(UiBuilderState& b, const PrUiOp* target, uint32_t count) {
-    UiBuilderState::Transitioning* found = nullptr;
-    for (UiBuilderState::Transitioning& t : b.transitions) {
-        if (t.node == b.open)
-            found = &t;
-    }
-    bool text = false;
-    bool moves = moved(b, target, &text);
-    if (found == nullptr && !moves && !underMovingText(b, b.open, b.transitions))
-        return;
-    if (found == nullptr)
-        found = &b.transitions.emplace();
-    *found = UiBuilderState::Transitioning{
-        .node = b.open,
-        .kind = b.openKind,
-        .first = b.transitionOps.count,
-        .count = count,
-        .currentColor = inCurrentColor(b),
-        .inherits = text,
-    };
-    b.transitionOps.append(target, count);
-}
-
-// Styles again each element whose transition runs, or that inherits a text color that moves, from the ops of its latest
-// build at the round's time, whether or not the round built it, so that a transition costs no build. The elements go in
-// the order of the frame's creations, in which each comes after the elements above it, whose text it inherits: the
-// frame creates a node only under a parent that it created, and continues a kept node's descendants after the node. An
-// element that the round did not create is gone, and one that rests where its ops put it, under no text color that
-// moves, is forgotten.
-void moveTransitions(UiBuilderState& b) {
-    if (b.transitions.count == 0)
-        return;
-    auto order = [&](const UiBuilderState::Transitioning& t) {
-        return prLayoutNodeIsValid(b.tree, t.node) ? prLayoutTreeFrameOrder(b.tree, t.node) : kPrLayoutFrameNotCreated;
-    };
-    for (uint32_t i = 1; i < b.transitions.count; ++i) {
-        UiBuilderState::Transitioning t = b.transitions.data[i];
-        uint32_t at = i;
-        for (; at > 0 && order(b.transitions.data[at - 1]) > order(t); --at)
-            b.transitions.data[at] = b.transitions.data[at - 1];
-        b.transitions.data[at] = t;
-    }
-    b.nextTransitions.clear();
-    b.nextTransitionOps.clear();
-    for (const UiBuilderState::Transitioning& t : b.transitions) {
-        if (order(t) == kPrLayoutFrameNotCreated)
-            break;
-        const PrUiOp* target = b.transitionOps.data + t.first;
-        b.open = t.node;
-        b.openKind = t.kind;
-        b.ops.push(PrUiOp{});
-        b.ops.append(target, t.count);
-        Inherited inherited = inheritedFrom(b, prLayoutTreeFrameParent(b.tree, t.node));
-        PrLayoutStyleIndex record = recordOf(b, inherited, transitionOf(b), false);
-        prLayoutTreeFrameSetStyle(b.tree, t.node, record);
-        if (t.currentColor)
-            setCurrentColor(b, record);
-        bool text = false;
-        if (moved(b, target, &text) || underMovingText(b, t.node, b.nextTransitions)) {
-            UiBuilderState::Transitioning next = t;
-            next.first = b.nextTransitionOps.count;
-            next.inherits = text;
-            b.nextTransitions.push(next);
-            b.nextTransitionOps.append(target, t.count);
-        }
-        b.open = kPrLayoutNodeNone;
-        b.ops.clear();
-    }
-    RawArray<UiBuilderState::Transitioning> transitions = b.transitions;
-    b.transitions = b.nextTransitions;
-    b.nextTransitions = transitions;
-    RawArray<PrUiOp> ops = b.transitionOps;
-    b.transitionOps = b.nextTransitionOps;
-    b.nextTransitionOps = ops;
-}
-
-// Gives the open element the context's state that the `count` ops at `ops` set where it is: the wheel if it scrolls,
-// its cursor, and what the user may select of its text and the color of its selection, which its descendants inherit
-// through it.
-void setContextState(UiBuilderState& b, const PrUiOp* PR_NULLABLE ops, uint32_t count) {
+// Keeps in `closed` what its ops at `ops` set in the context: whether it scrolls, its cursor, and what of its text the
+// user may select.
+void contextOf(UiBuilderState::Closed& closed, const PrUiOp* PR_NULLABLE ops, uint32_t count) {
     PrLayoutOverflow overflow[2] = {PrLayoutOverflow_Visible, PrLayoutOverflow_Visible};
-    const PrUiOp* cursor = nullptr;
-    const PrUiOp* select = nullptr;
-    const PrUiOp* selection = nullptr;
     for (uint32_t i = 0; i < count; ++i) {
         const PrUiOp& op = ops[i];
         switch (op.code) {
             case PrUiOpCode_OverflowX: overflow[0] = PrLayoutOverflow(op.a); break;
             case PrUiOpCode_OverflowY: overflow[1] = PrLayoutOverflow(op.a); break;
-            case PrUiOpCode_Cursor: cursor = &op; break;
-            case PrUiOpCode_UserSelect: select = &op; break;
-            case PrUiOpCode_SelectionColor: selection = &op; break;
+            case PrUiOpCode_Cursor: closed.cursor = PrAppCursor(op.a); break;
+            case PrUiOpCode_UserSelect: closed.select = PrUiUserSelect(op.a); break;
             default: break;
         }
     }
     for (PrLayoutOverflow axis : overflow) {
-        if (axis == PrLayoutOverflow_Scroll || axis == PrLayoutOverflow_Auto) {
-            prUiAddFlags(b.ui, b.open, PrUiFlag_Scrollable);
-            break;
-        }
+        if (axis == PrLayoutOverflow_Scroll || axis == PrLayoutOverflow_Auto)
+            closed.needs |= StyleNeed_Scroll;
     }
-    if (cursor != nullptr)
-        prUiSetCursor(b.ui, b.open, PrAppCursor(cursor->a));
-    if (select != nullptr)
-        prUiSetUserSelect(b.ui, b.open, PrUiUserSelect(select->a));
-    if (selection != nullptr)
-        prUiSetSelectionColor(b.ui, b.open, prColorFromColor16(colorOf(*selection)));
 }
 
-// Closes the open element, styled where it is among its parent's children, as the last of them if `last` or if it has
-// no parent, and at its place in the round if `placed` (recordOf). The parent of an element whose ops wait on whether
-// it is the last child is settled at the build's end (settleLast).
-void closeAs(UiBuilderState& b, bool last, bool placed) {
-    if (b.ops.count == 0)
+// Sets the context's state of the open element, which closes as `closed` with the ops at `ops`.
+void setContextState(UiBuilderState& b, const UiBuilderState::Closed& closed, const PrUiOp* PR_NULLABLE ops) {
+    if ((closed.needs & StyleNeed_Scroll) != 0)
+        prUiAddFlags(b.ui, b.open, PrUiFlag_Scrollable);
+    if (closed.cursor != kNotSet)
+        prUiSetCursor(b.ui, b.open, closed.cursor);
+    if (closed.select != kNotSet)
+        prUiSetUserSelect(b.ui, b.open, closed.select);
+    if ((closed.needs & StyleNeed_Selection) == 0)
         return;
-    b.closed.push(UiBuilderState::Closed{
-        .node = b.open,
-        .kind = b.openKind,
-        .index = b.openIndex,
-        .first = b.closedOps.count,
-        .count = b.ops.count - 1,
-    });
-    b.closedOps.append(b.ops.data + 1, b.ops.count - 1);
-    PrLayoutNode parent = prLayoutTreeFrameParent(b.tree, b.open);
-    bool waits = placeOps(b, parent, last || parent == kPrLayoutNodeNone);
-    if (parent != kPrLayoutNodeNone) {
-        UiBuilderState::Siblings& siblings = siblingsOf(b, parent);
-        if (siblings.last == b.open)
-            siblings.lastClosed = b.closed.count - 1;
-        if (siblings.previous == b.open)
-            siblings.previousClosed = b.closed.count - 1;
-        if (waits && !siblings.settles) {
-            siblings.settles = true;
+    for (uint32_t i = closed.placedCount; i-- > 0;) {
+        if (ops[i].code == PrUiOpCode_SelectionColor)
+            return prUiSetSelectionColor(b.ui, b.open, prColorFromColor16(colorOf(ops[i])));
+    }
+}
+
+// Returns whether `was`, the open element in the build before, had the style of the `count` ops at `ops`, and inherited
+// what it does now.
+bool hadStyle(const UiBuilderState& b, const UiBuilderState::Closed& was, const PrUiOp* ops, uint32_t count) {
+    return was.placedCount == count && was.kind == b.openKind && was.inherited == b.openInherits &&
+        prMemEquals(b.last.ops.data + was.placedFirst, ops, count * sizeof(PrUiOp));
+}
+
+// Takes the ops that the open element's setters stored into the build's count of its ops.
+void takeOps(UiBuilderState& b) {
+    if (b.open != kPrLayoutNodeNone)
+        b.now.ops.count = uint32_t(b.next - b.now.ops.data);
+}
+
+// Makes room in the build's ops for `count` more of the open element's, and some after them.
+void giveRoom(UiBuilderState& b, uint32_t count) {
+    constexpr uint32_t kRoom = 32;
+    RawArray<PrUiOp>& ops = b.now.ops;
+    if (ops.capacity - ops.count < count + kRoom)
+        ops.reserve(ops.count + count + kRoom);
+    b.next = ops.data + ops.count;
+    b.end = ops.data + ops.capacity;
+}
+
+// Closes the open element as `closed`, with its record.
+void closeWith(UiBuilderState& b, UiBuilderState::Element& element, const UiBuilderState::Closed& closed) {
+    element.closed = b.now.closed.count;
+    b.now.closed.push(closed);
+    prLayoutTreeFrameSetStyle(b.tree, b.open, closed.record);
+    if (closed.kind == UiKind_Replaced)
+        setPathContent(b, closed.record);
+    b.open = kPrLayoutNodeNone;
+    b.next = b.end = nullptr;
+}
+
+// Closes the open element, whose style is not simply the one that it had in the build before, `was`: styles it where it
+// is among its parent's children, keeps what its children take, and makes its record, or takes the one that it had if
+// what applies to it is the same and no transition moves it. The parent of an element whose ops wait on whether it is
+// the last child is settled at the build's end (settleLast).
+PR_NOINLINE void closeChanged(UiBuilderState& b, const UiBuilderState::Closed* PR_NULLABLE was) {
+    PrLayoutNode parent = b.openParent;
+    Inherited inherited = b.openInherits;
+    const UiBuilderState::ChildRule* rule = b.openRule != kNoRule ? &b.childRules.data[b.openRule] : nullptr;
+    uint32_t given = b.now.ops.count - b.openFirst;
+    uint32_t first = b.openFirst;
+    uint32_t count = given;
+    const PrUiOp* ops = b.now.ops.data + first;
+    StyleNeeds needs = needsOf(ops, count);
+    if (rule != nullptr || (needs & StyleNeed_Place) != 0) {
+        first = b.now.ops.count;
+        bool waits = placeOps(b, given, rule);
+        count = b.now.ops.count - first;
+        ops = b.now.ops.data + first;
+        needs |= needsOf(ops, count) | StyleNeed_Place;
+        if (waits && parent != kPrLayoutNodeNone && !elementOf(b, parent).settles) {
+            elementOf(b, parent).settles = true;
             b.settling.push(prLayoutNodeSlot(parent));
         }
     }
-    const UiBuilderState::Closed& closed = b.closed.last();
-    keepChildRule(b, b.closedOps.data + closed.first, closed.count);
-    Inherited inherited = inheritedFrom(b, parent);
-    PrLayoutStyleIndex record = recordOf(b, inherited, transitionOf(b), placed);
-    prLayoutTreeFrameSetStyle(b.tree, b.open, record);
-    setPathContent(b, record);
-    noteTransitions(b, b.styled.data, b.styled.count);
-    setContextState(b, b.styled.data, b.styled.count);
-    b.open = kPrLayoutNodeNone;
-    b.ops.clear();
+    bool had = was != nullptr && hadStyle(b, *was, ops, count);
+    // An element that is open again may have had a rule that its style no longer gives.
+    if ((needs & StyleNeed_ChildRule) != 0 || elementOf(b, b.open).rule != kNoRule)
+        keepChildRule(b, ops, count, given);
+
+    UiBuilderState::Closed closed{
+        .node = b.open,
+        .kind = b.openKind,
+        .needs = needs,
+        .cursor = kNotSet,
+        .select = kNotSet,
+        .index = b.openIndex,
+        .first = b.openFirst,
+        .count = given,
+        .placedFirst = first,
+        .placedCount = count,
+        .tweenFirst = b.now.tweens.count,
+        .inherited = inherited,
+    };
+    if ((needs & StyleNeed_Context) != 0) {
+        contextOf(closed, ops, count);
+        setContextState(b, closed, ops);
+    }
+    if (had && was->tweenCount == 0) {
+        closed.record = was->record;
+        closed.gives = was->gives;
+    } else {
+        // The build keeps the values that the transition moves toward.
+        if (was != nullptr && (needs & StyleNeed_Transition) != 0) {
+            b.tweened.clear();
+            b.tweened.append(ops, count);
+            tweenOps(b, b.tweened.data, count, transitionOf(ops, count), was);
+            ops = b.tweened.data;
+            closed.tweenCount = b.now.tweens.count - closed.tweenFirst;
+        }
+        closed.record = recordOf(b, ops, count, inherited);
+        PrLayoutStyle record = prLayoutStyleRecord(b.tree, closed.record);
+        closed.gives = Inherited{
+            .font = record.groups[PrLayoutGroup_Font],
+            .color = record.groups[PrLayoutGroup_Color],
+        };
+    }
+    closeWith(b, elementOf(b, b.open), closed);
 }
 
-// Returns whether `node` takes its place as the last of its parent's children: whether it was the last child when the
-// builder last created the parent's children, since which of them is the last is known only at the build's end.
-bool wasLast(UiBuilderState& b, PrLayoutNode node) {
-    PrLayoutNode parent = prLayoutTreeFrameParent(b.tree, node);
-    return parent == kPrLayoutNodeNone || siblingsOf(b, parent).previous == node;
+// Closes the open element, and gives it its record. An element with the style that it had in the build before takes the
+// record that it had, without a look at its ops, unless its place decides some of them or a transition moves it.
+void closeElement(UiBuilderState& b) {
+    if (b.open == kPrLayoutNodeNone)
+        return;
+    takeOps(b);
+    UiBuilderState::Element& element = elementOf(b, b.open);
+    const UiBuilderState::Closed* was =
+        element.closedBefore != kArrayMissing ? &b.last.closed.data[element.closedBefore] : nullptr;
+    uint32_t count = b.now.ops.count - b.openFirst;
+    const PrUiOp* ops = b.now.ops.data + b.openFirst;
+    constexpr StyleNeeds kStyled = StyleNeed_Place | StyleNeed_ChildRule;
+    if (was == nullptr || (was->needs & kStyled) != 0 || was->tweenCount != 0 || b.openRule != kNoRule ||
+            element.closed != kArrayMissing || !hadStyle(b, *was, ops, count))
+        return closeChanged(b, was);
+    if ((was->needs & StyleNeed_Context) != 0)
+        setContextState(b, *was, ops);
+    UiBuilderState::Closed closed = *was;
+    closed.index = b.openIndex;
+    closed.first = closed.placedFirst = b.openFirst;
+    closeWith(b, element, closed);
 }
 
-// Gives the open element its record, and closes it, keeping its style for the round.
-void closeOpen(UiBuilderState& b) {
-    if (b.ops.count != 0)
-        closeAs(b, wasLast(b, b.open), true);
+// Makes `node` the open element, with an empty style, at `index` among the children of `parent`, or a root.
+void openStyle(UiBuilderState& b, const UiBuilderState::Element* PR_NULLABLE parent, PrLayoutNode node, UiKind kind,
+        uint32_t index) {
+    PR_ASSERT(b.open == kPrLayoutNodeNone);
+    b.open = node;
+    b.openParent = parent != nullptr ? parent->node : kPrLayoutNodeNone;
+    b.openKind = kind;
+    b.openIndex = index;
+    b.openFirst = b.now.ops.count;
+    b.openInherits = inheritedFrom(b, parent);
+    b.openLast = parent == nullptr || parent->previousLast == node;
+    bool tail = parent != nullptr && parent->rule != kNoRule && b.childRules.data[parent->rule].tailCount != 0;
+    b.openRule = tail ? parent->rule : kNoRule;
+    giveRoom(b, 0);
 }
 
-// Opens the element of the round's closed style at `at` again, with the style that its build gave it. No element is
-// open.
+// Opens the build's closed element at `at` again, with the style that its build gave it. No element is open.
 void reopenAt(UiBuilderState& b, uint32_t at) {
-    UiBuilderState::Closed& c = b.closed.data[at];
-    b.open = c.node;
-    b.openKind = c.kind;
-    b.openIndex = c.index;
-    b.ops.push(PrUiOp{});
-    b.ops.append(b.closedOps.data + c.first, c.count);
-    c.node = kPrLayoutNodeNone;
+    UiBuilderState::Closed c = b.now.closed.data[at];
+    b.now.closed.data[at].node = kPrLayoutNodeNone;
+    PrLayoutNode parent = prLayoutTreeFrameParent(b.tree, c.node);
+    openStyle(b, parent != kPrLayoutNodeNone ? &elementOf(b, parent) : nullptr, c.node, c.kind, c.index);
+    giveRoom(b, c.count);
+    prMemCopy(b.next, b.now.ops.data + c.first, c.count * sizeof(PrUiOp));
+    b.next += c.count;
 }
 
 // Closes the open element, and opens `node` again, an element that the round closed, with the style that it had.
 void reopen(UiBuilderState& b, PrLayoutNode node) {
-    closeOpen(b);
-    for (uint32_t i = b.closed.count; i-- > 0;) {
-        if (b.closed.data[i].node == node)
-            return reopenAt(b, i);
-    }
-    PR_ASSERT(false);
+    closeElement(b);
+    uint32_t at = elementOf(b, node).closed;
+    PR_ASSERT(at != kArrayMissing);
+    reopenAt(b, at);
 }
 
-// Closes the open element again, where it is now, with no transition, as the last child if `last`. The round built what
-// is under it on the record that it had, so if the element's text groups change, which its descendants inherit, its
-// build runs again in another round of the frame.
-void closeAgain(UiBuilderState& b, bool last) {
-    PrLayoutNode node = b.open;
-    PrLayoutStyle was = prLayoutStyleRecord(b.tree, prLayoutTreeFrameStyle(b.tree, node));
-    closeAs(b, last, false);
-    PrLayoutStyle now = prLayoutStyleRecord(b.tree, prLayoutTreeFrameStyle(b.tree, node));
-    if (now.groups[PrLayoutGroup_Font] != was.groups[PrLayoutGroup_Font] ||
-            now.groups[PrLayoutGroup_Color] != was.groups[PrLayoutGroup_Color]) {
-        prUiRebuild(b.ui, node);
-        prUiRequestRound(b.ui, PrUiRoundTiming_ThisFrame);
-    }
-}
-
-// Styles again the element of the round's closed style at `at`, `node`, if it still has it and its style, or `tail`,
-// the ops of its parent's rule, waits on whether it is the last child, as the last child if `last` (closeAgain).
-void restyleAt(UiBuilderState& b, uint32_t at, PrLayoutNode node, bool last, bool tail) {
-    if (at >= b.closed.count || b.closed.data[at].node != node)
+// Styles `node` again where it is now, as the last child of its parent if `last`, if the round closed it and its style,
+// or `tail`, the ops of its parent's rule, waits on whether it is. The round built what is under it on what it gave, so
+// if that changes, the build runs again in another round of the frame.
+void restyle(UiBuilderState& b, PrLayoutNode node, bool last, bool tail) {
+    if (node == kPrLayoutNodeNone)
         return;
-    const UiBuilderState::Closed& closed = b.closed.data[at];
-    if (!tail && !readsLast(b.closedOps.data + closed.first, closed.count))
+    uint32_t slot = prLayoutNodeSlot(node);
+    if (slot >= b.elements.count || b.elements.data[slot].node != node || b.elements.data[slot].build != b.build)
+        return;
+    uint32_t at = b.elements.data[slot].closed;
+    if (at == kArrayMissing)
+        return;
+    UiBuilderState::Closed closed = b.now.closed.data[at];
+    if (!tail && !readsLast(b.now.ops.data + closed.first, closed.count))
         return;
     reopenAt(b, at);
-    closeAgain(b, last);
+    b.openLast = last;
+    closeElement(b);
+    if (b.now.closed.last().gives != closed.gives)
+        prUiRequestRound(b.ui, PrUiRoundTiming_ThisFrame);
 }
 
 // Settles which child is the last of each parent whose children have ops that wait on whether a child is the last, each
-// of which closed as the last if it was the last that the parent's children had before (wasLast). If another child is
-// the last now, the child that is and the child that was are styled again where they are (restyleAt).
+// of which closed as the last if it was the last that the parent's children had before. If another child is the last
+// now, the child that is and the child that was are styled again where they are (restyle).
 void settleLast(UiBuilderState& b) {
     for (uint32_t slot : b.settling) {
-        UiBuilderState::Siblings siblings = b.siblings.data[slot];
-        if (siblings.last == siblings.previous)
+        UiBuilderState::Element parent = b.elements.data[slot];
+        if (parent.lastChild == parent.previousLast)
             continue;
-        const UiBuilderState::ChildRule* rule = ruleOf(b, siblings.parent);
+        const UiBuilderState::ChildRule* rule = ruleOf(b, parent.node);
         bool tail = rule != nullptr && readsLast(b.tailOps.data + rule->tailFirst, rule->tailCount);
-        restyleAt(b, siblings.lastClosed, siblings.last, true, tail);
-        restyleAt(b, siblings.previousClosed, siblings.previous, false, tail);
+        restyle(b, parent.lastChild, true, tail);
+        restyle(b, parent.previousLast, false, tail);
     }
     b.settling.clear();
 }
 
 // Ends the round's build, after the calls that the build deferred later, which may open its elements again: closes the
-// last element, collects the paths that the round's elements no longer draw, if it created paths, and lets go of the
-// round's styles.
+// last element, collects the paths that the round's elements no longer draw, if it created paths, and makes the build
+// the one before the next.
 void endBuild(void* PR_NULLABLE context, PrUi*) {
     UiBuilderState& b = *static_cast<UiBuilderState*>(context);
-    closeOpen(b);
+    closeElement(b);
     settleLast(b);
-    moveTransitions(b);
     // The tree keeps clones of the parts' paths, so once the round's elements have their content, a collection keeps
     // the paths in use and frees those whose content changed, as a wire's does when its data changes in every frame.
     if (b.paths.count != 0 && b.fonts != nullptr)
         prPathCacheCollect(b.fonts->paths);
-    b.closed.clear();
-    b.closedOps.clear();
+    UiBuilderState::Build before = b.last;
+    b.last = b.now;
+    b.now = before;
+    b.now.closed.clear();
+    b.now.ops.clear();
+    b.now.tweens.clear();
     b.childRules.clear();
     b.tailOps.clear();
     ++b.build;
@@ -2382,32 +2329,26 @@ PrLayoutStyleIndex scrimRecord(UiBuilderState& b, PrColor color) {
     return prLayoutStyleIntern(b.tree, &record);
 }
 
-// Opens `node`, an element that the round created, with no style, which the build's end closes if nothing else does
-// first.
-void openRoot(UiBuilderState& b, PrLayoutNode node, UiKind kind) {
-    closeOpen(b);
-    deferEnd(b);
-    b.open = node;
-    b.openKind = kind;
-    b.openIndex = 0;
-    b.ops.push(PrUiOp{});
-}
-
-// Opens `node`, an element that the round created under `parent`, with the ops that it takes as a child of `parent`.
+// Opens `node`, an element that the round created under `parent`, with the ops that it takes for the space and the
+// divide between it and the child before it. The build's end closes it if nothing else does first.
 void openChild(UiBuilderState& b, PrLayoutNode parent, PrLayoutNode node, UiKind kind) {
-    PrUiOp ops[kMaxChildOps];
-    uint32_t index = 0;
-    uint32_t count = childOps(b, parent, ops, &index);
-    openRoot(b, node, kind);
-    b.openIndex = index;
-    b.ops.append(ops, count);
-    if (parent != kPrLayoutNodeNone)
-        siblingsOf(b, parent).last = node;
+    deferEnd(b);
+    if (parent == kPrLayoutNodeNone)
+        return openStyle(b, nullptr, node, kind, 0);
+    UiBuilderState::Element& p = elementOf(b, parent);
+    uint32_t index = p.childCount++;
+    p.lastChild = node;
+    openStyle(b, &p, node, kind, index);
+    if (index != 0 && p.rule != kNoRule) {
+        const UiBuilderState::ChildRule& r = b.childRules.data[p.rule];
+        prMemCopy(b.next, r.ops, r.opCount * sizeof(PrUiOp));
+        b.next += r.opCount;
+    }
 }
 
 // Closes the open element, and creates an element of `kind` under `parent`, and opens it.
 PrLayoutNode openElement(UiBuilderState& b, PrLayoutNode parent, PrUiKey key, UiKind kind, bool movable) {
-    closeOpen(b);
+    closeElement(b);
     PrLayoutNode node = movable ? prUiMovableElement(b.ui, parent, key, 0, 0) : prUiElement(b.ui, parent, key, 0, 0);
     openChild(b, parent, node, kind);
     return node;
@@ -2417,7 +2358,7 @@ PrLayoutNode openElement(UiBuilderState& b, PrLayoutNode parent, PrUiKey key, Ui
 // press focuses, and which takes focus as the portal opens unless `keepFocus` (PrUiPortalDesc::takesFocus), so that the
 // keys that it claims, such as Escape, reach it whatever had focus before.
 PrLayoutNode portalContent(UiBuilderState& b, PrUiKey key, PrUiPortalDesc desc, PrUiFlags flags, bool keepFocus) {
-    closeOpen(b);
+    closeElement(b);
     desc.takesFocus = !keepFocus;
     PrLayoutNode portal = prUiPortal(b.ui, key, &desc, flags);
     PrLayoutNode content = openElement(b, portal, 0, UiKind_Div, false);
@@ -2425,146 +2366,6 @@ PrLayoutNode portalContent(UiBuilderState& b, PrUiKey key, PrUiPortalDesc desc, 
         prUiAddFlags(b.ui, content, PrUiFlag_PressFocus);
     return content;
 }
-
-// Returns the ops of the style that the round gave `node`, header aside, writing their number to `count`: the open
-// element's, or a closed element's. A node that has neither has none.
-const PrUiOp* PR_NULLABLE opsGiven(const UiBuilderState& b, PrLayoutNode node, uint32_t* count) {
-    if (b.ops.count != 0 && b.open == node) {
-        *count = b.ops.count - 1;
-        return b.ops.data + 1;
-    }
-    for (uint32_t i = b.closed.count; i-- > 0;) {
-        const UiBuilderState::Closed& c = b.closed.data[i];
-        if (c.node == node) {
-            *count = c.count;
-            return b.closedOps.data + c.first;
-        }
-    }
-    *count = 0;
-    return nullptr;
-}
-
-// What a kept memo's root keeps while a round keeps its subtree, at `index` among the children of `parent`: its record,
-// which the keep gave it, and the ops of its style, which a call on the root opens it again with. A root whose style
-// depends on its place among its siblings is styled again where it is now. If that changes what its descendants
-// inherit, the memo builds again in another round of the frame.
-void keepRoot(UiBuilderState& b, PrLayoutNode parent, PrLayoutNode node, uint32_t index, const MemoRoot& memo) {
-    deferEnd(b);
-    bool placed = false;
-    for (uint32_t i = 0; i < memo.opCount; ++i)
-        placed = placed || (memo.ops[i].where != PrUiWhere_Always && (memo.ops[i].where & PrUiWhere_Children) == 0);
-    if (parent != kPrLayoutNodeNone) {
-        siblingsOf(b, parent).last = node;
-        const UiBuilderState::ChildRule* rule = ruleOf(b, parent);
-        placed = placed || (rule != nullptr && rule->tailCount != 0);
-    }
-    if (placed) {
-        b.open = node;
-        b.openKind = memo.kind;
-        b.openIndex = index;
-        b.ops.push(PrUiOp{});
-        b.ops.append(memo.ops, memo.opCount);
-        closeAgain(b, wasLast(b, node));
-        return;
-    }
-    b.closed.push(UiBuilderState::Closed{
-        .node = node,
-        .kind = memo.kind,
-        .index = index,
-        .first = b.closedOps.count,
-        .count = memo.opCount,
-    });
-    b.closedOps.append(memo.ops, memo.opCount);
-    if (parent != kPrLayoutNodeNone)
-        siblingsOf(b, parent).lastClosed = b.closed.count - 1;
-}
-
-// The inputs of a builder's memo, as lib/ui's memo holds them (prUiMemo): the text groups that the root inherits and
-// the ops that it takes as a child of its parent, so that a change of them builds the memo again, and the caller's
-// memo, whose inputs the copy that lib/ui keeps owns.
-struct MemoInputs {
-    PrLayoutGroupIndex font;
-    PrLayoutGroupIndex color;
-    uint32_t childOpCount;
-    PrUiOp childOps[kMaxChildOps];
-    const PrUiBuilderMemoType* type;
-    void* PR_NULLABLE context;
-    uint32_t size;
-    const void* inputs;
-};
-
-// Begins the build of a memo on `root`, which lib/ui created: opens the root for the build to style, with the ops that
-// it takes as a child.
-void memoBegin(UiBuilderState& b, PrLayoutNode root, const MemoInputs& memo) {
-    openRoot(b, root, UiKind_Div);
-    b.openIndex = b.memoIndex;
-    b.ops.append(memo.childOps, memo.childOpCount);
-    PrLayoutNode parent = prLayoutTreeFrameParent(b.tree, root);
-    if (parent != kPrLayoutNodeNone)
-        siblingsOf(b, parent).last = root;
-}
-
-// Ends the build of a memo on `root`, keeping the ops of its style for a later round that keeps it. An element of the
-// memo that is still open closes within the build, so that what its style reads, as a transition's time, is the memo's.
-// The root stays open for the caller's calls on it.
-void memoEnd(UiBuilderState& b, PrLayoutNode root) {
-    if (b.open != kPrLayoutNodeNone && b.open != root)
-        closeOpen(b);
-    MemoRoot& kept = memoRootOf(b, root);
-    kept.kind = UiKind_Div;
-    uint32_t count = 0;
-    const PrUiOp* ops = opsGiven(b, root, &count);
-    if (count > kept.opCount || (count == 0 && kept.ops != nullptr)) {
-        prMemoryFree(kept.ops);
-        kept.ops = count != 0 ? allocArray<PrUiOp>(count) : nullptr;
-    }
-    if (count != 0)
-        prMemCopy(kept.ops, ops, count * sizeof(PrUiOp));
-    kept.opCount = count;
-    b.built = root;
-}
-
-void memoBuild(void* PR_NULLABLE context, PrUi*, PrLayoutNode root, const void* inputs, void* PR_NULLABLE result) {
-    UiBuilderState& b = *static_cast<UiBuilderState*>(context);
-    const MemoInputs& memo = *static_cast<const MemoInputs*>(inputs);
-    memoBegin(b, root, memo);
-    memo.type->build(memo.context, b.handle, root, memo.inputs, result);
-    memoEnd(b, root);
-}
-
-bool memoEqual(const void* a, const void* b, uint32_t) {
-    const MemoInputs& x = *static_cast<const MemoInputs*>(a);
-    const MemoInputs& y = *static_cast<const MemoInputs*>(b);
-    if (x.font != y.font || x.color != y.color || x.type != y.type || x.size != y.size)
-        return false;
-    if (x.childOpCount != y.childOpCount || !prMemEquals(x.childOps, y.childOps, x.childOpCount * sizeof(PrUiOp)))
-        return false;
-    if (x.type->equal != nullptr)
-        return x.type->equal(x.inputs, y.inputs, x.size);
-    return prMemEquals(x.inputs, y.inputs, x.size);
-}
-
-void memoCopy(void* to, const void* from, uint32_t) {
-    const MemoInputs& source = *static_cast<const MemoInputs*>(from);
-    void* storage = prMemoryAlloc(source.size != 0 ? source.size : 1);
-    if (source.type->copy != nullptr)
-        source.type->copy(storage, source.inputs, source.size);
-    else
-        prMemCopy(storage, source.inputs, source.size);
-    MemoInputs copy = source;
-    copy.inputs = storage;
-    *static_cast<MemoInputs*>(to) = copy;
-}
-
-void memoDestroy(void* inputs) {
-    MemoInputs& memo = *static_cast<MemoInputs*>(inputs);
-    void* storage = const_cast<void*>(memo.inputs);
-    if (memo.type->destroy != nullptr)
-        memo.type->destroy(storage);
-    prMemoryFree(storage);
-}
-
-constexpr PrUiMemoType kMemoType = {.build = memoBuild, .equal = memoEqual, .copy = memoCopy, .destroy = memoDestroy};
 
 // Adds `family` to the resources' families, with a copy of its name that stays in place until the resources are freed.
 void addFamily(UiResourcesState& r, PrFontFamily family) {
@@ -2758,7 +2559,6 @@ PrUiBuilderDesc prUiBuilderDescDefault(PrUi* ui) {
 
 PrUiBuilder* prUiBuilderCreate(const PrUiBuilderDesc* desc) {
     PrUiBuilder* b = allocZeroed<PrUiBuilder>();
-    b->handle = b;
     b->ui = desc->ui;
     b->tree = prUiTree(desc->ui);
     b->fonts = desc->resources;
@@ -2779,24 +2579,23 @@ PrUiBuilder* prUiBuilderCreate(const PrUiBuilderDesc* desc) {
 void prUiBuilderDestroy(PrUiBuilder* PR_NULLABLE builder) {
     if (builder == nullptr)
         return;
-    PR_ASSERT(builder->ops.count == 0);
+    PR_ASSERT(builder->open == kPrLayoutNodeNone);
     prUiForget(builder->ui, builder);
     prLayoutGroupRelease(builder->tree, PrLayoutGroup_Font, builder->defaultFont);
     prLayoutGroupRelease(builder->tree, PrLayoutGroup_Color, builder->defaultColor);
-    builder->ops.reset();
-    builder->closed.reset();
-    builder->closedOps.reset();
+    UiBuilderState::Build* builds[] = {&builder->now, &builder->last};
+    for (UiBuilderState::Build* build : builds) {
+        build->closed.reset();
+        build->ops.reset();
+        build->tweens.reset();
+    }
     builder->childRules.reset();
     builder->tailOps.reset();
-    builder->siblings.reset();
+    builder->elements.reset();
     builder->settling.reset();
-    builder->styled.reset();
+    builder->tweened.reset();
     builder->paths.reset();
     builder->pathParts.reset();
-    builder->transitions.reset();
-    builder->transitionOps.reset();
-    builder->nextTransitions.reset();
-    builder->nextTransitionOps.reset();
     prMemoryFree(builder);
 }
 
@@ -2844,7 +2643,7 @@ PrLayoutNode prUiBuilderMovable(PrUiBuilder* builder, PrLayoutNode parent, PrUiK
 }
 
 PrLayoutNode prUiBuilderReplaced(PrUiBuilder* builder, PrLayoutNode parent, PrUiKey key) {
-    closeOpen(*builder);
+    closeElement(*builder);
     PrLayoutNode node = prLayoutTreeFrameReplaced(builder->tree, parent, prUiLayoutKey(builder->ui, parent, key), 0);
     openChild(*builder, parent, node, UiKind_Replaced);
     return node;
@@ -2996,7 +2795,7 @@ PrLayoutNode prUiBuilderTooltip(PrUiBuilder* builder, PrLayoutNode anchor, PrUiK
         .adjust = PrAppPopupAdjustFlag_Flip | PrAppPopupAdjustFlag_Slide,
         .gap = 6,
     };
-    closeOpen(*builder);
+    closeElement(*builder);
     PrUiPortalDesc desc{
         .kind = PrUiPortalKind_Popup,
         .parent = prUiNodeViewport(builder->ui, anchor),
@@ -3009,17 +2808,17 @@ PrLayoutNode prUiBuilderTooltip(PrUiBuilder* builder, PrLayoutNode anchor, PrUiK
 }
 
 void prUiBuilderOpen(PrUiBuilder* builder, PrLayoutNode node) {
-    if (builder->ops.count == 0 || builder->open != node)
+    if (builder->open != node)
         reopen(*builder, node);
 }
 
 PrLayoutNode prUiBuilderOpenElement(const PrUiBuilder* builder) {
-    return builder->ops.count != 0 ? builder->open : kPrLayoutNodeNone;
+    return builder->open;
 }
 
 PrTextDirection prUiBuilderNodeDirection(PrUiBuilder* builder, PrLayoutNode node) {
     if (node == builder->open)
-        closeOpen(*builder);
+        closeElement(*builder);
     PrLayoutStyle record = prLayoutStyleRecord(builder->tree, prLayoutTreeFrameStyle(builder->tree, node));
     PrLayoutGroupIndex font = record.groups[PrLayoutGroup_Font];
     return prLayoutFontStyleRecord(builder->tree, font != 0 ? font : builder->defaultFont).direction;
@@ -3030,19 +2829,21 @@ void prUiBuilderText(PrUiBuilder* builder, PrLayoutNode node, PrStringView text)
 }
 
 void prUiBuilderOp(PrUiBuilder* builder, PrUiOp op) {
-    PR_ASSERT(builder->ops.count != 0);
-    builder->ops.push(op);
+    prUiBuilderOps(builder, &op, 1);
 }
 
 void prUiBuilderOps(PrUiBuilder* builder, const PrUiOp* ops, uint32_t count) {
-    PR_ASSERT(builder->ops.count != 0);
-    builder->ops.append(ops, count);
+    PR_ASSERT(builder->open != kPrLayoutNodeNone);
+    takeOps(*builder);
+    giveRoom(*builder, count);
+    prMemCopy(builder->next, ops, count * sizeof(PrUiOp));
+    builder->next += count;
 }
 
 void prUiBuilderStyle(PrUiBuilder* builder, PrLayoutNode node, PrUiOp op) {
-    if (builder->ops.count == 0 || builder->open != node)
+    if (builder->open != node)
         reopen(*builder, node);
-    builder->ops.push(op);
+    prUiBuilderOps(builder, &op, 1);
 }
 
 PrUiOp prUiBuilderFontFamilyOp(PrUiBuilder* builder, PrFontFamily family) {
@@ -3062,7 +2863,7 @@ PrUiOp prUiOpTransitionEase(PrLayoutEasing easing) {
 }
 
 void prUiBuilderAnimate(PrUiBuilder* builder, PrLayoutTrack track) {
-    PR_ASSERT(builder->ops.count != 0);
+    PR_ASSERT(builder->open != kPrLayoutNodeNone);
     prUiBuilderStyle(builder, builder->open, prUiOpWillChange(true));
     prUiAnimate(builder->ui, builder->open, track);
 }
@@ -3119,12 +2920,12 @@ PrUiAway prUiAwayNone(void) {
 }
 
 void prUiBuilderAnimateIn(PrUiBuilder* builder, PrUiAnimation animation, PrUiAway from) {
-    PR_ASSERT(builder->ops.count != 0);
+    PR_ASSERT(builder->open != kPrLayoutNodeNone);
     animateAway(builder, animation, from, true);
 }
 
 void prUiBuilderAnimateOut(PrUiBuilder* builder, PrUiAnimation animation, PrUiAway to) {
-    PR_ASSERT(builder->ops.count != 0);
+    PR_ASSERT(builder->open != kPrLayoutNodeNone);
     animateAway(builder, animation, to, false);
 }
 
@@ -3147,8 +2948,8 @@ bool prUiBuilderEdit(PrUiBuilder* builder, PrLayoutNode node, PrUiBuilderEditDes
     // The colors of the caret and the selection are the element's style's, which the style above opened.
     PrColor16 selection = prColor16FromColor(PrColor{0.28f, 0.58f, 1, 0.45f});
     PrColor16 caret = prColor16FromColor(PrColor{1, 1, 1, 1});
-    for (uint32_t i = 1; i < builder->ops.count; ++i) {
-        const PrUiOp& op = builder->ops.data[i];
+    for (const PrUiOp* at = builder->now.ops.data + builder->openFirst; at != builder->next; ++at) {
+        const PrUiOp& op = *at;
         if (op.where != PrUiWhere_Always)
             continue;
         if (op.code == PrUiOpCode_SelectionColor)
@@ -3180,37 +2981,6 @@ bool prUiBuilderEdit(PrUiBuilder* builder, PrLayoutNode node, PrUiBuilderEditDes
     return prUiTextEditChanged(ui, node, changed);
 }
 
-PrLayoutNode prUiBuilderMemo(PrUiBuilder* builder, PrLayoutNode parent, PrUiBuilderMemoDesc desc) {
-    // The parent's style is its record before the root inherits from it.
-    closeOpen(*builder);
-    Inherited inherited = inheritedFrom(*builder, parent);
-    MemoInputs memo{
-        .font = inherited.font,
-        .color = inherited.color,
-        .type = desc.type,
-        .context = desc.context,
-        .size = desc.size,
-        .inputs = desc.inputs,
-    };
-    uint32_t index = 0;
-    memo.childOpCount = childOps(*builder, parent, memo.childOps, &index);
-    builder->memoIndex = index;
-    builder->built = kPrLayoutNodeNone;
-    PrUiMemoDesc lower{
-        .type = &kMemoType,
-        .context = static_cast<UiBuilderState*>(builder),
-        .inputs = &memo,
-        .size = uint32_t(sizeof memo),
-        .result = desc.result,
-        .key = desc.key,
-    };
-    PrLayoutNode node = prUiMemo(builder->ui, parent, &lower);
-    // A memo that the round kept takes the style that its last build gave its root, which a call on it starts from.
-    if (builder->built != node)
-        keepRoot(*builder, parent, node, index, memoRootOf(*builder, node));
-    return node;
-}
-
 PrClockTime prUiBuilderTime(PrUiBuilder* builder) {
     return prUiCurrentRound(builder->ui)->time;
 }
@@ -3226,7 +2996,6 @@ float prUiBuilderProgress(PrUiBuilder* builder, PrLayoutNode node, PrUiAnimation
     PrClockTime now = prUiCurrentRound(builder->ui)->time;
     PrLayoutComputedTiming computed = prLayoutEffectTimingCompute(&timing, now - animation.start, 1, false);
     if (computed.phase != PrLayoutEffectPhase_After) {
-        // The node shows the animation, so the build that owns it builds again when the animation next moves.
         PrClockTime begins = animation.start + animation.delay;
         if (now < begins)
             prUiRequestMotionAt(builder->ui, node, begins);

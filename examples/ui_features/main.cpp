@@ -175,7 +175,7 @@ constexpr SidebarEntry kEntries[] = {
     {"Input", "Pointer", Page_Pointer, pagePointer, "pointer"},
     {"Input", "Keys and focus", Page_Keys, pageKeys, "keys"},
     {"Input", "Text editing", Page_Editing, pageEditing, "editing"},
-    {"Memos", "Memos and state", Page_Memos, pageMemos, "memos"},
+    {"State", "State and values", Page_NodeState, pageNodeState, "state"},
     {"Time", "Time and progress", Page_Time, pageTime, "time"},
 };
 

@@ -1,4 +1,4 @@
-// The pages of input, memos and time.
+// The pages of input, state and time.
 
 #include "examples/ui_features/pages_input.h"
 
@@ -36,39 +36,6 @@ bool field(UiBuilder& ui, PrLayoutNode parent, String& text, PrUiTextEditFlags f
 PrStringView yes(bool on) {
     return on ? "yes" : "no";
 }
-
-// The inputs of a memoized part: the number that it shows, and the count of its builds, which its build adds to.
-struct Counter {
-    uint32_t value;
-    uint32_t* builds;
-
-    bool operator==(const Counter&) const = default;
-
-    void build(UiBuilder& ui, UiElement root) const {
-        ++*builds;
-        root.flexCol().itemsCenter().gap(2).px(16).py(10).rounded(6).bg(kTones[2][0]).textColor(kTones[2][3]).textSm();
-        ui.div(root).semibold().text(format("Input {}", value));
-        ui.div(root).textXs().text("A memoized part");
-    }
-};
-
-// What a part with a result reports: whether its button was pressed.
-struct Pressed {
-    bool pressed;
-};
-
-// The inputs of a memoized part that returns a result: the count that it shows beside its button.
-struct Tally {
-    uint32_t count;
-
-    bool operator==(const Tally&) const = default;
-
-    Pressed build(UiBuilder& ui, UiElement root) const {
-        root.flexRow().itemsCenter().gap(10);
-        ui.div(root).textSm().text(format("Pressed {}", times(count)));
-        return Pressed{.pressed = button(ui, root, "Press")};
-    }
-};
 
 } // namespace
 
@@ -263,46 +230,27 @@ void pageEditing(Features& f, UiBuilder& ui, PrLayoutNode page) {
     note(ui, fields, "The first and third fields edit the same text. Tab into the third to select it all.");
 }
 
-void pageMemos(Features& f, UiBuilder& ui, PrLayoutNode page) {
-    heading(ui, page, "Memos and state",
-        "A memo keeps a part of the build, unbuilt, while its inputs are unchanged. State that the model does not hold "
-            "is kept on a node, and a node provides values to the nodes created under it.");
+void pageNodeState(Features& f, UiBuilder& ui, PrLayoutNode page) {
+    heading(ui, page, "State",
+        "State that the model does not hold is kept on a node, and a node provides values to the nodes created under it.");
 
-    UiElement memos = section(ui, page, "Memos");
-    UiElement r = row(ui, memos);
-    if (button(ui, r, "Change the input"))
-        ++f.memoInput;
-    UiElement kept = samples(ui, memos);
-    UiElement s = sample(ui, kept, "ui.memo(parent, Counter{...})", 280, 112);
-    ui.memo(s, Counter{.value = f.memoInput, .builds = &f.memoBuilds});
-    s = sample(ui, kept, "the part's builds", 280, 112);
-    ui.div(s).textSm().text(format("Built {}", times(f.memoBuilds)));
-    note(ui, memos, "The page builds again as the pointer moves over its controls, and the part builds only when its "
-        "input changes.");
-
-    UiElement results = samples(ui, section(ui, page, "A memo's result"));
-    s = sample(ui, results, "UiResult<Pressed> r = ui.memo(parent, Tally{...})", 360, 96);
-    UiResult<Pressed> tally = ui.memo(s, Tally{.count = f.tally});
-    if (tally.pressed)
-        ++f.tally;
-
-    UiElement kept2 = samples(ui, section(ui, page, "State on nodes"));
-    s = sample(ui, kept2, "ui.state<uint32_t>(node)", 240, 96);
+    UiElement kept = samples(ui, section(ui, page, "State on nodes"));
+    UiElement s = sample(ui, kept, "ui.state<uint32_t>(node)", 240, 96);
     UiElement counter = pad(ui, s).hoverBg(kStage);
     uint32_t& presses = ui.state<uint32_t>(counter);
     if (counter.clicked())
         ++presses;
     counter.text(format("Pressed {}", times(presses)));
-    s = sample(ui, kept2, "ui.object<String>(node)", 240, 96);
+    s = sample(ui, kept, "ui.object<String>(node)", 240, 96);
     UiElement stars = pad(ui, s).hoverBg(kStage);
     String& trail = ui.object<String>(stars);
     if (stars.clicked())
         trail = String(format("{}*", trail.view()));
     stars.text(trail.view().size == 0 ? PrStringView("Press to add a star") : trail.view());
-    note(ui, kept2, "Each lasts while the round creates its node, and leaves with the page.");
+    note(ui, kept, "Each lasts while the round creates its node, and leaves with the page.");
 
     UiElement provided = section(ui, page, "Provided values");
-    r = row(ui, provided);
+    UiElement r = row(ui, provided);
     label(ui, r, "The group's tone");
     static const PrStringView kTonesNames[] = {"Indigo", "Pink", "Green", "Amber"};
     segmented(ui, r, kTonesNames, countOf(kTonesNames), &f.provided);

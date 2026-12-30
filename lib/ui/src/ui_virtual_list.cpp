@@ -115,32 +115,6 @@ int64_t containerOffset(const VirtualListState& list, double offset) {
     return prLayoutScrollVecFromPx(PrDVec2{list.desc.reversed ? -px : px, 0}).x;
 }
 
-// Notes the offsets of the container over which the window's items cover the scrollport, so that a round keeps the
-// build that chose the window while a scroll keeps the container's offset among them, and builds it again for the items
-// past them (prUiScrollHolds). The window's first item bounds the offsets before, unless it is the list's first, and
-// its last the offsets after, unless it is the list's last.
-void holdWindow(PrUi* ui, const VirtualListState& list) {
-    constexpr int64_t kNoLimit = INT64_MAX;
-    uint32_t count = prLayoutVirtualListCount(list.sizes);
-    int64_t before = -kNoLimit;
-    int64_t after = kNoLimit;
-    if (list.window.first < list.window.end && list.window.first > 0)
-        before = containerOffset(list, prLayoutVirtualListStart(list.sizes, list.window.first));
-    if (list.window.first < list.window.end && list.window.end < count)
-        after = containerOffset(list, prLayoutVirtualListStart(list.sizes, list.window.end) - list.port.size);
-    // A reversed list's offsets run toward its start.
-    if (list.desc.reversed) {
-        int64_t low = after == kNoLimit ? -kNoLimit : after;
-        after = before == -kNoLimit ? kNoLimit : before;
-        before = low;
-    }
-    PrLayoutScrollVec low{-kNoLimit, -kNoLimit};
-    PrLayoutScrollVec high{kNoLimit, kNoLimit};
-    (alongX(list) ? low.x : low.y) = before;
-    (alongX(list) ? high.x : high.y) = after;
-    prUiScrollHolds(ui, list.desc.container, low, high);
-}
-
 // Learns from the last layout the scrollport, the room that the container's content has before the items of the last
 // round's window and after them, and the scroll padding along the axis, in the axis's direction.
 void measurePort(PrUi* ui, VirtualListState& list) {
@@ -475,7 +449,6 @@ PrUiVirtualListWindow prUiVirtualListWindow(PrUi* ui, PrUiVirtualList* list, uin
     if (focused != kPrUiVirtualListNone && (focused < list->window.first || focused >= list->window.end))
         list->held = focused;
     list->unmeasured = false;
-    holdWindow(ui, *list);
     prUiDefer(ui, place, list);
     return PrUiVirtualListWindow{.first = list->window.first, .end = list->window.end, .held = list->held};
 }

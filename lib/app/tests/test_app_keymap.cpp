@@ -59,13 +59,9 @@ TEST_CASE("a chord reads from modifiers and a key, and shows as the platform sho
 
 TEST_CASE("a keymap binds a chord once per context, and a later binding replaces an earlier one") {
     PrAppKeymap* keymap = prAppKeymapCreate();
-    uint64_t generation = prAppKeymapGeneration(keymap);
     prAppKeymapBind(keymap, "Cmd Enter", "app.run", "", PrAppKeyBindingKind_Normal);
-    CHECK(prAppKeymapGeneration(keymap) != generation);
     prAppKeymapBind(keymap, "Cmd Enter", "panel.run", "panel", PrAppKeyBindingKind_Normal);
-    generation = prAppKeymapGeneration(keymap);
     prAppKeymapBind(keymap, "Cmd Enter", "app.other", "", PrAppKeyBindingKind_Override);
-    CHECK(prAppKeymapGeneration(keymap) != generation);
     prAppKeymapBind(keymap, "Cmd R", "panel.run", "", PrAppKeyBindingKind_Normal);
     REQUIRE(prAppKeymapCount(keymap) == 3);
     PrAppKeyBinding first = prAppKeymapBinding(keymap, 0);

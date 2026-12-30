@@ -149,16 +149,6 @@ bool prCommandRegistryRemove(PrCommandRegistry* registry, PrStringView id);
 // when to list them again.
 uint64_t prCommandRegistryGeneration(const PrCommandRegistry* registry);
 
-// Returns a number that changes whenever what an entry point shows of the commands may have changed: as the generation
-// does, as a command that is not a Query runs or its deferred call ends, and as the application says that their states
-// changed (prCommandRegistryStateChanged). An entry point that keeps what it showed, as a kept build does, shows it
-// again when the number changes.
-uint64_t prCommandRegistryStateGeneration(const PrCommandRegistry* registry);
-
-// Says that the state of the registry's commands may have changed, as when the application's model changed what their
-// state functions report.
-void prCommandRegistryStateChanged(PrCommandRegistry* registry);
-
 // Return the number of commands, and the command at `index` as it was added. The views of the command are valid until
 // it is removed.
 uint32_t prCommandRegistryCount(const PrCommandRegistry* registry);

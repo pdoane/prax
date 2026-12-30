@@ -1,7 +1,6 @@
 // The editor's view in elements: its menu bar, toolbar, panels and status bar, declared from its model every round,
 // with the widgets of element_widgets.h, as editor_view.cpp declares them with Studio Kit's. Each part is a function
-// that walks what it shows of the model, and memoizes what is worth it with a struct of its inputs (pr/ui_element.h,
-// Memos).
+// that walks what it shows of the model, and applies the round's input to it.
 
 #include "tools/bench/editor_bench/element_view.h"
 
@@ -118,47 +117,37 @@ void runMenuCommand(EditorState& state, MenuCmd cmd) {
 // Declares the menu bar: the menus, the search button and its tooltip, and the project's name. Runs the command that a
 // menu ran.
 void buildMenuBar(ElementEditor& editor, PrLayoutNode parent) {
+    UiBuilder& ui = *editor.ui;
     EditorState& state = editor.state;
-    struct Memo {
-        bool grid;
-        bool snap;
-        bool canDelete;
-        bool operator==(const Memo&) const = default;
-
-        Ran build(UiBuilder& ui, UiElement root) const {
-            root.flexRow().itemsCenter().h(kMenuBar).shrink0().px(6).gap(2).bg(kHeader).borderB(1).borderColor(kLine)
-                .textColor(kText);
-            Ran out;
-            for (const MenuDef& def : kMenuDefs) {
-                Menu entries{
-                    .title = def.text,
-                    .entries = def.entries,
-                    .count = def.count,
-                    .checked = entriesWhere(def, [&](MenuCmd cmd) {
-                        return (cmd == MenuCmd_ToggleGrid && grid) || (cmd == MenuCmd_ToggleSnap && snap);
-                    }),
-                    .disabled = entriesWhere(def, [&](MenuCmd cmd) { return cmd == MenuCmd_DeleteSelected && !canDelete; }),
-                };
-                UiResult<Ran> ran = menu(ui, root, entries);
-                if (ran.ran)
-                    out = ran;
-            }
-            spacer(ui, root);
-            UiResult<Clicked> search = button(ui, root, {.text = "Search", .which = PrIconKind_Search});
-            if (search.clicked)
-                out = Ran{.ran = true, .command = MenuCmd_Palette};
-            tooltip(ui, search.root, "Command Palette", "Cmd K");
-            UiElement chip = ui.div(root).flexRow().itemsCenter().gap(6).px(8);
-            label(ui, chip, "shipwright", kSecondary);
-            label(ui, chip, "/", kFaint);
-            label(ui, chip, "Level_01", kText);
-            return out;
-        }
-    };
-    Memo inputs{.grid = state.grid, .snap = state.snap, .canDelete = state.selected != 0};
-    UiResult<Ran> ran = editor.ui->memo(parent, inputs);
-    if (ran.ran)
-        runMenuCommand(state, MenuCmd(ran.command));
+    UiElement root = ui.div(parent).flexRow().itemsCenter().h(kMenuBar).shrink0().px(6).gap(2).bg(kHeader).borderB(1)
+        .borderColor(kLine).textColor(kText);
+    MenuCmd command = MenuCmd_None;
+    for (const MenuDef& def : kMenuDefs) {
+        Menu entries{
+            .title = def.text,
+            .entries = def.entries,
+            .count = def.count,
+            .checked = entriesWhere(def, [&](MenuCmd cmd) {
+                return (cmd == MenuCmd_ToggleGrid && state.grid) || (cmd == MenuCmd_ToggleSnap && state.snap);
+            }),
+            .disabled = entriesWhere(def, [&](MenuCmd cmd) {
+                return cmd == MenuCmd_DeleteSelected && state.selected == 0;
+            }),
+        };
+        UiResult<Ran> ran = menu(ui, root, entries);
+        if (ran.ran)
+            command = MenuCmd(ran.command);
+    }
+    spacer(ui, root);
+    UiResult<Clicked> search = button(ui, root, {.text = "Search", .which = PrIconKind_Search});
+    if (search.clicked)
+        command = MenuCmd_Palette;
+    tooltip(ui, search.root, "Command Palette", "Cmd K");
+    UiElement chip = ui.div(root).flexRow().itemsCenter().gap(6).px(8);
+    label(ui, chip, "shipwright", kSecondary);
+    label(ui, chip, "/", kFaint);
+    label(ui, chip, "Level_01", kText);
+    runMenuCommand(state, command);
 }
 
 // The palette's commands, in the order in which it shows them.
@@ -217,86 +206,55 @@ void buildPalette(ElementEditor& editor) {
 
 // --- Toolbar ---
 
+// Declares the menu of the render modes, and sets the mode that it chose.
+void renderModes(UiBuilder& ui, PrLayoutNode parent, EditorState& state) {
+    Dropdown mode{
+        .items = kRenderModes,
+        .count = countOf(kRenderModes),
+        .selected = state.renderMode,
+        .which = PrIconKind_Cube,
+    };
+    int32_t chosen = dropdown(ui, parent, mode).index;
+    if (chosen >= 0)
+        state.renderMode = uint32_t(chosen);
+}
+
 // Declares the toolbar, and applies what its controls did to the model.
 void buildToolbar(ElementEditor& editor, PrLayoutNode parent) {
+    UiBuilder& ui = *editor.ui;
     EditorState& state = editor.state;
-    // What the toolbar's controls did: each field holds its control's new value, or is unchanged.
-    struct Changed {
-        int32_t tool = -1;
-        int32_t space = -1;
-        int32_t renderMode = -1;
-        bool snap = false;          // toggled
-        bool grid = false;
-        bool play = false;
-        bool stop = false;
+    UiElement root = ui.div(parent).flexRow().itemsCenter().h(kToolbar).shrink0().px(8).gap(2).bg(kPanel).borderB(1)
+        .borderColor(kLine).textColor(kText);
+    constexpr PrIconKind kTools[] = {PrIconKind_Cursor, PrIconKind_Move, PrIconKind_Rotate, PrIconKind_Scale};
+    for (uint32_t i = 0; i < countOf(kTools); ++i) {
+        if (iconButton(ui, root, {.which = kTools[i], .selected = state.tool == i}).clicked)
+            state.tool = Tool(i);
+    }
+    divider(ui, root);
+    static constexpr PrStringView kSpaces[] = {"Local", "World"};
+    int32_t space = segmented(ui, root, {.items = kSpaces, .count = 2, .selected = state.space}).index;
+    if (space >= 0)
+        state.space = uint32_t(space);
+    divider(ui, root);
+    if (iconButton(ui, root, {.which = PrIconKind_Magnet, .selected = state.snap}).clicked)
+        state.snap = !state.snap;
+    if (iconButton(ui, root, {.which = PrIconKind_Grid, .selected = state.grid}).clicked)
+        state.grid = !state.grid;
+    label(ui, root, "0.25m", kMuted);
+    spacer(ui, root);
+    Button play{
+        .text = state.playing ? "Pause" : "Play",
+        .which = PrIconKind(state.playing ? PrIconKind_Pause : PrIconKind_Play),
+        .look = ButtonLook_Primary,
+        .selected = state.playing,
     };
-    struct Memo {
-        Tool tool;
-        uint32_t space;
-        bool snap;
-        bool grid;
-        bool playing;
-        uint32_t renderMode;
-        bool operator==(const Memo&) const = default;
-
-        Changed build(UiBuilder& ui, UiElement root) const {
-            root.flexRow().itemsCenter().h(kToolbar).shrink0().px(8).gap(2).bg(kPanel).borderB(1).borderColor(kLine)
-                .textColor(kText);
-            Changed out;
-            constexpr PrIconKind kTools[] = {PrIconKind_Cursor, PrIconKind_Move, PrIconKind_Rotate, PrIconKind_Scale};
-            for (uint32_t i = 0; i < countOf(kTools); ++i) {
-                if (iconButton(ui, root, {.which = kTools[i], .selected = tool == i}).clicked)
-                    out.tool = int32_t(i);
-            }
-            divider(ui, root);
-            static constexpr PrStringView kSpaces[] = {"Local", "World"};
-            out.space = segmented(ui, root, {.items = kSpaces, .count = 2, .selected = space}).index;
-            divider(ui, root);
-            out.snap = iconButton(ui, root, {.which = PrIconKind_Magnet, .selected = snap}).clicked;
-            out.grid = iconButton(ui, root, {.which = PrIconKind_Grid, .selected = grid}).clicked;
-            label(ui, root, "0.25m", kMuted);
-            spacer(ui, root);
-            Button play{
-                .text = playing ? "Pause" : "Play",
-                .which = PrIconKind(playing ? PrIconKind_Pause : PrIconKind_Play),
-                .look = ButtonLook_Primary,
-                .selected = playing,
-            };
-            out.play = button(ui, root, play).clicked;
-            button(ui, root, {.which = PrIconKind_Step, .look = ButtonLook_Solid});
-            out.stop = button(ui, root, {.which = PrIconKind_Stop, .look = ButtonLook_Solid}).clicked;
-            divider(ui, root);
-            Dropdown mode{
-                .items = kRenderModes,
-                .count = countOf(kRenderModes),
-                .selected = renderMode,
-                .which = PrIconKind_Cube,
-            };
-            out.renderMode = dropdown(ui, root, mode).index;
-            return out;
-        }
-    };
-    Memo inputs{
-        .tool = state.tool,
-        .space = state.space,
-        .snap = state.snap,
-        .grid = state.grid,
-        .playing = state.playing,
-        .renderMode = state.renderMode,
-    };
-    UiResult<Changed> changed = editor.ui->memo(parent, inputs);
-    if (changed.tool >= 0)
-        state.tool = Tool(changed.tool);
-    if (changed.space >= 0)
-        state.space = uint32_t(changed.space);
-    if (changed.renderMode >= 0)
-        state.renderMode = uint32_t(changed.renderMode);
-    state.snap = state.snap != changed.snap;
-    state.grid = state.grid != changed.grid;
-    if (changed.play)
+    if (button(ui, root, play).clicked)
         state.playing = !state.playing;
-    if (changed.stop)
+    button(ui, root, {.which = PrIconKind_Step, .look = ButtonLook_Solid});
+    if (button(ui, root, {.which = PrIconKind_Stop, .look = ButtonLook_Solid}).clicked)
         state.playing = false;
+    divider(ui, root);
+    renderModes(ui, root, state);
 }
 
 // --- Scene ---
@@ -324,22 +282,12 @@ void buildScenePanel(ElementEditor& editor, PrLayoutNode parent) {
     UiBuilder& ui = *editor.ui;
     EditorState& state = editor.state;
     UiElement panel = ui.div(parent).flexCol().flex1().minH(0).bg(kPanel);
-    struct Header {
-        uint32_t count;
-        bool operator==(const Header&) const = default;
-
-        Clicked build(UiBuilder& ui, UiElement root) const {
-            root.flexCol().shrink0();
-            UiElement header = panelHeader(ui, root, "SCENE");
-            char text[32];
-            badge(ui, header, widgets::count(text, count), kAccent);
-            bool add = iconButton(ui, header, {.which = PrIconKind_Plus, .size = 18}).clicked;
-            iconButton(ui, header, {.which = PrIconKind_Filter, .size = 18});
-            iconButton(ui, header, {.which = PrIconKind_DotsV, .size = 18});
-            return Clicked{add};
-        }
-    };
-    bool add = ui.memo(panel, Header{.count = uint32_t(state.nodes.size())}).clicked;
+    UiElement header = panelHeader(ui, ui.div(panel).flexCol().shrink0(), "SCENE");
+    char text[kPrU64TextMaxBytes];
+    badge(ui, header, widgets::count(text, uint32_t(state.nodes.size())), kAccent);
+    bool add = iconButton(ui, header, {.which = PrIconKind_Plus, .size = 18}).clicked;
+    iconButton(ui, header, {.which = PrIconKind_Filter, .size = 18});
+    iconButton(ui, header, {.which = PrIconKind_DotsV, .size = 18});
 
     sceneRows(editor);
     uint32_t count = uint32_t(editor.rows.size());
@@ -351,8 +299,8 @@ void buildScenePanel(ElementEditor& editor, PrLayoutNode parent) {
     for (uint32_t i = window.first; i < window.end; ++i) {
         const SceneEntity& node = state.nodes[editor.rows[i]];
         TreeRow row{
-            .name = node.name.c_str(),
-            .type = node.typeLabel.c_str(),
+            .name = node.name,
+            .type = node.typeLabel,
             .which = node.icon,
             .depth = node.depth,
             .hasChildren = node.hasChildren,
@@ -415,25 +363,19 @@ void buildAssetGrid(ElementEditor& editor, PrLayoutNode parent, uint32_t count) 
 
 // Declares the project panel: its header, the path of the folder that it shows, and the folder's assets.
 void buildProjectPanel(ElementEditor& editor, PrLayoutNode parent) {
-    UiElement panel = editor.ui->div(parent).flexCol().flex1().minH(0).bg(kPanel);
-    struct Header {
-        bool operator==(const Header&) const = default;
-
-        void build(UiBuilder& ui, UiElement root) const {
-            root.flexCol().shrink0();
-            UiElement header = panelHeader(ui, root, "PROJECT");
-            iconButton(ui, header, {.which = PrIconKind_Plus, .size = 18});
-            iconButton(ui, header, {.which = PrIconKind_Filter, .size = 18});
-            UiElement crumbs = bar(ui, root, kPanel, kRow, 4).borderB(1).borderColor(kLine).fontMono();
-            constexpr PrStringView kSegments[] = {"Assets", "Models", "Textures"};
-            for (uint32_t i = 0; i < 3; ++i) {
-                label(ui, crumbs, kSegments[i], i == 2 ? kText : kMuted);
-                if (i != 2)
-                    label(ui, crumbs, "/", kFaint);
-            }
-        }
-    };
-    editor.ui->memo(panel, Header{});
+    UiBuilder& ui = *editor.ui;
+    UiElement panel = ui.div(parent).flexCol().flex1().minH(0).bg(kPanel);
+    UiElement top = ui.div(panel).flexCol().shrink0();
+    UiElement header = panelHeader(ui, top, "PROJECT");
+    iconButton(ui, header, {.which = PrIconKind_Plus, .size = 18});
+    iconButton(ui, header, {.which = PrIconKind_Filter, .size = 18});
+    UiElement crumbs = bar(ui, top, kPanel, kRow, 4).borderB(1).borderColor(kLine).fontMono();
+    constexpr PrStringView kSegments[] = {"Assets", "Models", "Textures"};
+    for (uint32_t i = 0; i < 3; ++i) {
+        label(ui, crumbs, kSegments[i], i == 2 ? kText : kMuted);
+        if (i != 2)
+            label(ui, crumbs, "/", kFaint);
+    }
     buildAssetGrid(editor, panel, 8);
 }
 
@@ -459,67 +401,41 @@ constexpr bool kGridOff = false;
 // Declares the viewport: its header, the grid, and the HUD's panels over it in its corners. Applies what its controls
 // did to the model.
 void buildViewport(ElementEditor& editor, PrLayoutNode parent) {
+    UiBuilder& ui = *editor.ui;
     EditorState& state = editor.state;
-    struct Changed {
-        int32_t tab = -1;
-        int32_t renderMode = -1;
-        bool grid = false;
-        bool snap = false;
-    };
-    struct Memo {
-        bool grid;
-        bool snap;
-        uint32_t tab;
-        uint32_t renderMode;
-        bool operator==(const Memo&) const = default;
+    UiElement root = ui.div(parent).flexCol().flex1().minH(0).bg(kPanel);
+    UiElement header = panelHeader(ui, root, "VIEWPORT");
+    static constexpr PrStringView kTabs[] = {"Scene", "Game", "Animator"};
+    int32_t tab = segmented(ui, header, {.items = kTabs, .count = 3, .selected = state.viewportTab}).index;
+    if (tab >= 0)
+        state.viewportTab = uint32_t(tab);
+    if (iconButton(ui, header, {.which = PrIconKind_Grid, .selected = state.grid, .size = 18}).clicked)
+        state.grid = !state.grid;
 
-        Changed build(UiBuilder& ui, UiElement root) const {
-            root.flexCol().flex1().minH(0).bg(kPanel);
-            UiElement header = panelHeader(ui, root, "VIEWPORT");
-            Changed out;
-            static constexpr PrStringView kTabs[] = {"Scene", "Game", "Animator"};
-            out.tab = segmented(ui, header, {.items = kTabs, .count = 3, .selected = tab}).index;
-            out.grid = iconButton(ui, header, {.which = PrIconKind_Grid, .selected = grid, .size = 18}).clicked;
+    UiElement view = ui.div(root).flex1().minH(0).relative().overflowHidden().flexCol();
+    UiElement canvas = ui.replaced(view).flex1().minH(0);
+    PrLayoutContent content{};
+    content.kind = PrLayoutContentKind_Painter;
+    content.painter.paint = paintGrid;
+    content.painter.context = const_cast<bool*>(state.grid ? &kGridOn : &kGridOff);
+    prLayoutTreeFrameSetContent(ui.tree(), canvas, &content);
 
-            UiElement view = ui.div(root).flex1().minH(0).relative().overflowHidden().flexCol();
-            UiElement canvas = ui.replaced(view).flex1().minH(0);
-            PrLayoutContent content{};
-            content.kind = PrLayoutContentKind_Painter;
-            content.painter.paint = paintGrid;
-            content.painter.context = const_cast<bool*>(grid ? &kGridOn : &kGridOff);
-            prLayoutTreeFrameSetContent(ui.tree(), canvas, &content);
-
-            UiElement camera = hudPanel(ui, view, false, false, false);
-            readout(ui, camera, "CAM", "persp . 50deg");
-            readout(ui, camera, "POS", "12.400  3.200  -8.750");
-            UiElement modes = hudPanel(ui, view, true, false, true);
-            readout(ui, modes, "VIEW", {});
-            Dropdown mode{
-                .items = kRenderModes,
-                .count = countOf(kRenderModes),
-                .selected = renderMode,
-                .which = PrIconKind_Cube,
-            };
-            out.renderMode = dropdown(ui, modes, mode).index;
-            UiElement stats = hudPanel(ui, view, false, true, true);
-            readout(ui, stats, "FPS", "60.00");
-            readout(ui, stats, "DRAW", "1,412");
-            readout(ui, stats, "TRIS", "2.4M");
-            readout(ui, stats, "GRID", {});
-            out.grid = toggle(ui, stats, {.on = grid}).clicked || out.grid;
-            readout(ui, stats, "SNAP", {});
-            out.snap = toggle(ui, stats, {.on = snap}).clicked;
-            return out;
-        }
-    };
-    Memo inputs{.grid = state.grid, .snap = state.snap, .tab = state.viewportTab, .renderMode = state.renderMode};
-    UiResult<Changed> changed = editor.ui->memo(parent, inputs);
-    if (changed.tab >= 0)
-        state.viewportTab = uint32_t(changed.tab);
-    if (changed.renderMode >= 0)
-        state.renderMode = uint32_t(changed.renderMode);
-    state.grid = state.grid != changed.grid;
-    state.snap = state.snap != changed.snap;
+    UiElement camera = hudPanel(ui, view, false, false, false);
+    readout(ui, camera, "CAM", "persp . 50deg");
+    readout(ui, camera, "POS", "12.400  3.200  -8.750");
+    UiElement modes = hudPanel(ui, view, true, false, true);
+    readout(ui, modes, "VIEW", {});
+    renderModes(ui, modes, state);
+    UiElement stats = hudPanel(ui, view, false, true, true);
+    readout(ui, stats, "FPS", "60.00");
+    readout(ui, stats, "DRAW", "1,412");
+    readout(ui, stats, "TRIS", "2.4M");
+    readout(ui, stats, "GRID", {});
+    if (toggle(ui, stats, {.on = state.grid}).clicked)
+        state.grid = !state.grid;
+    readout(ui, stats, "SNAP", {});
+    if (toggle(ui, stats, {.on = state.snap}).clicked)
+        state.snap = !state.snap;
 }
 
 // --- Console ---
@@ -538,9 +454,9 @@ void buildConsole(ElementEditor& editor, PrLayoutNode parent) {
     } else {
         for (const LogEntry* entry : state.visibleLogs) {
             LogLine line{
-                .time = entry->time.c_str(),
-                .message = entry->message.c_str(),
-                .source = entry->source.c_str(),
+                .time = entry->time,
+                .message = entry->message,
+                .source = entry->source,
                 .level = entry->level,
             };
             logLine(ui, list, line);
@@ -579,7 +495,7 @@ FieldValue readProperty(const PropertyInfo& property, void* at) {
         case PropertyKind_Bool: value.flag = *static_cast<bool*>(at); break;
         case PropertyKind_Enum: value.choice = *static_cast<uint32_t*>(at); break;
         case PropertyKind_Color: value.color = *static_cast<PrColor*>(at); break;
-        case PropertyKind_Asset: value.text = static_cast<std::string*>(at)->c_str(); break;
+        case PropertyKind_Asset: value.text = *static_cast<std::string*>(at); break;
         default: break;
     }
     return value;
@@ -594,8 +510,8 @@ void writeProperty(const PropertyInfo& property, void* at, const FieldValue& val
         case PropertyKind_Bool: *static_cast<bool*>(at) = value.flag; break;
         case PropertyKind_Enum: *static_cast<uint32_t*>(at) = value.choice; break;
         case PropertyKind_Color: *static_cast<PrColor*>(at) = value.color; break;
-        case PropertyKind_Asset: *static_cast<std::string*>(at) = std::string(value.text.view().data,
-            value.text.view().size); break;
+        case PropertyKind_Asset: *static_cast<std::string*>(at) = std::string(value.text.data, value.text.size);
+            break;
         default: break;
     }
 }
@@ -611,8 +527,7 @@ PrColor badgeColor(PrKitBadgeVariant variant) {
 
 // Declares the inspector under `parent`: its header, and a group for each of the entity's components with a row for
 // each of its properties, from the model's descriptions of them (entityComponents), and applies the round's edits to
-// the model. Each row memoizes one property's value, so a round builds only the rows whose values changed, however many
-// properties the entity has.
+// the model.
 void buildInspector(ElementEditor& editor, PrLayoutNode parent) {
     UiBuilder& ui = *editor.ui;
     EditorState& state = editor.state;
@@ -620,53 +535,28 @@ void buildInspector(ElementEditor& editor, PrLayoutNode parent) {
 
     UiElement panel = ui.div(parent).flexCol().flex1().minH(0).bg(kPanel).textColor(kText);
     // The header and the identity of the entity shown.
-    struct Events {
-        bool lock = false;
-        bool enable = false;
+    UiElement top = ui.div(panel).flexCol().shrink0();
+    UiElement header = panelHeader(ui, top, "INSPECTOR");
+    IconButton lock{
+        .which = PrIconKind(state.inspectorLocked ? PrIconKind_Lock : PrIconKind_Unlock),
+        .selected = state.inspectorLocked,
+        .size = 18,
     };
-    struct Header {
-        bool any;                   // whether an entity is shown
-        String name;
-        bool enabled;
-        bool locked;
-        bool operator==(const Header&) const = default;
-
-        Events build(UiBuilder& ui, UiElement root) const {
-            root.flexCol().shrink0();
-            Events out;
-            UiElement header = panelHeader(ui, root, "INSPECTOR");
-            IconButton lock{
-                .which = PrIconKind(locked ? PrIconKind_Lock : PrIconKind_Unlock),
-                .selected = locked,
-                .size = 18,
-            };
-            out.lock = iconButton(ui, header, lock).clicked;
-            iconButton(ui, header, {.which = PrIconKind_DotsV, .size = 18});
-            UiElement identity = bar(ui, root, kPanel, kToolbar, 6).borderB(1).borderColor(kLine);
-            if (any)
-                out.enable = checkbox(ui, identity, {.checked = enabled}).clicked;
-            icon(ui, identity, PrIconKind_Cube, 14, any ? kSecondary : kFaint);
-            body(ui.span(identity).flex1().minW(0).whitespaceNowrap()).text(any ? name.view() : "No selection");
-            badge(ui, identity, "ENTITY", kAccent);
-            return out;
-        }
-    };
-    Header header{
-        .any = entity != nullptr,
-        .name = entity != nullptr ? entity->name.c_str() : "",
-        .enabled = entity != nullptr && entity->enabled,
-        .locked = state.inspectorLocked,
-    };
-    UiResult<Events> events = ui.memo(panel, header);
-    if (events.lock) {
+    if (iconButton(ui, header, lock).clicked) {
         state.inspectorLocked = !state.inspectorLocked;
         state.lockedEntity = state.inspectorLocked && entity != nullptr ? entity->id : 0;
         ++state.edits;
     }
-    if (events.enable && entity != nullptr) {
+    iconButton(ui, header, {.which = PrIconKind_DotsV, .size = 18});
+    UiElement identity = bar(ui, top, kPanel, kToolbar, 6).borderB(1).borderColor(kLine);
+    if (entity != nullptr && checkbox(ui, identity, {.checked = entity->enabled}).clicked) {
         entity->enabled = !entity->enabled;
         ++state.edits;
     }
+    icon(ui, identity, PrIconKind_Cube, 14, entity != nullptr ? kSecondary : kFaint);
+    body(ui.span(identity).flex1().minW(0).whitespaceNowrap())
+        .text(entity != nullptr ? PrStringView(entity->name) : "No selection");
+    badge(ui, identity, "ENTITY", kAccent);
 
     UiElement list = ui.div(panel).flexCol().flex1().minH(0).overflowYScroll();
     if (entity == nullptr)
@@ -690,7 +580,7 @@ void buildInspector(ElementEditor& editor, PrLayoutNode parent) {
         }
         if (!open)
             continue;
-        UiElement rows = ui.div(list, prHashMixKeys(c, 2)).flexCol().py(4).borderB(1).borderColor(kLine) .shrink0();
+        UiElement rows = ui.div(list, prHashMixKeys(c, 2)).flexCol().py(4).borderB(1).borderColor(kLine).shrink0();
         for (uint32_t i = 0; i < component.count; ++i) {
             const PropertyInfo& property = component.properties[i];
             void* at = property.at(state, *entity);
@@ -719,41 +609,32 @@ void buildInspector(ElementEditor& editor, PrLayoutNode parent) {
 
 // Declares the status bar.
 void buildStatusBar(ElementEditor& editor, PrLayoutNode parent) {
+    UiBuilder& ui = *editor.ui;
     EditorState& state = editor.state;
-    struct Memo {
-        uint32_t entities;
-        uint32_t edits;
-        bool playing;
-        bool operator==(const Memo&) const = default;
-
-        void build(UiBuilder& ui, UiElement root) const {
-            root.flexRow().itemsCenter().h(kRow).shrink0().px(8).gap(8).bg(kHeader).borderT(1).borderColor(kLine);
-            icon(ui, root, PrIconKind_Check, 10, kSuccess);
-            label(ui, root, "BUILD OK", kSuccess);
-            char entityText[24];
-            int entitySize = snprintf(entityText, sizeof entityText, "ENT %u", entities);
-            char editText[24];
-            int editSize = snprintf(editText, sizeof editText, "EDITS %u", edits);
-            PrStringView items[] = {
-                "shipwright/Level_01",
-                PrStringView{entityText, size_t(entitySize)},
-                PrStringView{editText, size_t(editSize)},
-                "DRAW 1,412",
-                "TRIS 2.4M",
-                playing ? "PLAY . 60.00fps" : "EDIT . 60.00fps",
-            };
-            for (PrStringView item : items) {
-                divider(ui, root);
-                label(ui, root, item, kMuted);
-            }
-            spacer(ui, root);
-            label(ui, root, "LINE 42 . COL 18", kMuted);
-            divider(ui, root);
-            label(ui, root, "UTF-8", kMuted);
-        }
+    UiElement root = ui.div(parent).flexRow().itemsCenter().h(kRow).shrink0().px(8).gap(8).bg(kHeader).borderT(1)
+        .borderColor(kLine);
+    icon(ui, root, PrIconKind_Check, 10, kSuccess);
+    label(ui, root, "BUILD OK", kSuccess);
+    char entityText[24];
+    int entitySize = snprintf(entityText, sizeof entityText, "ENT %u", uint32_t(state.nodes.size()));
+    char editText[24];
+    int editSize = snprintf(editText, sizeof editText, "EDITS %u", state.edits);
+    PrStringView items[] = {
+        "shipwright/Level_01",
+        PrStringView{entityText, size_t(entitySize)},
+        PrStringView{editText, size_t(editSize)},
+        "DRAW 1,412",
+        "TRIS 2.4M",
+        state.playing ? "PLAY . 60.00fps" : "EDIT . 60.00fps",
     };
-    Memo inputs{.entities = uint32_t(state.nodes.size()), .edits = state.edits, .playing = state.playing};
-    editor.ui->memo(parent, inputs);
+    for (PrStringView item : items) {
+        divider(ui, root);
+        label(ui, root, item, kMuted);
+    }
+    spacer(ui, root);
+    label(ui, root, "LINE 42 . COL 18", kMuted);
+    divider(ui, root);
+    label(ui, root, "UTF-8", kMuted);
 }
 
 } // namespace

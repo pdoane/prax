@@ -127,19 +127,12 @@ round creates it, which is what rows that reorder and panels that come and go ne
 An element's style is its ops, and the builder turns them into the element's record. A library writes ops and nothing
 else: it makes no groups, keeps no cache and has no call to make between rounds.
 
-- The builder finds the record of an element's ops by its place in the round (`prUiRecordFind`, `prUiRecordStore`).
-  The ops are the place's bytes, so an element unchanged since the last frame costs one comparison, and the cache is
-  aligned wherever layout's matching is.
-- On a miss, the builder writes layout's groups from the ops and interns them (layout.md), so two libraries' elements
+- The builder keeps the ops of its last build, by node. An element whose ops are the same there keeps its record, for
+  one comparison of their bytes.
+- Otherwise, the builder writes layout's groups from the ops and interns them (layout.md), so two libraries' elements
   that look alike share their groups.
-- The context ages what it keeps by its rounds, and every library on the context shares it.
 - A value that changes in every round makes a record in each round that it changes. A value that holds still is found
   again.
-
-What the build reads decides what a kept subtree builds again (ui.md, What libraries share, Keeping subtrees). A
-widget reads its look from what its parent provides, so a forma whose theme changes provides a new generation, and
-every build that read the old one builds again. A widget may memoize the part of its build that is worth it (ui.md,
-Memos), and its callers still call a function.
 
 ## Semantics and focus
 

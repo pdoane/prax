@@ -95,12 +95,6 @@ layout commits it.
   parents through the tree's own edits and their marks, erases the committed nodes that no creation continued, sets
   the pending records, and takes the new preorder. A frame that creates the committed tree again marks nothing, and its
   layout costs the same as a layout after no change.
-- **A frame can keep a subtree without declaring it.** A producer that knows a subtree is unchanged creates its root
-  and keeps the root's committed descendants (`prLayoutTreeFrameKeepChildren`): each continues under its committed
-  parent with its committed record, text and highlights, as though the frame had created it again in preorder. The
-  committed preorder holds where each node's subtree ends, so the kept range is contiguous and costs a store for each
-  node. The commit and the layout see an unchanged subtree. The frame lists the kept nodes (`prLayoutTreeFrameKept`)
-  for a client that carries its own data for them.
 - **A frame is a mode of the tree.** Its creation calls take a key and match committed nodes, so they are separate
   from the retained-mode calls in `pr/layout_tree.h`, which create unkeyed nodes. C has no overloads, so the mode shows
   in the function names.

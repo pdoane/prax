@@ -16,28 +16,21 @@
 
 namespace pr_impl {
 
-// A theme, and its tokens in a light and a dark scheme, and a locale, and the formats of its dates. The generation
-// counts the changes of the theme and the locale, so that what a node provides changes with it, and a build kept while
-// its contexts hold builds again.
+// A theme, and its tokens in a light and a dark scheme, and a locale, and the formats of its dates.
 struct Forma {
     PrFormaTheme theme;
     PrFormaTokens tokens[2];
     PrFormaLocale locale;
     FormaDates dates;
     FormaNumbers numbers;
-    uint32_t generation;
 };
 
 namespace {
 
-// What a node provides: the forma, and the generation of its theme that the round sees.
-PR_NO_PADDING_BEGIN
+// What a node provides.
 struct Provided {
     const Forma* forma;
-    uint32_t generation;
-    uint32_t _pad;
 };
-PR_NO_PADDING_END
 
 constexpr PrColor kWhite = {1, 1, 1, 1};
 
@@ -206,7 +199,6 @@ void resolve(Forma& forma) {
     PrFormaSizes size = sizes(forma.theme);
     forma.tokens[0] = PrFormaTokens{.colors = lightColors(ramps), .sizes = size, .ramps = ramps, .dark = false};
     forma.tokens[1] = PrFormaTokens{.colors = darkColors(forma.theme, ramps), .sizes = size, .ramps = ramps, .dark = true};
-    ++forma.generation;
 }
 
 // Destroys the formats of the dates and numbers of the forma.
@@ -253,7 +245,6 @@ void localize(Forma& forma) {
     number.notation = PrIntlNotation_Compact;
     number.compactDisplay = PrIntlCompactDisplay_Short;
     forma.numbers.compact = prIntlNumberFormatCreate(forma.locale.locale, &number);
-    ++forma.generation;
 }
 
 // Returns whether the forma shows its dark tokens in `ui`'s round.
@@ -745,7 +736,7 @@ PrUiPalette prFormaPalette(const PrForma* forma, bool dark) {
 void prFormaProvide(PrUiBuilder* builder, PrLayoutNode node, const PrForma* forma) {
     UiBuilder b(builder);
     PrUi* ui = b.ui();
-    b.provide<Provided>(node) = Provided{.forma = forma, .generation = forma->generation};
+    b.provide<Provided>(node) = Provided{.forma = forma};
     const PrFormaTokens& tokens = forma->tokens[showsDark(*forma, ui) ? 1 : 0];
     prUiBuilderStyle(builder, node, prUiOpFontSize(tokens.sizes.textSize));
     prUiBuilderStyle(builder, node, prUiOpColor(tokens.colors.text));

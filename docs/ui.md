@@ -39,9 +39,11 @@ them. Documents take the same events, so one host feeds native UI and documents 
 ## Interest and routing
 
 - A node's interest is a set of flags that it states in each round that creates it: pressable, focusable, scrollable
-  by the user, a wheel node, a focus scope, transparent to the pointer, its subtree transparent, or disabled. The data
-  that `lib/ui` holds for a node is stored in columns indexed by the node's slot, and each entry is stamped with the
-  handle and the round that wrote it.
+  by the user, a wheel node, a focus scope, transparent to the pointer, its subtree transparent, or disabled.
+- What a build declares of its nodes is a record of the build: an entry for each node, and lists of what few nodes
+  declare, such as claims. The context has two, the build that made the committed tree, by which input is routed, and
+  the one in progress. What lasts from round to round, such as retained state and where focus was, is kept apart from
+  them, by the node's slot.
 - The pointer hits what paints on top, according to the tree's hit test. A press goes to the innermost pressable node
   among the ancestors of the topmost hit. Hover, capture and the cursor walk the tree's parents.
 - Keys are routed by claim. A node claims a key and its modifiers by polling for it. A key press goes to the first node
@@ -99,28 +101,6 @@ another must meet belongs to the context, so that no library owns it:
 - **Records.** The context keeps a cache of the last frame's records by their place in the round, which the element
   builder reads (component_library.md, Records), and the groups that Studio Kit's recipes made. It ages both by its
   rounds, so a library needs no call to begin a round.
-- **Keeping subtrees.** A library that knows what a subtree's build reads, such as a memo's inputs, can keep the
-  subtree instead of building it (`prUiKeep`), and the context answers for the rest. A tracked build
-  (`prUiTrackBegin`, `prUiTrackEnd`) owns its node and the nodes under it that no tracked build inside it owns, and
-  records what it read as the queries answer it: the state of each node that it asked about, which each node stamps
-  with the round of its latest change (routed input, which reaches the nodes above it too; a move of hover, focus or a
-  drop target; an activation; a scroll); the extents that it read, along the axes that it depends on (`prUiExtent`);
-  the contexts from above it, by provider and by a hash of their bytes; the values that are no node's, such as the
-  focused node or the pointer; whether it read a value that runs on with time (a tween, a repeating press,
-  `prUiHoverMilliseconds`); and the tracked builds directly inside it. It also records whether it changed anything outside
-  its node for the round, such as a creation under the overlay or in a portal, or a signal to a node above. A later
-  round keeps the subtree while what its build owns holds, and builds again in place each tracked build inside it that
-  changed, through the type that its library gave it (`PrUiTrackType`), so a change costs the parts that it reached. A
-  build that reads what a tracked build inside it reported depends on that build's node (`prUiRead`). A library tells
-  the context of a change to its own values that a build showed (`prUiChanged`). A kept subtree keeps its flags,
-  cursors, claims, drop targets and retained state, so input routes to it as before.
-- **Memos.** A build memoizes the part of itself that is worth it (`prUiMemo`): the part's inputs, and a function that
-  builds the part from them on a root (`PrUiMemoType`). A round keeps the part's subtree while the inputs equal the
-  last round's, and builds it again otherwise, or alone, from the context's copy of the inputs, when input reaches it
-  inside a kept memo. Inputs are bytes by default, a struct of plain data with any text that it shows after it, and a
-  type that holds more says how to compare, copy and release them, as the C++ layer's memos do. The walk that computed
-  the inputs runs in every round, and what decides when a memo builds again is what its inputs hold (Memos, under
-  Elements).
 - **Text editing.** A library's text controls share one edit (`pr/ui_text_edit.h`). In the simple form, the caller gives
   the text as a value in each round and takes the new text if it changed, and a text buffer holds the text only while
   the control is being edited. A caller whose text needs an edit stream, anchors or history across focus gives its own
@@ -159,21 +139,21 @@ short calls, each named for the property or the common group of properties that 
   after the build returns but the end of the last chain.
 - **Style is complete before children.** The builder turns an element's style into its record once the build creates
   its next element, or returns (`prUiDefer`). So an element's children inherit its text properties as CSS's do. An
-  element styled again later opens again, and finds its record once more.
+  element styled again later opens again, and is given its record once more.
 - **Place.** An op may apply only where the element is first, last, odd or even among its siblings, or not first or
   last, as CSS's structural pseudo-classes select (`e.notLast().mb(4)`, `PrUiWhere`). An element may give ops to each
   of its children instead (`e.children().notFirst().roundedS(0)`), which follow the child's own and override them. So
   a widget styles children that its callers create, as a group joins the buttons in it. What an element's children
   inherit follows its place. Whether a child is the last is known only at the build's end, so a child takes its place
   as the last if it was the last before. If another is the last now, the build's end styles the two again with no
-  transition, and builds again, in another round of the frame, what inherits a text property that changed. A memo's
-  kept root takes the ops of a new place with no build unless they change what its descendants inherit.
-- **Records.** An element's style is a part whose bytes are its properties in the order that its chain set them
-  (component_library.md, Records). An element unchanged since the last frame costs one comparison.
-- **Motion.** A transition moves an element's colors, opacity and transform toward new values over a duration, through
-  the context's tweens. An animation (`UiAnimation`) gives a value over time from a start, a delay and a duration, with
-  layout's timing and easing (pr/layout_animation.h), and keeps frames coming while it runs. A value that changes in
-  each round takes a style in each round.
+  transition, and the frame runs another round if a text property that its descendants inherit changed.
+- **Records.** An element's style is its properties in the order that its chain set them. The builder keeps the styles
+  of its last build, so an element unchanged since then costs one comparison and keeps its record
+  (component_library.md, Records).
+- **Motion.** A transition moves an element's colors, opacity and transform toward new values over a duration. The
+  builder keeps only the values that move. An animation (`UiAnimation`) gives a value over time from a start, a delay
+  and a duration, with layout's timing and easing (pr/layout_animation.h), and keeps frames coming while it runs. A
+  value that changes in each round takes a style in each round.
 - **Resources.** A builder draws with resources that it shares with the builders before and after it (`UiResources`),
   which an application keeps for as long as its font set: the fonts that it sets text in, and the paths that path data
   describes, each parsed once. So a builder made again for a new context draws with fonts whose glyphs are cached
@@ -182,32 +162,19 @@ short calls, each named for the property or the common group of properties that 
   resources parsed, as layout's path content: scaled from its view box to the size that its style gives it, in a
   color, filled or stroked.
 
-### Memos
+### Views
 
-A view is functions that walk the application's model in every round, over the part of it that the view shows, such as
-a list's rows in its scroll's window or an object's properties through its reflection, as immediate mode does. A
-function memoizes the part of its build that is worth it (`ui.memo`, the C++ form of `prUiMemo`): the part's inputs,
-as a struct that compares with a defaulted `==`, and a `build` that creates what they show on the part's root. The
-struct is often local to the function, beside the code that it memoizes, and its build sees nothing but its inputs. A
-widget is a function that memoizes itself, so its callers call a function and see no memo.
+A view is functions that walk the application's model in every round and create elements of what they read, as immediate
+mode does. A widget is a function that builds a part under a parent. It returns the part's root, which its caller may
+style further, and with it what happened to the part in the round, such as a click or an edit (`UiResult`).
 
-- **Kept while unchanged.** A round keeps a memo's subtree, unbuilt, while its inputs equal the copy that the last
-  build kept, its root inherits the same text, and the context finds that nothing it owns has changed (What libraries
-  share, Keeping subtrees). A kept subtree costs a store for each of its nodes. Memos nest, and each decides on its own,
-  so input that reaches a memo inside a kept one builds that memo alone, from the inputs that it kept.
-- **The walk runs.** A memo saves building the elements of what its inputs show, and the walk that computed the inputs
-  runs as before. What decides when a memo builds again is what its inputs hold. A memo over a large part of the model,
-  whose walk would cost too much in every round, holds what tells that part's changes, such as a generation that the
-  model counts, and its kept subtree skips the walk as well. That is the code's choice where it measures one, not a
-  rule of the view.
-- **Results.** A build may return what happened to its part in the round, such as a click or an edit, and `memo`
-  returns it with the root (`UiResult`). A kept memo had nothing happen to it. The build around a memo with a result
-  depends on the memo's root, so that input that reaches the memo builds it too, and it reads the result.
-- **State.** What a memo keeps between rounds that its inputs do not hold, such as where a drag began, is retained state
-  on its root (`UiBuilder::state`), which a kept subtree keeps.
-- **Time.** An animation that a memo shows builds it again in each frame that the animation moves
-  (`prUiRequestMotion`), and a memo that reads the round's time builds again in each frame.
+- **What a round costs.** A round builds the whole view, so its cost follows what the view shows. A part that is
+  unchanged costs its elements' comparisons: layout, paint and text come from the last frame.
+- **Large models.** A view creates only what shows of a model too large to build in every round, as a virtual list
+  creates the items in its scrollport (`prUiVirtualList`).
+- **State.** What a part keeps between rounds that the model does not hold, such as where a drag began, is retained
+  state on its root (`UiBuilder::state`).
 
 The word guess and crossword examples (`examples/word_guess`, `examples/crossword`) are built with elements. The editor benchmark
-(`tools/bench/editor_bench`) builds one editor with Studio Kit's widgets and again with elements and memos, over one
+(`tools/bench/editor_bench`) builds one editor with Studio Kit's widgets and again with elements, over one
 model, and measures both.

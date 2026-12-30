@@ -36,6 +36,11 @@ String fixed(double value, uint32_t decimals) {
     return String(PrStringView(text, prF64FormatFixed(value, decimals, text)));
 }
 
+String padded(double value, uint32_t decimals) {
+    char text[kPrF64FixedMaxBytes];
+    return String(PrStringView(text, prF64FormatPadded(value, decimals, text)));
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -302,4 +307,33 @@ TEST_CASE("a value at a fraction of a range is a multiple of its step past the m
     CHECK(prF64IsNan(prF64RangeAt(0.5, 10, kPrF64Nan, 0)));
     CHECK(prF64IsNan(prF64RangeAt(0.5, 0, kPrF64Infinity, 0)));
     CHECK(prF64RangeAt(0.5, -kPrF64Infinity, 0, 0) == -kPrF64Infinity);
+}
+
+TEST_CASE("a padded format writes every place that it is asked for") {
+    CHECK(padded(0, 0) == "0");
+    CHECK(padded(0, 2) == "0.00");
+    CHECK(padded(1.5, 2) == "1.50");
+    CHECK(padded(3, 2) == "3.00");
+    CHECK(padded(-12.345, 1) == "-12.3");
+    CHECK(padded(0.05, 3) == "0.050");
+    CHECK(padded(999.996, 2) == "1000.00");
+    CHECK(padded(-0.001, 2) == "0.00");
+    CHECK(padded(0.1, 12) == "0.100000000000");
+    CHECK(padded(12e19, 1) == "120000000000000000000.0");
+}
+
+TEST_CASE("a padded format rounds as the fixed format does") {
+    CHECK(padded(0.125, 2) == "0.13");
+    CHECK(padded(-2.5, 0) == "-3");
+    CHECK(padded(1.005, 2) == "1.01");
+    CHECK(padded(1099511627776.25, 1) == "1099511627776.3");
+    for (uint32_t i = 0; i < 20000; ++i) {
+        double value = double(i) * 0.005 - 31;
+        for (uint32_t decimals = 0; decimals < 4; ++decimals) {
+            String expected = fixed(value, decimals);
+            String text = padded(value, decimals);
+            CHECK(parse(text) == parse(expected));
+            CHECK(PrStringView(text).size >= PrStringView(expected).size);
+        }
+    }
 }

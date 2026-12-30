@@ -2,15 +2,14 @@
 // elements (pr/ui_element.h), as Studio Kit's widgets are what editor_view.h is built with. They know nothing of the
 // editor's model, and draw Studio's icons (pr/icon.h) with the builder's resources.
 //
-// A widget takes its inputs as a struct of what it shows, by value, and memoizes itself on them (pr/ui_element.h,
-// Memos), so a round builds only the widgets whose inputs changed or that input reached. Text that a widget shows is
-// static text where its inputs take a PrStringView, and text of the caller's where they take a String.
+// A widget takes what it shows as a struct, and returns its root and what happened to it in the round.
 
 #pragma once
 
+#include "pr/float.h"
 #include "pr/icon.h"
+#include "pr/integer.h"
 #include "pr/kit_data.h"
-#include "pr/string.h"
 #include "pr/ui_element.h"
 
 #include <stdint.h>
@@ -77,8 +76,8 @@ void label(UiBuilder& ui, PrLayoutNode parent, PrStringView text, PrColor color)
 void badge(UiBuilder& ui, PrLayoutNode parent, PrStringView text, PrColor color);
 
 // Formats `value` into `out`, a number to two places or a count.
-PrStringView number(char (&out)[32], float value);
-PrStringView count(char (&out)[32], uint32_t value);
+PrStringView number(char (&out)[kPrF64FixedMaxBytes], float value);
+PrStringView count(char (&out)[kPrU64TextMaxBytes], uint32_t value);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Results
@@ -115,7 +114,6 @@ struct IconButton {
     PrIconKind which;
     bool selected = false;
     float size = 26;
-    bool operator==(const IconButton&) const = default;
 };
 UiResult<Clicked> iconButton(UiBuilder& ui, PrLayoutNode parent, const IconButton& inputs, PrUiKey key = 0);
 
@@ -133,7 +131,6 @@ struct Button {
     PrIconKind which = PrIconKind_None;
     ButtonLook look = ButtonLook_Ghost;
     bool selected = false;
-    bool operator==(const Button&) const = default;
 };
 UiResult<Clicked> button(UiBuilder& ui, PrLayoutNode parent, const Button& inputs, PrUiKey key = 0);
 
@@ -142,7 +139,6 @@ struct Segmented {
     const PrStringView* items;
     uint32_t count;
     uint32_t selected;
-    bool operator==(const Segmented&) const = default;
 };
 UiResult<Chosen> segmented(UiBuilder& ui, PrLayoutNode parent, const Segmented& inputs, PrUiKey key = 0);
 
@@ -151,7 +147,6 @@ struct Tabs {
     const PrStringView* items;
     uint32_t count;
     uint32_t selected;
-    bool operator==(const Tabs&) const = default;
 };
 UiResult<Chosen> tabs(UiBuilder& ui, PrLayoutNode parent, const Tabs& inputs, PrUiKey key = 0);
 
@@ -159,14 +154,12 @@ UiResult<Chosen> tabs(UiBuilder& ui, PrLayoutNode parent, const Tabs& inputs, Pr
 struct Checkbox {
     bool checked;
     PrStringView text;
-    bool operator==(const Checkbox&) const = default;
 };
 UiResult<Clicked> checkbox(UiBuilder& ui, PrLayoutNode parent, const Checkbox& inputs, PrUiKey key = 0);
 
 // A switch, on or off.
 struct Toggle {
     bool on;
-    bool operator==(const Toggle&) const = default;
 };
 UiResult<Clicked> toggle(UiBuilder& ui, PrLayoutNode parent, const Toggle& inputs, PrUiKey key = 0);
 
@@ -178,7 +171,6 @@ struct NumberDrag {
     float max = 1e9f;
     PrStringView unit;
     PrColor axis = kClear;          // a mark of the axis that the number is a component of
-    bool operator==(const NumberDrag&) const = default;
 };
 UiResult<Edited> numberDrag(UiBuilder& ui, PrLayoutNode parent, const NumberDrag& inputs, PrUiKey key = 0);
 
@@ -187,7 +179,6 @@ struct VectorField {
     float value[3];
     float step;
     float min = -1e9f;
-    bool operator==(const VectorField&) const = default;
 };
 UiResult<VectorEdited> vectorField(UiBuilder& ui, PrLayoutNode parent, const VectorField& inputs, PrUiKey key = 0);
 
@@ -196,7 +187,6 @@ struct Slider {
     float value;
     float min = 0;
     float max = 1;
-    bool operator==(const Slider&) const = default;
 };
 UiResult<Edited> slider(UiBuilder& ui, PrLayoutNode parent, const Slider& inputs, PrUiKey key = 0);
 
@@ -227,7 +217,6 @@ struct Menu {
     uint32_t count;
     uint64_t checked = 0;
     uint64_t disabled = 0;
-    bool operator==(const Menu&) const = default;
 };
 UiResult<Ran> menu(UiBuilder& ui, PrLayoutNode parent, const Menu& inputs, PrUiKey key = 0);
 
@@ -237,7 +226,6 @@ struct Dropdown {
     uint32_t count;
     uint32_t selected;
     PrIconKind which = PrIconKind_None;
-    bool operator==(const Dropdown&) const = default;
 };
 UiResult<Chosen> dropdown(UiBuilder& ui, PrLayoutNode parent, const Dropdown& inputs, PrUiKey key = 0);
 
@@ -259,15 +247,14 @@ struct RowEvents {
 
 // A row of a tree: an item's fold, icon, name and type, and its visibility, which shows while the row is hovered.
 struct TreeRow {
-    String name;
-    String type;
+    PrStringView name;
+    PrStringView type;
     PrIconKind which;
     uint32_t depth;
     bool hasChildren;
     bool open;
     bool hidden;
     bool selected;
-    bool operator==(const TreeRow&) const = default;
 };
 UiResult<RowEvents> treeRow(UiBuilder& ui, PrLayoutNode parent, const TreeRow& inputs, PrUiKey key = 0);
 
@@ -287,17 +274,15 @@ struct Tile {
     PrIconKind which;
     PrStringView name;
     bool selected;
-    bool operator==(const Tile&) const = default;
 };
 UiResult<Clicked> tile(UiBuilder& ui, PrLayoutNode parent, const Tile& inputs, PrUiKey key = 0);
 
 // A line of a log.
 struct LogLine {
-    String time;
-    String message;
-    String source;
+    PrStringView time;
+    PrStringView message;
+    PrStringView source;
     PrKitLogLevel level;
-    bool operator==(const LogLine&) const = default;
 };
 UiElement logLine(UiBuilder& ui, PrLayoutNode parent, const LogLine& inputs, PrUiKey key = 0);
 
@@ -307,7 +292,6 @@ struct GroupHeader {
     PrStringView badge;
     PrColor badgeColor;
     bool open;
-    bool operator==(const GroupHeader&) const = default;
 };
 UiResult<Clicked> groupHeader(UiBuilder& ui, PrLayoutNode parent, const GroupHeader& inputs, PrUiKey key = 0);
 
@@ -331,8 +315,7 @@ struct FieldValue {
     bool flag;
     uint32_t choice;
     PrColor color;
-    String text;
-    bool operator==(const FieldValue&) const = default;
+    PrStringView text;
 };
 
 // What an edit of a property row did in the round: the value that it gave the property, and whether the gesture that
@@ -344,8 +327,7 @@ struct FieldEdited {
 };
 
 // A row of an inspector that shows a property by its name, and edits its value as its kind says: within its range and
-// in its unit if it is a number, and among its choices if it is a choice. Its inputs are one property's value, so a
-// walk of many properties builds only the rows whose values changed.
+// in its unit if it is a number, and among its choices if it is a choice.
 struct PropertyRow {
     PrStringView name;
     FieldKind kind;
@@ -356,7 +338,6 @@ struct PropertyRow {
     PrStringView unit;
     const PrStringView* PR_NULLABLE choices = nullptr;
     uint32_t choiceCount = 0;
-    bool operator==(const PropertyRow&) const = default;
 };
 UiResult<FieldEdited> propertyRow(UiBuilder& ui, PrLayoutNode parent, const PropertyRow& inputs, PrUiKey key = 0);
 

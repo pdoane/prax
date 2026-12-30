@@ -219,6 +219,38 @@ TEST_CASE("ui semantic: a window of one context describes the context, and acts 
     CHECK(clicked);
 }
 
+TEST_CASE("ui semantic: a node takes a description and what it opens from calls beside the declaration of what it means") {
+    UiFixture f;
+    f.build = [&] {
+        PrLayoutNode list = f.box(f.root, 0, 0, 200, 100);
+        PrSemanticNodeDesc desc = prSemanticNodeDescDefault(PrSemanticRole_List);
+        desc.name = "Files";
+        prUiSetSemantics(f.ui, list, &desc);
+        prUiOpens(f.ui, list, PrSemanticPopup_Menu, true);
+        PrLayoutNode item = f.box(list, 0, 0, 100, 20);
+        PrSemanticNodeDesc row = prSemanticNodeDescDefault(PrSemanticRole_ListItem);
+        row.name = "Notes";
+        prUiSetSemantics(f.ui, item, &row);
+        prUiDescribes(f.ui, item, "Edited today");
+        prUiDescribes(f.ui, list, "In this folder");
+    };
+    for (uint32_t i = 0; i < 3; ++i) {
+        f.frame();
+        PrSemanticTree* tree = treeOf(f);
+        PrSemanticNode list = prSemanticTreeItem(tree, kPrSemanticRoot, 0).node;
+        PrSemanticNodeDesc desc = prSemanticTreeNodeDesc(tree, list);
+        CHECK(desc.role == PrSemanticRole_List);
+        CHECK(desc.name == "Files");
+        CHECK(desc.description == "In this folder");
+        CHECK(desc.popup == PrSemanticPopup_Menu);
+        CHECK((desc.states & PrSemanticStateFlag_Expanded) != 0);
+        PrSemanticNodeDesc item = prSemanticTreeNodeDesc(tree, prSemanticTreeItem(tree, list, 0).node);
+        CHECK(item.name == "Notes");
+        CHECK(item.description == "Edited today");
+        prSemanticTreeDestroy(tree);
+    }
+}
+
 TEST_CASE("ui semantic: a declaration keeps copies of its strings, which later declarations leave as they were") {
     UiFixture f;
     f.build = [&] {
