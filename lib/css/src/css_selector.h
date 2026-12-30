@@ -319,6 +319,7 @@ enum {
     CssPseudo_FirstLine,
     CssPseudo_FirstLetter,
     CssPseudo_Placeholder,          // what a text control's ::field-content takes while its placeholder shows
+    CssPseudo_Checkmark,            // the part that draws a checkbox or a radio in its native look, in the same place
     CssPseudo_Selection,            // the colors of what the user has selected, in a document or a text control
     CssPseudo_Count,
 };

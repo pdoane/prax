@@ -597,6 +597,7 @@ PrStringView domControlText(const DomControl* control) {
 }
 
 void domControlSetText(DomControl* control, PrStringView text) {
+    control->uncommitted = false;
     if (control->text == nullptr) {
         control->text = prTextEditBufferCreate(text);
         control->view = prTextEditViewCreate(control->text);
@@ -692,6 +693,19 @@ bool domControlValueEmpty(const PrDomElement* element) {
             return true;
     }
     return true;
+}
+
+void domButtonLabel(const PrDomElement* input, PrTextBuffer* out) {
+    PrStringView value = domAttributeValue(input, "value");
+    if (value.data != nullptr) {
+        prTextBufferAppend(out, value);
+        return;
+    }
+    PrDomInputType type = domElementInputType(input);
+    if (type == PrDomInputType_Submit)
+        prTextBufferAppend(out, "Submit");
+    else if (type == PrDomInputType_Reset)
+        prTextBufferAppend(out, "Reset");
 }
 
 PrStatus domControlSetValue(PrDomElement* element, PrStringView value) {
@@ -1130,6 +1144,8 @@ void domControlAttributeChanged(PrDomElement* element, PrStringView name, PrStri
         }
         if (mode == DomValueMode_Value)
             sanitize(element);
+        else
+            valueChanged(element);
         // A radio's type change takes its checkedness from the rest of its group.
         uncheckGroup(element);
         domNotifyStatesChanged(element);

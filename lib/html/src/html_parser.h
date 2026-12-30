@@ -148,13 +148,23 @@ struct HtmlParser {
     uint32_t scripts;
     RawArray<PrDomElement* PR_NONNULL> kept;
 
-    // The bytes of the input that document.write() inserted last, at the read position. A meta element in them declares
-    // no charset, since it is not in the bytes that a charset decodes.
+    // The bytes of the input that document.write() inserted last. A meta element in them declares no charset, since it
+    // is not in the bytes that a charset decodes.
     uint32_t writtenStart;
     uint32_t writtenEnd;
 
+    // True while a token is processed, except while a script that the token ended runs: a write by any other script
+    // that the token runs, such as a custom element's reaction, waits for the parse to go on.
+    bool processing;
+
     bool stopped;                               // true once the parse reaches the end of its input (html/#stop-parsing)
     bool abandoned;                             // true once a change of encoding abandons the parse
+};
+
+// What a script that blocks the parse replaces while it runs (htmlParserBeginScript).
+struct HtmlParserScript {
+    uint32_t insertion;             // the insertion point
+    bool processing;
 };
 
 // Initializes an empty parser over `document`.
@@ -202,8 +212,15 @@ bool htmlParserIsAtRest(const HtmlParser* parser, const HtmlParserRest& rest);
 // active formatting elements, and empties the tokenizer's input. The DOM is the caller's to restore.
 void htmlParserRestore(HtmlParser* parser, const HtmlParserRest& rest);
 
-// Inserts `text` into the input at the parse's read position, for document.write() (html/#document.write()). Valid only
-// while HtmlParserHost::runScript is on the stack.
+// Puts the insertion point where the parse has read to, for a script that blocks the parse, which is about to run
+// (html/#insertion-point). Returns the state that htmlParserEndScript takes once the script has run. The parser does so
+// itself around HtmlParserHost::runScript, so this is for a script that paused the parse.
+HtmlParserScript htmlParserBeginScript(HtmlParser* parser);
+void htmlParserEndScript(HtmlParser* parser, HtmlParserScript script);
+
+// Inserts `text` into the input at the insertion point, and parses up to that point, for document.write()
+// (html/#document-write-steps). What a script pauses waits, and so does a token that the text does not complete, which
+// the next write may. Valid only between htmlParserBeginScript and htmlParserEndScript.
 void htmlParserWrite(HtmlParser* parser, PrStringView text);
 
 // Empties the parser's input and opens it, so that it stays open until htmlParserClose. This makes the parser a

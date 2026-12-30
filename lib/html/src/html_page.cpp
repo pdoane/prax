@@ -1181,9 +1181,10 @@ PrStatus executeScript(PrHtmlPage* page, const PreparedScript* prepared) {
     PrStatus status = page->host.execute(page->host.context, page, &script);
     page->ignoreDestructiveWrites -= destructive;
     page->window->currentScript = previous;
-    page->runningScript = running;
+    // The load event is part of the script's execution, so its listeners write at the insertion point too.
     if (status == PrStatus_Ok && prepared->external)
         domEventFire(prepared->element, "load", domDocumentNow(prepared->element->document));
+    page->runningScript = running;
     return status;
 }
 
@@ -4169,7 +4170,16 @@ void advance(PrHtmlPage* page) {
     if (script != nullptr && script->ready && !cssDocumentHasBlockingSheet(page->window->document)) {
         page->blocking = nullptr;
         page->parsing = true;
+        // The parse that the script paused goes on within it as the script writes.
+        bool html = page->window->document->kind != DomDocumentKind_Xml;
+        HtmlParserScript outer{};
+        if (html) {
+            page->parser.paused = false;
+            outer = htmlParserBeginScript(&page->parser);
+        }
         PrStatus status = stopIfDiscarded(page, executeScript(page, script));
+        if (html)
+            htmlParserEndScript(&page->parser, outer);
         page->parsing = false;
         releaseScript(script);
         // A script's failure stops the parse, as does the end of the document's browsing context. The XML parser has no
@@ -4179,7 +4189,9 @@ void advance(PrHtmlPage* page) {
         } else {
             if (status != PrStatus_Ok)
                 page->parser.status = status;
-            resumeParse(page);
+            // What the script wrote may have met another script that pauses the parse.
+            if (page->blocking == nullptr)
+                resumeParse(page);
         }
     }
     for (uint32_t i = 0; i < page->soon.count;) {
@@ -5271,7 +5283,8 @@ PrStatus htmlDocumentWrite(PrDomDocument* document, PrStringView text) {
             htmlParserAppend(parser, text);
         return PrStatus_Ok;
     }
-    // html/#document-write-steps: a script that the parser runs writes at the parser's read position.
+    // html/#document-write-steps: a script that the parser runs writes at the insertion point, and the parse goes on to
+    // that point before the call returns.
     if (page->runningScript) {
         htmlParserWrite(&page->parser, text);
         return PrStatus_Ok;

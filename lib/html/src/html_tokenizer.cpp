@@ -278,7 +278,7 @@ uint32_t check(HtmlTokenizer* t, uint32_t offset) {
 // Returns the byte at `offset`, or kEof at the end of the input. Reading a character reports the code point errors that
 // html/#preprocessing-the-input-stream names for it, so that a state has them before it decides what the character is.
 uint32_t readByte(HtmlTokenizer* t, uint32_t offset) {
-    if (offset >= t->input.text.count)
+    if (offset >= htmlInputText(t).size)
         return kEof;
 
     uint32_t byte = uint8_t(t->input.text.data[offset]);
@@ -1407,7 +1407,7 @@ bool readPlaintext(HtmlTokenizer* t) {
     uint32_t at = t->input.pos;
     if (at != start)
         return emitRun(t, start, at, seen, HtmlState_Plaintext);
-    if (at >= t->input.text.count)
+    if (at >= htmlInputText(t).size)
         return emitEof(t);
     return emitReplacement(t, HtmlState_Plaintext);
 }
@@ -1541,11 +1541,11 @@ bool readScript(HtmlTokenizer* t) {
 // Inserts well-formed `text` into the input at the read point.
 void insertText(HtmlTokenizer* tokenizer, PrStringView text) {
     RawArray<char>& input = tokenizer->input.text;
-    uint32_t at = tokenizer->input.pos;
+    uint32_t at = input.count - tokenizer->input.rest;
 
     // html/#preprocessing-the-input-stream normalizes the stream that the insertion joins, not the inserted text alone.
-    // A carriage return at the end of the text pairs with a line feed at the read point. A line feed at the start of
-    // the text pairs with a carriage return that ended the text inserted before it. Each pair is a single newline.
+    // A carriage return at the end of the text pairs with a line feed at the insertion point. A line feed at the start
+    // of the text pairs with a carriage return that ended the text inserted before it. Each pair is a single newline.
     uint32_t& carriageReturn = tokenizer->input.carriageReturn;
     if (text.size != 0 && text.data[0] == '\n' && carriageReturn != 0 && at == carriageReturn) {
         text.data += 1;
@@ -1591,23 +1591,55 @@ bool read(HtmlTokenizer* t) {
 // Returns true if the token just read, which the tokenizer started in `state` at `start`, may have been cut short by
 // the end of an input that more input may follow. This is true for a token that the end of the input decided
 // (HtmlTokenizer::cut). It is also true for a token that reached the end of the input, except a markup token closed by
-// its '>', and the text of the data state, whose characters are final. A run of that text ends before a '<' or a '&',
-// so a character token of the data state that starts at one of them is the tag or the character reference that the end
-// of the input cut short.
+// its '>', plaintext, and the text of the data state, whose characters are final. A run of that text ends before a '<'
+// or a '&', so a character token of the data state that starts at one of them is the tag or the character reference
+// that the end of the input cut short.
 bool reachedEnd(const HtmlTokenizer* t, HtmlState state, uint32_t start) {
     const HtmlInput& input = t->input;
     if (t->cut)
         return true;
-    if (input.pos < input.text.count)
+    if (input.pos < htmlInputText(t).size)
         return false;
     switch (t->token.kind) {
         case HtmlTokenKind_Character:
+            if (state == HtmlState_Plaintext)
+                return false;
             return state != HtmlState_Data || input.text.data[start] == '<' || input.text.data[start] == '&';
         case HtmlTokenKind_Eof:
             return true;
         default:
             return input.pos == 0 || input.text.data[input.pos - 1] != '>';
     }
+}
+
+// Ends the RCDATA or RAWTEXT token just read, which started at `start` and reached the end of the input, before the
+// last '<' if that may begin the end tag that closes the text. What is before it is final. Returns false if nothing is.
+bool endBeforeEndTag(HtmlTokenizer* t, HtmlState state, uint32_t start) {
+    if (t->cut || t->token.kind != HtmlTokenKind_Character || (state != HtmlState_Rcdata && state != HtmlState_Rawtext))
+        return false;
+    PrStringView text = htmlInputText(t);
+    // A run of nulls is final. A character reference may go on.
+    if (text.data[start] == '\0')
+        return true;
+    if (state == HtmlState_Rcdata && text.data[start] == '&')
+        return false;
+    PrStringView tag = prRawStringView(&t->lastStartTag);
+    uint32_t end = uint32_t(text.size);
+    uint32_t open = end;
+    while (open > start && text.data[open - 1] != '<')
+        --open;
+    if (open == start || end - open > tag.size + 1)
+        return true;
+    bool closes = open == end || text.data[open] == '/';
+    for (uint32_t i = open + 1; i < end && closes; ++i)
+        closes = prAsciiLower(text.data[i]) == prAsciiLower(tag.data[i - open - 1]);
+    if (!closes)
+        return true;
+    end = open - 1;
+    if (end == start)
+        return false;
+    t->input.pos = end;
+    return emitRun(t, start, end, classesOf(prStringSlice(text, start, end - start)), state);
 }
 
 } // namespace
@@ -1623,6 +1655,7 @@ void htmlTokenizerStart(HtmlTokenizer* tokenizer, PrStringView source, RawArray<
     prTextBufferReset(&repaired);
 
     tokenizer->input.pos = 0;
+    tokenizer->input.rest = 0;
     tokenizer->input.carriageReturn = 0;
     tokenizer->values.count = 0;
     tokenizer->attributes.count = 0;
@@ -1644,7 +1677,8 @@ bool htmlTokenizerNext(HtmlTokenizer* tokenizer) {
     tokenizer->cut = false;
     while (!read(tokenizer)) {
     }
-    if (!tokenizer->open || !reachedEnd(tokenizer, state, pos))
+    bool more = tokenizer->open || tokenizer->writing;
+    if (!more || !reachedEnd(tokenizer, state, pos) || endBeforeEndTag(tokenizer, state, pos))
         return true;
     tokenizer->input.pos = pos;
     tokenizer->checked = checked;
@@ -1661,6 +1695,16 @@ void htmlTokenizerSetState(HtmlTokenizer* tokenizer, HtmlState state, PrStringVi
     prRawStringReplace(&tokenizer->lastStartTag, tag);
 }
 
+uint32_t htmlTokenizerBeginInsertion(HtmlTokenizer* tokenizer) {
+    uint32_t previous = tokenizer->input.rest;
+    tokenizer->input.rest = tokenizer->input.text.count - tokenizer->input.pos;
+    return previous;
+}
+
+void htmlTokenizerEndInsertion(HtmlTokenizer* tokenizer, uint32_t previous) {
+    tokenizer->input.rest = previous;
+}
+
 void htmlTokenizerInsert(HtmlTokenizer* tokenizer, PrStringView text) {
     PrTextBuffer repaired = {};
     insertText(tokenizer, wellFormed(text, &repaired));
@@ -1668,15 +1712,12 @@ void htmlTokenizerInsert(HtmlTokenizer* tokenizer, PrStringView text) {
 }
 
 void htmlTokenizerAppend(HtmlTokenizer* tokenizer, PrStringView text) {
-    PR_ASSERT(tokenizer->open);
-    uint32_t pos = tokenizer->input.pos;
-    tokenizer->input.pos = tokenizer->input.text.count;
+    PR_ASSERT(tokenizer->open && tokenizer->input.rest == 0);
     htmlTokenizerInsert(tokenizer, text);
-    tokenizer->input.pos = pos;
 }
 
 bool htmlTokenizerIsIdle(const HtmlTokenizer* tokenizer) {
-    return tokenizer->state == HtmlState_Data && tokenizer->input.pos == tokenizer->input.text.count;
+    return tokenizer->state == HtmlState_Data && tokenizer->input.pos == htmlInputText(tokenizer).size;
 }
 
 void htmlTokenizerMakeTag(HtmlTokenizer* tokenizer, HtmlTokenKind kind, PrStringView name) {

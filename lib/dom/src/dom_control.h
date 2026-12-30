@@ -43,6 +43,7 @@ struct DomControl {
     PrRawString defaultOverride;        // html/#concept-output-default-value-override, or the null string for none
     PrDomElement* PR_NULLABLE form;     // html/#form-owner, which lists the element among its controls
     bool dirtyValue;                    // html/#concept-fe-dirty
+    bool uncommitted;                   // the user edited the text since the last change event or value from elsewhere
     bool checked;                       // html/#concept-fe-checked
     bool dirtyChecked;                  // html/#concept-input-checked-dirty-flag
     bool indeterminate;                 // html/#dom-input-indeterminate
@@ -170,6 +171,10 @@ void domControlValue(const PrDomElement* element, PrTextBuffer* out);
 
 // Returns true if the control's value is empty, without building it.
 bool domControlValueEmpty(const PrDomElement* element);
+
+// Appends to `out` the label that an input that is a button shows: its value attribute, or what the user agent names a
+// submit or a reset button without one (html/#the-input-element-as-a-button).
+void domButtonLabel(const PrDomElement* input, PrTextBuffer* out);
 
 // Sets an input's value as the value IDL attribute does in the input's mode (html/#dom-input-value), or a textarea's
 // raw value as its value IDL attribute does (html/#dom-textarea-value). Returns InvalidState, the setter's

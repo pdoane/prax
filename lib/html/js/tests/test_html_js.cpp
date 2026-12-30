@@ -8,7 +8,9 @@
 #include "pr/html_js.h"
 #include "pr/html_page.h"
 #include "pr/html_storage.h"
+#include "pr/html_view.h"
 #include "pr/image_select.h"
+#include "pr/layout_compositor.h"
 #include "pr/raw_string.h"
 #include "pr/string_ops.h"
 #include "pr/text_font.h"
@@ -206,6 +208,58 @@ TEST_CASE("a window whose top-level document has an untrustworthy or data: URL e
         CAPTURE(String(url));
         CHECK(run(kSecureExposed, url) == "false,undefined,undefined,false,false,false,false");
     }
+}
+
+TEST_CASE("script meets an element that left the document under the pointer again, with what it stored on it") {
+    Fonts fonts;
+    Engine engine;
+    Host& host = engine.host;
+    engine.base.font = fonts.font;
+    engine.base.shaper = fonts.shaper;
+    PrHtmlHost scripted = prHtmlJsEngineHost(host.engine, &engine.base, true);
+    PrHtmlPage* page = prHtmlPageCreate(&scripted);
+    CHECK(prHtmlPageLoad(page, R"(<style>body { margin: 0 } div { height: 50px }</style><div class=old></div><div></div>
+        <script>
+        document.querySelector('.old').mark = 'kept';
+        const seen = e => log(e.type + ' ' + e.relatedTarget?.mark);
+        document.addEventListener('pointerdown', () => document.querySelector('.old').remove());
+        document.addEventListener('pointerover', seen);
+        document.addEventListener('mouseover', seen);
+        </script>)", "https://example.test/", nullptr) == PrStatus_Ok);
+    PrLayoutCompositorDesc compositorDesc{
+        .clock = &host.clock,
+        .present = [](void* PR_NULLABLE, PrDrawList*, PrColor16) {},
+        .target = [](void* PR_NULLABLE) { return prAffine2Identity(); },
+        .wantFrame = [](void* PR_NULLABLE) {},
+    };
+    PrLayoutCompositor* compositor = prLayoutCompositorCreate(&compositorDesc);
+    PrHtmlViewDesc viewDesc{.page = page, .compositor = compositor};
+    PrHtmlView* view = prHtmlViewCreate(&viewDesc);
+    prHtmlViewSetViewport(view, PrVec2{100, 100});
+    prHtmlViewFlush(view);
+    auto point = [&](PrAppEventKind kind, float y) {
+        PrAppEvent event{.kind = kind, .time = prClockNow(&host.clock)};
+        event.pointer.type = PrAppPointerType_Mouse;
+        event.pointer.position = PrVec2{10, y};
+        event.pointer.clicks = 1;
+        prHtmlViewEvent(view, &event);
+        prHtmlViewFlush(view);
+        prHtmlJsEngineCheckpoint(host.engine);
+        prJsHeapCollect(prHtmlJsEngineHeap(host.engine));
+    };
+    point(PrAppEventKind_PointerMove, 10);
+    point(PrAppEventKind_PointerDown, 10);
+    point(PrAppEventKind_PointerUp, 20);
+    point(PrAppEventKind_PointerMove, 30);
+    PrStringView log = prRawStringView(&host.log);
+    CAPTURE(String(log));
+    CHECK(prStringContains(log, "pointerover kept"));
+    CHECK(prStringContains(log, "mouseover kept"));
+    prHtmlViewDestroy(view);
+    prLayoutCompositorDestroy(compositor);
+    prHtmlJsEngineDestroy(host.engine);
+    host.engine = nullptr;
+    prHtmlPageDestroy(page);
 }
 
 TEST_CASE("the window is the realm's global, and presents its document and location") {
@@ -1975,12 +2029,60 @@ TEST_CASE("a document's collections, focus, colors and stream, and an element's 
         say(document.activeElement === document.body, t.tabIndex);
         p.innerText = 'a\nb';
         say(p.innerHTML);
-        // The markup that a script writes is parsed once the script ends.
-        document.write('<b id="w">w</b>');
-        say(document.getElementById('w'));
-        </script><script>log(document.getElementById('w').textContent)</script>)") ==
+        </script>)") ==
         "true 1 f i true 1 n 1 SCRIPT red visible false true boolean true 1 fooBar true 2 false SyntaxError T "
-        "until-found true true -1 false SyntaxError true 0 a<br>b null w");
+        "until-found true true -1 false SyntaxError true 0 a<br>b");
+}
+
+TEST_CASE("document.write parses what it writes before it returns, and each write follows the one before it") {
+    CHECK(run(R"(<body><script>
+        document.write('<p>one</p>');
+        log(document.querySelectorAll('p').length);
+        document.write('<p>two</p>');
+        log([...document.querySelectorAll('p')].map(p => p.textContent).join());
+        </script><p>three</p><script>log([...document.querySelectorAll('p')].map(p => p.textContent).join())</script>)") ==
+        "1 one,two one,two,three");
+    // A tag waits for the write that completes it, and the text of an element shows as it comes.
+    CHECK(run(R"(<body><script>
+        document.write('<i ti');
+        log(document.querySelector('i'));
+        document.write('tle=x>');
+        log(document.querySelector('i').title);
+        document.write('</i><textarea>a</b></text');
+        log(document.querySelector('textarea').value);
+        document.write('area><plaintext>b</plaintext>');
+        log(document.querySelector('textarea').value + ',' + document.querySelector('plaintext').textContent);
+        </script>)") == "null x a</b> a</b>,b</plaintext>");
+    // A script that a write completes runs within it, and what it writes comes before what the outer script writes
+    // next.
+    CHECK(run(R"(<body><script>
+        const script = 'script';
+        document.write(`<u>1</u><${script}>document.write('<u>2</u>'); log(document.querySelectorAll('u').length)</${script}><u>3</u>`);
+        document.write('<u>4</u>');
+        log([...document.querySelectorAll('u')].map(u => u.textContent).join(''));
+        </script><u>5</u><script>log([...document.querySelectorAll('u')].map(u => u.textContent).join(''))</script>)") ==
+        "2 1234 12345");
+}
+
+TEST_CASE("a write from a custom element's reaction within a write waits for the parse to go on") {
+    CHECK(run(R"(<body><script>
+        customElements.define('a-b', class extends HTMLElement {
+            connectedCallback() { document.write('<u>in</u>'); log(document.querySelectorAll('u').length); }
+        });
+        document.write('<a-b></a-b><s></s>');
+        log([...document.body.querySelectorAll('u, s, a-b')].map(e => e.localName).join());
+        </script>)") == "0 a-b,s,u");
+}
+
+TEST_CASE("a script that writes itself without end stops with an error") {
+    String log = run(R"(<body><script>
+        let depth = 0;
+        const script = 'script';
+        const again = () => { ++depth; document.write(`<${script}>again()</${script}>`); };
+        try { again(); } catch (e) { log(e.name); }
+        </script><script>log(depth > 1)</script>)");
+    CAPTURE(log);
+    CHECK(prStringContains(log, "true"));
 }
 
 TEST_CASE("an element's wrapper is of its interface, which reflects its attributes and builds its tables") {

@@ -56,6 +56,25 @@ FormMethod methodOf(PrStringView value) {
     return FormMethod_Get;
 }
 
+// Returns true if an input of `type` blocks implicit submission (html/#implicit-submission).
+bool blocksSubmission(PrDomInputType type) {
+    switch (type) {
+        case PrDomInputType_Text:
+        case PrDomInputType_Search:
+        case PrDomInputType_Tel:
+        case PrDomInputType_Url:
+        case PrDomInputType_Email:
+        case PrDomInputType_Password:
+        case PrDomInputType_Date:
+        case PrDomInputType_Month:
+        case PrDomInputType_Week:
+        case PrDomInputType_Time:
+        case PrDomInputType_DatetimeLocal:
+        case PrDomInputType_Number: return true;
+        default: return false;
+    }
+}
+
 // Returns the state of an enctype attribute's value, which is application/x-www-form-urlencoded for a missing or
 // invalid value.
 FormEnctype enctypeOf(PrStringView value) {
@@ -442,6 +461,23 @@ void htmlFormSubmit(PrDomElement* form, PrDomElement* submitter, bool fromSubmit
     domEntryListRelease(list);
     domNodeRelease(submitter);
     domNodeRelease(form);
+}
+
+PrDomElement* PR_NULLABLE htmlFormDefaultButton(PrDomElement* form) {
+    PrDomNode* root = domNodeRoot(form);
+    for (PrDomNode* node = domNodeNext(root, root); node != nullptr; node = domNodeNext(root, node)) {
+        PrDomElement* element = domElementFromNode(node);
+        if (element != nullptr && domIsSubmitButton(element) && domFormOwner(element) == form)
+            return element;
+    }
+    return nullptr;
+}
+
+bool htmlFormSubmitsWithoutButton(PrDomElement* form) {
+    uint32_t blocking = 0;
+    for (const PrDomElement* control : domFormFromElement(form)->controls)
+        blocking += domIsHtml(control, PrDomTag_Input) && blocksSubmission(domElementInputType(control)) ? 1 : 0;
+    return blocking <= 1;
 }
 
 bool htmlButtonActivates(const PrDomElement* element) {

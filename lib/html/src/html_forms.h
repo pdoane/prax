@@ -40,6 +40,10 @@ void htmlTextControlCompose(PrDomElement* element, PrStringView text);
 // Reverts or repeats the user's last edit.
 bool htmlTextControlUndo(PrDomElement* element, bool redo);
 
+// Commits the text that the user edited since the last commit, which fires change (html/#event-input-change), as focus
+// leaves the control or Enter is pressed in it. Does nothing for a control with no such edit.
+void htmlTextControlCommit(PrDomElement* element);
+
 // Sets the selection as the user's motion does, with its caret's affinity and the position that a vertical motion
 // keeps. A selection that the motion changed fires select.
 void htmlTextControlSetSelection(PrDomElement* element, const PrTextEditSelection& selection);

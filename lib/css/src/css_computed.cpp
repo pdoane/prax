@@ -64,7 +64,8 @@ CssPseudo computedTarget(PrStringView pseudoElement) {
         }
         if (only) {
             pseudo = cssSelectorPseudo(selectors, selectors->list.first);
-            if (pseudo == CssPseudo_Count || pseudo == CssPseudo_Placeholder || pseudo == CssPseudo_Selection)
+            if (pseudo == CssPseudo_Count || pseudo == CssPseudo_Placeholder || pseudo == CssPseudo_Checkmark ||
+                    pseudo == CssPseudo_Selection)
                 pseudo = CssPseudo_None;
         }
     }

@@ -153,9 +153,10 @@ PrAppEvent toPage(const Browser& b, const Tab& tab, const PrAppEvent& e) {
     return prAppEventPlaced(&e, PrVec2{b.chrome.page.left, b.chrome.page.top}, tab.zoom);
 }
 
-// Returns true while the keyboard goes to the page: the active tab shows a page, and nothing of the chrome has focus.
+// Returns true while the keyboard goes to the page: the active tab shows a page, and nothing of the chrome has focus,
+// or a press in the page has taken it and the chrome's next build lets it go.
 bool pageHasKeys(Browser& b) {
-    return b.chrome.slot != kPrLayoutNodeNone && prUiIsFocused(b.ui, kPrLayoutNodeNone);
+    return b.chrome.slot != kPrLayoutNodeNone && (b.chrome.releaseFocus || prUiFocus(b.ui) == kPrLayoutNodeNone);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -419,9 +420,7 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
                 prAppWindowRequestFrame(window);
                 return;
             }
-            if (view != nullptr)
-                prHtmlViewPostEvent(view, e);
-            break;
+            [[fallthrough]];
         case PrAppEventKind_KeyUp:
         case PrAppEventKind_Text:
         case PrAppEventKind_Paste:

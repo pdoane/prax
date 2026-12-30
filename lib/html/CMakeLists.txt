@@ -75,7 +75,7 @@ if (PR_DEVELOP)
         js/tests/test_windows_js.cpp
     )
     target_link_libraries(html_js_tests PRIVATE prax::compress_select prax::dom prax::font prax::html
-                                                prax::image_select prax::js prax::text)
+                                                prax::image_select prax::js prax::layout prax::text)
     target_link_libraries(html_js_tests PRIVATE prax::text_select)
     target_link_libraries(html_js_tests PRIVATE test_files)
     pr_test_directories(html_js_tests PR_FONTS_DIR=${PR_TEST_FONTS_DIR})

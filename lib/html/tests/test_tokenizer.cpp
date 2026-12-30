@@ -431,7 +431,9 @@ TEST_CASE("an ill-formed sequence reads as U+FFFD") {
     CHECK(tokens("<p title=\"\xff\">") == "start p title=\xef\xbf\xbd");
 
     Reader reader("ab");
+    uint32_t outer = htmlTokenizerBeginInsertion(&reader.tokenizer);
     htmlTokenizerInsert(&reader.tokenizer, "\xf0\x9f\x98\r");
+    htmlTokenizerEndInsertion(&reader.tokenizer, outer);
     CHECK(reader.input() == "\xef\xbf\xbd\nab");
 }
 
@@ -463,7 +465,9 @@ TEST_CASE("an insertion is read next") {
     REQUIRE(reader.next());
     CHECK(reader.text(reader.tokenizer.token.data) == "a");
 
+    uint32_t outer = htmlTokenizerBeginInsertion(&reader.tokenizer);
     htmlTokenizerInsert(&reader.tokenizer, "xy");
+    htmlTokenizerEndInsertion(&reader.tokenizer, outer);
     CHECK(reader.input() == "axy<p>");
 
     Array<String> out;
@@ -474,11 +478,15 @@ TEST_CASE("an insertion is read next") {
 
 TEST_CASE("an insertion is normalized, and pairs with the line feed it meets") {
     Reader reader("\nb");
+    uint32_t outer = htmlTokenizerBeginInsertion(&reader.tokenizer);
     htmlTokenizerInsert(&reader.tokenizer, "a\r");
+    htmlTokenizerEndInsertion(&reader.tokenizer, outer);
     CHECK(reader.input() == "a\nb");
 
     Reader other("\nb");
+    outer = htmlTokenizerBeginInsertion(&other.tokenizer);
     htmlTokenizerInsert(&other.tokenizer, "a\r\r");
+    htmlTokenizerEndInsertion(&other.tokenizer, outer);
     CHECK(other.input() == "a\n\nb");
 }
 
@@ -509,7 +517,9 @@ TEST_CASE("a span read before an insertion still names its own text") {
     // hold it.
     String written;
     written.append(4096, 'x');
+    uint32_t outer = htmlTokenizerBeginInsertion(&reader.tokenizer);
     htmlTokenizerInsert(&reader.tokenizer, written);
+    htmlTokenizerEndInsertion(&reader.tokenizer, outer);
     CHECK(reader.text(name) == "tag");
 }
 
