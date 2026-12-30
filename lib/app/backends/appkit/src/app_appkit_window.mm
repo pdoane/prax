@@ -1272,6 +1272,7 @@ using namespace pr_impl;
     frame.display = appKitDisplayOf(self.window.screen, self.window.backingScaleFactor);
     frame.titleBar = [self titleBar];
     frame.backdrop = self.backdrop;
+    frame.pointers = prAppPointersDefault();
     frame.preferences = prAppUserPreferencesDefault();
     PrAppUserPreferences& preferences = frame.preferences;
     // The accent color is the system's, in sRGB, unless the user chose the multicolor accent, which leaves it to the

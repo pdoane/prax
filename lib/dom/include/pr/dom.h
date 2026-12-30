@@ -37,6 +37,9 @@ typedef struct PrDomFocusEvent PrDomFocusEvent;
 typedef struct PrDomMouseEvent PrDomMouseEvent;
 typedef struct PrDomWheelEvent PrDomWheelEvent;
 typedef struct PrDomPointerEvent PrDomPointerEvent;
+typedef struct PrDomTouch PrDomTouch;
+typedef struct PrDomTouchList PrDomTouchList;
+typedef struct PrDomTouchEvent PrDomTouchEvent;
 typedef struct PrDomKeyboardEvent PrDomKeyboardEvent;
 typedef struct PrDomCompositionEvent PrDomCompositionEvent;
 typedef struct PrDomInputEvent PrDomInputEvent;
@@ -116,6 +119,7 @@ enum {
     PrDomEventKind_Mouse,              // pointerevents4/#mouseevent-interface
     PrDomEventKind_Wheel,              // pointerevents4/#interface-wheelevent
     PrDomEventKind_Pointer,            // pointerevents4/#pointerevent-interface
+    PrDomEventKind_Touch,              // touch-events/#touchevent-interface
     PrDomEventKind_Keyboard,           // uievents/#interface-keyboardevent
     PrDomEventKind_Composition,        // uievents/#interface-compositionevent
     PrDomEventKind_Input,              // uievents/#interface-inputevent
@@ -501,6 +505,107 @@ PrDomPointerEventInit prDomPointerEventMembers(PrDomPointerEvent* event);
 // dispatches keep their last target.
 PrDomPointerEvent* PR_NONNULL const* PR_NULLABLE prDomPointerEventCoalesced(const PrDomPointerEvent* event, uint32_t* count);
 PrDomPointerEvent* PR_NONNULL const* PR_NULLABLE prDomPointerEventPredicted(const PrDomPointerEvent* event, uint32_t* count);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Touch, TouchList, and TouchEvent : UIEvent (touch-events)
+//
+// A touch is a point of contact with a touch surface, and a touch list is a fixed list of touches. Each is reference
+// counted, and a list holds a reference to each of its touches. A touch keeps the target that it was created with as
+// its unadjusted target. Each time a dispatch sets the target of a TouchEvent that holds the touch, the touch's target
+// becomes its unadjusted target retargeted against the event's (touch-events/#retargeting). Positions are in CSS
+// pixels.
+
+// The kind of device that touches (touch-events/#dom-touchtype).
+enum {
+    PrDomTouchType_Direct,          // a finger on a screen
+    PrDomTouchType_Stylus,
+};
+typedef uint8_t PrDomTouchType;
+
+// The members of TouchInit (touch-events/#dom-touchinit). The angles are floats, as the attributes that report them
+// are.
+typedef struct PrDomTouchInit {
+    PrDomEventTarget* target;
+    int32_t identifier;
+    double clientX;
+    double clientY;
+    double screenX;
+    double screenY;
+    double pageX;
+    double pageY;
+    float radiusX;
+    float radiusY;
+    float rotationAngle;
+    float force;
+    float altitudeAngle;
+    float azimuthAngle;
+    PrDomTouchType touchType;
+} PrDomTouchInit;
+
+// Returns an init of `target` and `identifier`, which TouchInit requires, with every other member zero and a direct
+// touch.
+static inline PrDomTouchInit prDomTouchInitDefault(PrDomEventTarget* target, int32_t identifier) {
+    PrDomTouchInit value = {.target = target, .identifier = identifier, .touchType = PrDomTouchType_Direct};
+    return value;
+}
+
+// Creates a touch, with one reference that the caller holds. The touch holds a reference to its target.
+PrDomTouch* prDomTouchCreate(const PrDomTouchInit* init);
+
+// Adds or releases a reference. The last release frees the touch.
+void prDomTouchRetain(PrDomTouch* touch);
+void prDomTouchRelease(PrDomTouch* PR_NULLABLE touch);
+
+// Returns the touch's members, with its target as the last dispatch of an event that holds it retargeted it.
+PrDomTouchInit prDomTouchMembers(const PrDomTouch* touch);
+
+// Creates a list of `count` touches, with one reference that the caller holds.
+PrDomTouchList* prDomTouchListCreate(PrDomTouch* PR_NONNULL const* PR_NULLABLE touches, uint32_t count);
+
+// Adds or releases a reference. The last release frees the list.
+void prDomTouchListRetain(PrDomTouchList* list);
+void prDomTouchListRelease(PrDomTouchList* PR_NULLABLE list);
+
+// Return the number of touches in the list, and the touch at `index`, or null past the last
+// (touch-events/#dom-touchlist-item).
+uint32_t prDomTouchListLength(const PrDomTouchList* list);
+PrDomTouch* PR_NULLABLE prDomTouchListItem(const PrDomTouchList* list, uint32_t index);
+
+// Converts a TouchEvent to each interface that it inherits from.
+PR_HANDLE_UPCAST(DomTouchEvent, DomUiEvent, UiEvent)
+PR_HANDLE_UPCAST(DomTouchEvent, DomEvent, Event)
+
+// The members of TouchEventInit (touch-events/#dom-toucheventinit), and of the EventModifierInit that it extends. A
+// null list is an empty one. The event takes its own reference to each list.
+typedef struct PrDomTouchEventInit {
+    PrDomUiEventInit ui;
+    PrDomModifiers modifiers;
+    PrDomTouchList* PR_NULLABLE touches;
+    PrDomTouchList* PR_NULLABLE targetTouches;
+    PrDomTouchList* PR_NULLABLE changedTouches;
+} PrDomTouchEventInit;
+
+// Returns an init with every member false, null or zero.
+static inline PrDomTouchEventInit prDomTouchEventInitDefault(void) {
+    PrDomTouchEventInit value = {.ui = prDomUiEventInitDefault()};
+    return value;
+}
+
+// Returns an Event as a TouchEvent, or null if it is not one.
+PrDomTouchEvent* PR_NULLABLE prDomTouchEventQuery(PrDomEvent* PR_NULLABLE object);
+
+// Creates a TouchEvent of `type`, with one reference that the caller holds. A null `init` means
+// prDomTouchEventInitDefault.
+PrDomTouchEvent* prDomTouchEventCreate(PrStringView type, const PrDomTouchEventInit* PR_NULLABLE init);
+
+// Return the event's lists: the touches on the surface, those of them that started on the event's target, and those
+// that changed in the event. Each is valid as long as the event is, and is empty for an event that createEvent made.
+PrDomTouchList* prDomTouchEventTouches(const PrDomTouchEvent* event);
+PrDomTouchList* prDomTouchEventTargetTouches(const PrDomTouchEvent* event);
+PrDomTouchList* prDomTouchEventChangedTouches(const PrDomTouchEvent* event);
+
+// Returns the modifier keys that the event reports.
+PrDomModifiers prDomTouchEventModifiers(const PrDomTouchEvent* event);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // KeyboardEvent : UIEvent (uievents)

@@ -4,6 +4,7 @@
 #include "html/src/html_view.h"
 
 #include "pr/alloc.h"
+#include "pr/app_pan.h"
 #include "pr/ascii.h"
 #include "pr/atomic.h"
 #include "pr/css_view.h"
@@ -33,6 +34,7 @@
 #include "dom/src/dom_control.h"
 #include "dom/src/dom_element_state.h"
 #include "dom/src/dom_event.h"
+#include "dom/src/dom_flat.h"
 #include "dom/src/dom_node.h"
 #include "dom/src/dom_range.h"
 #include "dom/src/dom_selection.h"
@@ -66,6 +68,18 @@ struct HtmlViewInbox {
     PrLayoutCompositor* PR_NULLABLE compositor;
     uint64_t embed;                 // the content that the view's document fills (PrHtmlViewDesc::embed)
     Atomic<bool> reducedMotion;     // the user prefers reduced motion, as the view's preferences say
+};
+
+// A finger on the view: the host's id of it, the Touch identifier that its page knows it by, the element that it
+// touched (held), where it touched, and where it is, in the viewport of the element's document.
+struct HtmlViewFinger {
+    PrDomElement* target;
+    uint32_t id;
+    int32_t identifier;
+    PrVec2 downAt;                  // in the view
+    PrVec2 downPoint;
+    PrAppPointerEvent last;         // its last event
+    bool taps;                      // true until it moves too far for a tap, or its page or the pan takes it
 };
 
 struct HtmlView {
@@ -197,6 +211,13 @@ struct HtmlView {
     // presentation runs its smooth scrolls, which fire its events.
     PrLayoutScroller* scroller;
     RawArray<PrLayoutScrollLink> chain;
+
+    // The fingers on the view, the pan that scrolls by them (pr/app_pan.h), and the links of its scrolls, from the
+    // element that the first finger touched outward.
+    RawArray<HtmlViewFinger> fingers;
+    PrAppPan* pan;
+    bool panning;                   // true once the fingers' pointers were canceled for the pan
+    RawArray<PrLayoutScrollLink> panChain;
 
     // The scrollbar that the pointer is over, if `scrollbarOver`, of the scroll container `scrollbarNode` in the
     // document `scrollbarDocument`, which the view holds, and whether the primary button holds its thumb, whose drag
@@ -665,6 +686,120 @@ bool scrollWheel(HtmlView* v, PrDomElement* target, PrVec2 delta, const PrAppEve
     return scrolled.moved;
 }
 
+// Returns the ways of a touch-action value (pointerevents4/#the-touch-action-css-property) that a finger may pan.
+PrAppPanFlags pansOf(CssValueRun value) {
+    PrAppPanFlags pans = 0;
+    for (uint32_t i = 0; i < value.count; i += value.values[i].next) {
+        if (value.values[i].kind != PrCssValueKind_Keyword)
+            continue;
+        switch (cssValueKeyword(&value.values[i])) {
+            case PrCssKeyword_Auto:
+            case PrCssKeyword_Manipulation: pans |= PrAppPanFlag_Any; break;
+            case PrCssKeyword_PanX: pans |= PrAppPanFlag_X; break;
+            case PrCssKeyword_PanY: pans |= PrAppPanFlag_Y; break;
+            case PrCssKeyword_PanLeft: pans |= PrAppPanFlag_Left; break;
+            case PrCssKeyword_PanRight: pans |= PrAppPanFlag_Right; break;
+            case PrCssKeyword_PanUp: pans |= PrAppPanFlag_Up; break;
+            case PrCssKeyword_PanDown: pans |= PrAppPanFlag_Down; break;
+            default: break;
+        }
+    }
+    return pans;
+}
+
+// Returns true if `element` is replaced by content of its own, whatever its display.
+bool isReplaced(const PrDomElement* element) {
+    constexpr PrDomTag kTags[] = {
+        PrDomTag_Img, PrDomTag_Video, PrDomTag_Audio, PrDomTag_Canvas, PrDomTag_Iframe,
+        PrDomTag_Embed, PrDomTag_Object, PrDomTag_Input,
+    };
+    for (PrDomTag tag : kTags) {
+        if (domIsHtml(element, tag))
+            return true;
+    }
+    return prDomElementNamespace(element) == PrDomNamespace_Svg;
+}
+
+// Returns true if touch-action applies to an element of `style`: to all but inline boxes that are not replaced, and the
+// rows, row groups, columns and column groups of a table.
+bool takesTouchAction(const PrDomElement* element, const CssComputedStyle* style) {
+    switch (cssComputedFirstKeyword(style, PrCssProperty_Display)) {
+        case PrCssKeyword_Inline: return isReplaced(element);
+        case PrCssKeyword_Contents:
+        case PrCssKeyword_TableRow:
+        case PrCssKeyword_TableRowGroup:
+        case PrCssKeyword_TableHeaderGroup:
+        case PrCssKeyword_TableFooterGroup:
+        case PrCssKeyword_TableColumn:
+        case PrCssKeyword_TableColumnGroup: return false;
+        default: return true;
+    }
+}
+
+// Sets the pan's chain to that of a scroll from `element` if `first`, and returns the ways that a finger on it may pan:
+// along each axis that a scroll container of the chain can scroll, as the touch-action of the element and of each
+// element out to that container allows (pointerevents4/#determining-supported-direct-manipulation-behavior).
+PrAppPanFlags panFlagsAt(HtmlView* v, PrDomElement* element, bool first) {
+    chainFrom(v, element);
+    if (first) {
+        v->panChain.clear();
+        v->panChain.append(v->chain.data, v->chain.count);
+    }
+    PrAppPanFlags allowed = PrAppPanFlag_Any;
+    PrAppPanFlags pans = 0;
+    PrAppPanFlags undecided = PrAppPanFlag_Any;
+    uint32_t link = 0;
+    // Takes the axes that the link's container scrolls.
+    auto scrolls = [&](PrLayoutScrollLink at) {
+        PrLayoutScrollLinkInfo info{};
+        if (!describeLink(v, at, &info))
+            return;
+        bool x = (info.userAxes & PrLayoutScrollFlag_X) != 0 && info.range.left < info.range.right;
+        bool y = (info.userAxes & PrLayoutScrollFlag_Y) != 0 && info.range.top < info.range.bottom;
+        PrAppPanFlags axes = PrAppPanFlags((x ? PrAppPanFlag_X : 0) | (y ? PrAppPanFlag_Y : 0)) & undecided;
+        pans |= axes & allowed;
+        undecided &= PrAppPanFlags(~axes);
+    };
+    for (PrDomElement* container = element; container != nullptr; container = htmlFrameContainer(container->document)) {
+        PrCssPresentation* presentation = presentationOfDocument(v, container->document);
+        if (presentation == nullptr)
+            break;
+        uint64_t owner = uint64_t(uintptr_t(container->document));
+        for (PrDomNode* n = prDomElementAsNode(container); n != nullptr; n = domFlatParent(n)) {
+            PrDomElement* at = domElementFromNode(n);
+            const CssComputedStyle* style = at != nullptr ? cssPresentationStyle(presentation, at) : nullptr;
+            if (style != nullptr && takesTouchAction(at, style))
+                allowed &= pansOf(cssComputedValue(style, PrCssProperty_TouchAction));
+            PrLayoutNode node = prCssPresentationLayoutNode(presentation, n);
+            bool linked = link < v->chain.count && v->chain.data[link].owner == owner &&
+                v->chain.data[link].node == node && node != kPrLayoutNodeNone;
+            if (linked)
+                scrolls(v->chain.data[link++]);
+        }
+        // The viewport's link ends the document's.
+        while (link < v->chain.count && v->chain.data[link].owner == owner)
+            scrolls(v->chain.data[link++]);
+    }
+    return pans;
+}
+
+// Scrolls by an event that the pan wrote. A coast ends as it moves nothing though it has a distance to go, as at the
+// end of what it scrolls.
+void scrollByPan(HtmlView* v, const PrAppEvent* event) {
+    PrLayoutVec delta = prLayoutVecFromPx(event->scroll.delta);
+    PrLayoutScrolled scrolled = prLayoutScrollerWheel(v->scroller, v->panChain.data, v->panChain.count,
+        prLayoutVecFromPx(event->scroll.position), delta, wheelPhaseOf(event->scroll.phase), 0, event->time);
+    if (!scrolled.moved && (delta.x.raw != 0 || delta.y.raw != 0))
+        prAppPanStop(v->pan);
+}
+
+// Scrolls as far as the content coasts by the time of the rendering update.
+void coast(HtmlView* v) {
+    PrAppEvent event{};
+    if (prAppPanCoasts(v->pan) && prAppPanCoast(v->pan, v->frameStarted, &event))
+        scrollByPan(v, &event);
+}
+
 // Returns the bit in MouseEvent's buttons for a button numbered as in MouseEvent's button. The two numberings swap the
 // secondary and the auxiliary buttons.
 uint16_t buttonBit(int16_t button) {
@@ -936,7 +1071,9 @@ bool fireMouse(HtmlView* v, PrStringView type, PrDomElement* element, PrVec2 poi
         init.ui.event.composed = false;
     }
     init.relatedTarget = related != nullptr ? prDomNodeAsEventTarget(prDomElementAsNode(related)) : nullptr;
-    init.ui.detail = (type == "mousedown" || type == "mouseup") && v->presses != 0 ? int32_t(v->presses) : 1;
+    // Only the events of a button count its presses.
+    if (type == "mousedown" || type == "mouseup")
+        init.ui.detail = v->presses != 0 ? int32_t(v->presses) : 1;
     init.screenX = double(event->pointer.position.x);
     init.screenY = double(event->pointer.position.y);
     init.clientX = double(point.x);
@@ -1112,7 +1249,9 @@ void movePointer(HtmlView* v, HtmlPointer& pointer, PrDomElement* PR_NULLABLE to
     auto fire = [](HtmlView*, void* context, Boundary kind, PrDomElement* target, PrDomElement* related) {
         constexpr const char* kTypes[] = {"pointerout", "pointerleave", "pointerover", "pointerenter"};
         const Fired& f = *static_cast<const Fired*>(context);
-        firePointer(*f.pointer, kTypes[kind], prDomElementAsNode(target), f.point, f.event, -1, related, 0);
+        // A pointer that cannot hover enters as it goes down and leaves as it lifts, so its button is what changed.
+        int16_t button = hovers(f.pointer->type) || f.event->kind == PrAppEventKind_PointerMove ? -1 : 0;
+        firePointer(*f.pointer, kTypes[kind], prDomElementAsNode(target), f.point, f.event, button, related, 0);
     };
     PrDomElement* from = pointer.previous;
     if (from != nullptr)
@@ -1203,13 +1342,26 @@ void pressPdf(HtmlView* v, PrDomElement* element, PrVec2 point, const PrAppEvent
 void pressDocument(HtmlView* v, PrDomElement* element, PrVec2 point, const PrAppEvent* event);
 void collapseBefore(HtmlView* v, PrDomElement* element);
 
+// Counts a press of the primary button on `element`. A multi-click continues only on the element that it began on.
+void countPress(HtmlView* view, PrDomElement* element, const PrAppEvent* event) {
+    if (event->pointer.button != 0)
+        return;
+    view->presses = element == view->pressElement && event->pointer.clicks > 1 ? event->pointer.clicks : 1;
+    view->pressElement = element;
+}
+
 // Presses a button of the host's pointer of `event` (pointerevents4/#dfn-pointerdown). The first button that goes down
 // fires a pointerdown, and a further one a pointermove (pointerevents4/#chorded-button-interactions). A pointerdown
 // that a listener cancels suppresses the press's compatibility mouse events. A press that the mousedown, if any, does
 // not cancel moves the focus (html/#focus-processing-model).
+void pressMouse(HtmlView* view, PrDomElement* element, PrDomElement* PR_NULLABLE target, bool fires, PrVec2 point,
+    const PrAppEvent* event);
+PrHtmlViewEventResult pressFinger(HtmlView* view, PrDomElement* element, HtmlPointer& pointer, PrVec2 point,
+    const PrAppEvent* event);
+
 PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
     view->pointer = event->pointer.position;
-    view->pointed = true;
+    view->pointed = hovers(event->pointer.type);
     // A press on a scrollbar is the scrollbar's, and reaches nothing beneath it.
     if (event->pointer.button == 0 && pressScrollbar(view, event->pointer.position, event->time))
         return PrHtmlViewEventResult_Handled;
@@ -1221,12 +1373,13 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
     // last held them, so both are held until the press is done.
     prDomNodeRetain(prDomElementAsNode(element));
     HtmlPointer& pointer = pointerOf(view, event);
+    if (!hovers(pointer.type)) {
+        PrHtmlViewEventResult result = pressFinger(view, element, pointer, hit.point, event);
+        prDomNodeRelease(prDomElementAsNode(element));
+        return result;
+    }
     int16_t button = mouseButtonOf(event->pointer.button);
     bool first = pointer.buttons == 0;
-    // A pointer that cannot hover fires a mousemove before it first touches
-    // (pointerevents4/#mapping-for-devices-that-do-not-support-hover).
-    if (first && !hovers(pointer.type) && pointer.primary)
-        fireMouse(view, "mousemove", element, hit.point, event);
     pointer.buttons = uint16_t(pointer.buttons | buttonBit(button));
     view->buttons = uint16_t(view->buttons | buttonBit(button));
     processCapture(view, pointer, event);
@@ -1241,10 +1394,6 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
         moveMouse(view, target, hit.point, event);
     if (PrDomDocument* document = prDomNodeOwnerDocument(targetNode))
         htmlPointerSetActiveDocument(&pointer, document);
-    // A pointer that cannot hover is captured by the element that it touches, as if its pointerdown's listeners ran
-    // after setPointerCapture (pointerevents4/#implicit-pointer-capture).
-    if (first && !hovers(pointer.type) && target != nullptr)
-        htmlPointerSetPending(&pointer, target);
     if (first) {
         htmlPointerSetDownTarget(&pointer, target);
         if (!firePointer(pointer, "pointerdown", targetNode, hit.point, event, button, nullptr, 0))
@@ -1252,35 +1401,12 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
     } else {
         firePointer(pointer, "pointermove", targetNode, hit.point, event, button, nullptr, 0);
     }
-    // The pointerdown's listeners may have taken the element out of its document, which then is neither active nor
-    // focused.
-    bool connected = domIsConnected(element);
-    if (connected)
+    // The pointerdown's listeners may have taken the element out of its document, which then is not active.
+    if (domIsConnected(element))
         designate(view, element, prHtmlDocumentSetActive);
-    if (button == 0) {
-        // A press ends the drag of the press before it, and starts one only if it selects.
-        view->selecting = false;
-        // A multi-click continues only on the element that it began on.
-        view->presses = element == view->pressElement && event->pointer.clicks > 1 ? event->pointer.clicks : 1;
-        view->pressElement = element;
-    }
+    countPress(view, element, event);
     notifyActivation(element);
-    bool proceed = true;
-    if (pointer.primary && !pointer.preventMouse && target != nullptr && domIsConnected(target))
-        proceed = fireMouse(view, "mousedown", target, hit.point, event);
-    if (proceed && connected) {
-        htmlFocusPress(element);
-        // The focus events' listeners may have taken the element out of its document too.
-        bool pressed = button == 0 && domIsConnected(element);
-        if (pressed && htmlTextControlIsEditable(element)) {
-            collapseBefore(view, element);
-            pressText(view, element, hit.point, event);
-        } else if (pressed) {
-            pressPdf(view, element, hit.point, event);
-            if (!htmlPdfIsPage(element))
-                pressDocument(view, element, hit.point, event);
-        }
-    }
+    pressMouse(view, element, target, pointer.primary && !pointer.preventMouse, hit.point, event);
     if (button == 0) {
         release(view);
         view->pressed = element;
@@ -1293,9 +1419,37 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
     return PrHtmlViewEventResult_Handled;
 }
 
+// Fires the mousedown of a press of `element` at `target`, if it `fires`, and unless a listener cancels it moves the
+// focus, and the caret or the selection that the press starts. The caller holds both elements.
+void pressMouse(HtmlView* view, PrDomElement* element, PrDomElement* PR_NULLABLE target, bool fires, PrVec2 point,
+        const PrAppEvent* event) {
+    bool primary = event->pointer.button == 0;
+    // A press ends the drag of the press before it, and starts one only if it selects.
+    if (primary)
+        view->selecting = false;
+    // The listeners before the press may have taken the element out of its document, which then is not focused.
+    bool connected = domIsConnected(element);
+    bool proceed = true;
+    if (fires && target != nullptr && domIsConnected(target))
+        proceed = fireMouse(view, "mousedown", target, point, event);
+    if (proceed && connected) {
+        htmlFocusPress(element);
+        // The focus events' listeners may have taken the element out of its document too.
+        bool pressed = primary && domIsConnected(element);
+        if (pressed && htmlTextControlIsEditable(element)) {
+            collapseBefore(view, element);
+            pressText(view, element, point, event);
+        } else if (pressed) {
+            pressPdf(view, element, point, event);
+            if (!htmlPdfIsPage(element))
+                pressDocument(view, element, point, event);
+        }
+    }
+}
+
 // Releases the capture of `pointer` once its last button is up or the pointer is canceled
 // (pointerevents4/#implicit-release-of-pointer-capture). Then moves the pointer, uncaptured, to the element under it. A
-// pointer that cannot hover moves out of the document instead.
+// pointer that cannot hover moves out of the document instead, and leaves the mouse where its last tap put it.
 void endPress(HtmlView* view, HtmlPointer& pointer, const PrAppEvent* event, PrDomElement* PR_NULLABLE under, PrVec2 point) {
     htmlPointerSetPending(&pointer, nullptr);
     processCapture(view, pointer, event);
@@ -1303,8 +1457,18 @@ void endPress(HtmlView* view, HtmlPointer& pointer, const PrAppEvent* event, PrD
     htmlPointerSetDownTarget(&pointer, nullptr);
     PrDomElement* to = hovers(pointer.type) ? under : nullptr;
     movePointer(view, pointer, to, point, event);
-    if (pointer.primary)
+    if (pointer.primary && hovers(pointer.type))
         moveMouse(view, to, point, event);
+}
+
+// Returns the nearest element that contains both `a` and `b`, or null if either is null or none does.
+PrDomElement* PR_NULLABLE commonOf(PrDomElement* PR_NULLABLE a, PrDomElement* PR_NULLABLE b) {
+    if (a == nullptr || b == nullptr)
+        return nullptr;
+    PrDomNode* common = prDomElementAsNode(b);
+    while (common != nullptr && !prDomNodeContains(common, prDomElementAsNode(a)))
+        common = prDomNodeParentNode(common);
+    return common != nullptr ? prDomElementQuery(prDomNodeAsEventTarget(common)) : nullptr;
 }
 
 // Releases a button of the host's pointer of `event` (pointerevents4/#dfn-pointerup). The last button that goes up
@@ -1313,9 +1477,14 @@ void endPress(HtmlView* view, HtmlPointer& pointer, const PrAppEvent* event, PrD
 // canceled pointerdown does not suppress the click or auxclick.
 PrHtmlViewEventResult releasePointer(HtmlView* view, const PrAppEvent* event) {
     view->pointer = event->pointer.position;
-    view->pointed = true;
+    view->pointed = hovers(event->pointer.type);
     if (event->pointer.button == 0 && view->thumbDragging) {
         releaseThumb(view, event->pointer.position);
+        // A finger that lifted is on no scrollbar.
+        if (!hovers(event->pointer.type)) {
+            view->scrollbarOver = false;
+            noteScrollbarPointer(view);
+        }
         return PrHtmlViewEventResult_Handled;
     }
     HtmlPointer& pointer = pointerOf(view, event);
@@ -1353,28 +1522,19 @@ PrHtmlViewEventResult releasePointer(HtmlView* view, const PrAppEvent* event) {
     PrDomElement* clicked = nullptr;
     if (captured != nullptr) {
         clicked = target;
-    } else if (pointer.downTarget != nullptr && element != nullptr) {
-        PrDomNode* common = prDomElementAsNode(element);
-        while (common != nullptr && !prDomNodeContains(common, prDomElementAsNode(pointer.downTarget)))
-            common = prDomNodeParentNode(common);
-        clicked = common != nullptr ? prDomElementQuery(prDomNodeAsEventTarget(common)) : nullptr;
+    } else {
+        clicked = commonOf(pointer.downTarget, element);
     }
     if (clicked != nullptr)
         prDomNodeRetain(prDomElementAsNode(clicked));
-    // A pointer that cannot hover leaves before its click
-    // (pointerevents4/#mapping-for-devices-that-do-not-support-hover).
-    if (last && !hovers(pointer.type))
-        endPress(view, pointer, event, element, hit.point);
     if (clicked != nullptr) {
         int32_t detail = button == 0 ? int32_t(view->presses) : 1;
         firePointer(pointer, button == 0 ? "click" : "auxclick", prDomElementAsNode(clicked), hit.point, event,
             button, nullptr, detail);
         prDomNodeRelease(prDomElementAsNode(clicked));
     }
-    if (last && hovers(pointer.type))
+    if (last)
         endPress(view, pointer, event, element, hit.point);
-    if (last && !hovers(pointer.type))
-        htmlPointerRemove(view->page, pointer.id);
     if (button == 0)
         release(view);
     if (target != nullptr)
@@ -1396,14 +1556,302 @@ void cancelPointer(HtmlView* view, const PrAppEvent* event) {
         target = prDomElementAsNode(pointer.previous);
     if (target != nullptr) {
         prDomNodeRetain(target);
+        // A canceled pointer is nowhere (pointerevents4/#dfn-suppress-a-pointer-event-stream).
+        PrAppEvent nowhere = *event;
+        nowhere.pointer.position = PrVec2{};
         if (prDomNodeIsConnected(target))
-            firePointer(pointer, "pointercancel", target, view->pointer, event, -1, nullptr, 0);
+            firePointer(pointer, "pointercancel", target, PrVec2{}, &nowhere, -1, nullptr, 0);
         prDomNodeRelease(target);
     }
     pointer.buttons = 0;
     movePointer(view, pointer, nullptr, view->pointer, event);
     endPress(view, pointer, event, nullptr, view->pointer);
     htmlPointerRemove(view->page, pointer.id);
+}
+
+// Returns the finger that the host knows by `id`, or null if it is not on the view.
+HtmlViewFinger* PR_NULLABLE fingerOf(HtmlView* view, uint32_t id) {
+    for (HtmlViewFinger& finger : view->fingers) {
+        if (finger.id == id)
+            return &finger;
+    }
+    return nullptr;
+}
+
+// Returns where `finger` is, in the viewport of the document of its target.
+PrVec2 pointOf(const HtmlViewFinger& finger) {
+    return PrVec2{
+        finger.downPoint.x + finger.last.position.x - finger.downAt.x,
+        finger.downPoint.y + finger.last.position.y - finger.downAt.y,
+    };
+}
+
+// Creates the Touch of `finger` (touch-events/#touch-interface).
+PrDomTouch* touchOf(const HtmlViewFinger& finger) {
+    PrVec2 point = pointOf(finger);
+    PrDomMousePlace place = placeOf(finger.target, point);
+    PrDomTouchInit init =
+        prDomTouchInitDefault(prDomNodeAsEventTarget(prDomElementAsNode(finger.target)), finger.identifier);
+    init.screenX = double(finger.last.position.x);
+    init.screenY = double(finger.last.position.y);
+    init.clientX = double(point.x);
+    init.clientY = double(point.y);
+    init.pageX = place.pageX;
+    init.pageY = place.pageY;
+    init.radiusX = finger.last.contactSize.x / 2;
+    init.radiusY = finger.last.contactSize.y / 2;
+    init.force = finger.last.pressure;
+    return prDomTouchCreate(&init);
+}
+
+// Fires a TouchEvent of `type` at the target of `finger`, for its change by the host's `event`, which can be canceled
+// if `cancelable` (touch-events/#touchevent-interface). Its lists hold the fingers on the target's document, `finger`
+// among them unless it is `gone`. Returns true if no listener canceled it.
+bool fireTouch(HtmlView* view, const HtmlViewFinger& finger, PrStringView type, const PrAppEvent* event,
+        bool cancelable, bool gone) {
+    RawArray<PrDomTouch*> touches;
+    RawArray<PrDomTouch*> onTarget;
+    PrDomTouch* changed = touchOf(finger);
+    for (const HtmlViewFinger& other : view->fingers) {
+        bool same = other.id == finger.id;
+        if (other.target->document != finger.target->document || (same && gone))
+            continue;
+        PrDomTouch* touch = same ? changed : touchOf(other);
+        touches.push(touch);
+        if (other.target == finger.target)
+            onTarget.push(touch);
+    }
+    PrDomTouchEventInit init = prDomTouchEventInitDefault();
+    init.ui = inputInit(finger.target, cancelable, event->time);
+    init.modifiers = modifiersOf(event->modifiers);
+    init.touches = prDomTouchListCreate(touches.data, touches.count);
+    init.targetTouches = prDomTouchListCreate(onTarget.data, onTarget.count);
+    init.changedTouches = prDomTouchListCreate(&changed, 1);
+    PrDomTouchEvent* fired = prDomTouchEventCreate(type, &init);
+    prDomTouchListRelease(init.touches);
+    prDomTouchListRelease(init.targetTouches);
+    prDomTouchListRelease(init.changedTouches);
+    for (PrDomTouch* touch : touches) {
+        if (touch != changed)
+            prDomTouchRelease(touch);
+    }
+    prDomTouchRelease(changed);
+    touches.reset();
+    onTarget.reset();
+    PrDomEventTarget* target = prDomNodeAsEventTarget(prDomElementAsNode(finger.target));
+    bool proceed = dispatchTrusted(target, prDomTouchEventAsEvent(fired));
+    prDomEventRelease(prDomTouchEventAsEvent(fired));
+    return proceed;
+}
+
+// Presses a finger on `element`: its pointerdown and its touchstart (touch-events/#mouse-events has the mouse events of
+// a tap follow its touchend). The element that it touches captures its pointer, as if the pointerdown's listeners ran
+// after setPointerCapture (pointerevents4/#implicit-pointer-capture). A listener that cancels the touchstart keeps the
+// finger from scrolling and from tapping. The ways that the finger may pan are those before any listener runs
+// (pointerevents4/#the-touch-action-css-property). A finger that stops a coast does not tap, and one that joins a pan
+// has no pointer. The caller holds the element.
+PrHtmlViewEventResult pressFinger(HtmlView* view, PrDomElement* element, HtmlPointer& pointer, PrVec2 point,
+        const PrAppEvent* event) {
+    bool first = view->fingers.count == 0;
+    if (first)
+        view->panning = false;
+    PrAppPanFlags pans = panFlagsAt(view, element, first);
+    PrAppEvent scroll{};
+    bool free = prAppPanEvent(view->pan, event, pans, &scroll) == PrAppPanResult_Content;
+    int32_t identifier = 0;
+    for (uint32_t i = 0; i < view->fingers.count;) {
+        bool taken = view->fingers.data[i].identifier == identifier;
+        identifier += taken ? 1 : 0;
+        i = taken ? 0 : i + 1;
+    }
+    // Fingers that are down together do not tap.
+    for (HtmlViewFinger& other : view->fingers)
+        other.taps = false;
+    prDomNodeRetain(prDomElementAsNode(element));
+    view->fingers.push(HtmlViewFinger{
+        .target = element,
+        .id = event->pointer.id,
+        .identifier = identifier,
+        .downAt = event->pointer.position,
+        .downPoint = point,
+        .last = event->pointer,
+        .taps = first && free,
+    });
+    if (view->panning) {
+        htmlPointerRemove(view->page, pointer.id);
+    } else {
+        pointer.buttons = buttonBit(0);
+        movePointer(view, pointer, element, point, event);
+        htmlPointerSetActiveDocument(&pointer, element->document);
+        htmlPointerSetPending(&pointer, element);
+        htmlPointerSetDownTarget(&pointer, element);
+        if (!firePointer(pointer, "pointerdown", prDomElementAsNode(element), point, event, 0, nullptr, 0))
+            pointer.preventMouse = true;
+        if (domIsConnected(element))
+            designate(view, element, prHtmlDocumentSetActive);
+        if (first)
+            countPress(view, element, event);
+    }
+    HtmlViewFinger* finger = fingerOf(view, event->pointer.id);
+    if (finger == nullptr || fireTouch(view, *finger, "touchstart", event, free, false))
+        return PrHtmlViewEventResult_Handled;
+    prAppPanReject(view->pan);
+    finger = fingerOf(view, event->pointer.id);
+    if (finger != nullptr)
+        finger->taps = false;
+    return PrHtmlViewEventResult_Canceled;
+}
+
+// Moves a finger: its pointermove and its touchmove, and once it pans, its touchmove alone, which can no longer be
+// canceled, and its scroll. As the pan begins, every finger's pointer is canceled, unless a listener cancels the
+// touchmove that began it, which keeps the fingers from panning.
+PrHtmlViewEventResult moveFinger(HtmlView* view, const PrAppEvent* hostEvent) {
+    HtmlViewFinger* finger = fingerOf(view, hostEvent->pointer.id);
+    if (finger == nullptr)
+        return PrHtmlViewEventResult_Ignored;
+    PrAppEvent moved = *hostEvent;
+    const PrAppEvent* event = &moved;
+    PrVec2 at = moved.pointer.position;
+    moved.pointer.movement = PrVec2{at.x - finger->last.position.x, at.y - finger->last.position.y};
+    view->pointer = at;
+    finger->last = moved.pointer;
+    if (prF32Hypot(at.x - finger->downAt.x, at.y - finger->downAt.y) > prAppPanOptionsDefault().slop)
+        finger->taps = false;
+    PrAppEvent scroll{};
+    PrAppPanResult result = prAppPanEvent(view->pan, event, 0, &scroll);
+    PrVec2 point = pointOf(*finger);
+    if (!view->panning) {
+        HtmlPointer& pointer = pointerOf(view, event);
+        processCapture(view, pointer, event);
+        ViewHit hit = hitAt(view, at);
+        PrDomNode* captured = pointer.captureTarget;
+        PrDomElement* over = captured != nullptr ? boundaryElement(captured) : hit.element;
+        PrDomNode* target = captured != nullptr ? captured : over != nullptr ? prDomElementAsNode(over) : nullptr;
+        if (target != nullptr) {
+            prDomNodeRetain(target);
+            PrVec2 place = captured != nullptr ? point : hit.point;
+            movePointer(view, pointer, over, place, event);
+            if (prDomNodeIsConnected(target))
+                firePointer(pointer, "pointermove", target, place, event, -1, nullptr, 0);
+            prDomNodeRelease(target);
+        }
+    }
+    finger = fingerOf(view, event->pointer.id);
+    bool cancelable = result == PrAppPanResult_Content || result == PrAppPanResult_Begin;
+    if (finger != nullptr && !fireTouch(view, *finger, "touchmove", event, cancelable, false)) {
+        prAppPanReject(view->pan);
+        finger = fingerOf(view, event->pointer.id);
+        if (finger != nullptr)
+            finger->taps = false;
+        return PrHtmlViewEventResult_Canceled;
+    }
+    if (result == PrAppPanResult_Begin) {
+        view->panning = true;
+        designate(view, nullptr, prHtmlDocumentSetActive);
+        for (uint32_t i = 0; i < view->fingers.count; ++i) {
+            PrAppEvent canceled = *event;
+            canceled.kind = PrAppEventKind_PointerCancel;
+            canceled.pointer = view->fingers.data[i].last;
+            view->fingers.data[i].taps = false;
+            cancelPointer(view, &canceled);
+        }
+    }
+    if (result == PrAppPanResult_Begin || result == PrAppPanResult_Scroll)
+        scrollByPan(view, &scroll);
+    return PrHtmlViewEventResult_Handled;
+}
+
+// Runs the tap of a finger that lifted over `element`, at `point`: the compatibility mouse events, unless a listener
+// canceled the pointerdown (`preventMouse`), the focus and the caret that a press moves, and the click at `clicked`
+// (touch-events/#mouse-events). The mouse stays where the tap put it, so the element stays hovered until the next. The
+// caller holds both elements.
+void tap(HtmlView* view, const HtmlPointer& pointer, PrDomElement* element, PrDomElement* clicked, PrVec2 point,
+        bool preventMouse, const PrAppEvent* event) {
+    bool fires = !preventMouse;
+    if (fires) {
+        moveMouse(view, element, point, event);
+        if (domIsConnected(element))
+            fireMouse(view, "mousemove", element, point, event);
+    }
+    view->buttons = buttonBit(0);
+    pressMouse(view, element, element, fires, point, event);
+    view->buttons = 0;
+    view->selecting = false;
+    if (fires && domIsConnected(element))
+        fireMouse(view, "mouseup", element, point, event);
+    if (domIsConnected(clicked))
+        firePointer(pointer, "click", prDomElementAsNode(clicked), point, event, 0, nullptr, int32_t(view->presses));
+}
+
+// Lifts a finger, or takes it away if the system canceled it: its pointerup or pointercancel, unless the pan has it,
+// and its touchend or touchcancel. A finger that lifts near where it touched, and whose touch no listener canceled,
+// taps.
+PrHtmlViewEventResult liftFinger(HtmlView* view, const PrAppEvent* event) {
+    HtmlViewFinger* found = fingerOf(view, event->pointer.id);
+    if (found == nullptr)
+        return PrHtmlViewEventResult_Ignored;
+    bool up = event->kind == PrAppEventKind_PointerUp;
+    view->pointer = event->pointer.position;
+    found->last = event->pointer;
+    HtmlViewFinger finger = *found;
+    PrAppEvent scroll{};
+    PrAppPanResult result = prAppPanEvent(view->pan, event, 0, &scroll);
+    bool content = !view->panning;
+    bool taps = up && content && finger.taps;
+    if (result == PrAppPanResult_Scroll)
+        scrollByPan(view, &scroll);
+    PrVec2 point = pointOf(finger);
+    PrDomElement* element = nullptr;
+    PrDomElement* clicked = nullptr;
+    bool preventMouse = false;
+    if (content)
+        designate(view, nullptr, prHtmlDocumentSetActive);
+    if (content && !up)
+        cancelPointer(view, event);
+    HtmlPointer* pointer = content && up ? &pointerOf(view, event) : nullptr;
+    if (pointer != nullptr) {
+        notifyActivation(finger.target);
+        processCapture(view, *pointer, event);
+        ViewHit hit = hitAt(view, event->pointer.position);
+        PrDomNode* captured = pointer->captureTarget;
+        PrDomElement* over = captured != nullptr ? boundaryElement(captured) : hit.element;
+        PrDomNode* target = captured != nullptr ? captured : over != nullptr ? prDomElementAsNode(over) : nullptr;
+        element = hit.element;
+        clicked = captured != nullptr ? over : element;
+        if (element != nullptr)
+            prDomNodeRetain(prDomElementAsNode(element));
+        if (clicked != nullptr)
+            prDomNodeRetain(prDomElementAsNode(clicked));
+        PrVec2 at = captured != nullptr ? point : hit.point;
+        point = hit.point;
+        pointer->buttons = 0;
+        preventMouse = pointer->preventMouse;
+        if (target != nullptr) {
+            prDomNodeRetain(target);
+            movePointer(view, *pointer, over, at, event);
+            if (prDomNodeIsConnected(target))
+                firePointer(*pointer, "pointerup", target, at, event, 0, nullptr, 0);
+            prDomNodeRelease(target);
+        }
+        endPress(view, *pointer, event, nullptr, at);
+    }
+    bool proceed = fireTouch(view, finger, up ? "touchend" : "touchcancel", event, up && content, true);
+    for (uint32_t i = 0; i < view->fingers.count; ++i) {
+        if (view->fingers.data[i].id == finger.id) {
+            view->fingers.erase(i);
+            break;
+        }
+    }
+    if (taps && proceed && pointer != nullptr && element != nullptr && clicked != nullptr)
+        tap(view, *pointer, element, clicked, point, preventMouse, event);
+    if (pointer != nullptr)
+        htmlPointerRemove(view->page, pointer->id);
+    if (element != nullptr)
+        prDomNodeRelease(prDomElementAsNode(element));
+    if (clicked != nullptr)
+        prDomNodeRelease(prDomElementAsNode(clicked));
+    prDomNodeRelease(prDomElementAsNode(finger.target));
+    return proceed ? PrHtmlViewEventResult_Handled : PrHtmlViewEventResult_Canceled;
 }
 
 // Handles the host's pointer of `event` leaving the view: the pointer leaves every element, and so does the legacy
@@ -1619,6 +2067,7 @@ void scrollByKey(HtmlView* v, PrDomElement* element, const PrAppEvent* event, bo
     }
     if (!scrolls)
         return;
+    prAppPanStop(v->pan);
     chainFrom(v, element);
     prLayoutScrollerKey(v->scroller, v->chain.data, v->chain.count, key, direction,
         prLayoutUnitFromPx(kScrollKeyLine), smooth ? PrLayoutScrollerFlag_Smooth : 0, event->time);
@@ -2075,7 +2524,9 @@ ViewEventFlags scrollInCompositor(const HtmlViewInbox* inbox, const PrAppEvent* 
 // the first is not canceled, the compositor lets the rest of the sequence scroll without waiting.
 PrHtmlViewEventResult wheel(HtmlView* v, const PrAppEvent* event, ViewEventFlags flags) {
     // A gesture's Begin or End that moves nothing fires no wheel event, though it counts in the sequence: a Begin after
-    // a pause ends the sequence before it, so that the gesture's first move starts its own.
+    // a pause ends the sequence before it, so that the gesture's first move starts its own. The user's wheel takes over
+    // from a coast.
+    prAppPanStop(v->pan);
     bool starts = !continuesWheel(v, event);
     PrVec2 moved = prAppEventScrollPixels(event, kPrAppScrollLineHeight);
     if (moved.x == 0 && moved.y == 0) {
@@ -2158,6 +2609,7 @@ void applyPost(void* PR_NULLABLE context) {
                 prHtmlViewSetViewport(view, post->frame.extent);
                 prHtmlViewSetDisplay(view, &post->frame.display);
                 prHtmlViewSetUserPreferences(view, &post->frame.preferences);
+                prHtmlViewSetPointers(view, post->frame.pointers);
                 prHtmlViewSetTime(view, post->frame.time);
                 prHtmlViewSetZoom(view, post->zoom);
                 break;
@@ -2822,14 +3274,14 @@ bool wantsFrame(HtmlView* v) {
     if (prHtmlPagePresentation(v->page) == nullptr || prHtmlPageIsRenderBlocked(v->page))
         return false;
     return v->stale || documentOf(v) != v->presented || v->hoverDue || v->dragDue || caretChanged(v) ||
-        prLayoutCompositorHasScrolls(v->compositor, v->embeds.data, v->embeds.count);
+        prAppPanCoasts(v->pan) || prLayoutCompositorHasScrolls(v->compositor, v->embeds.data, v->embeds.count);
 }
 
 // Applies what the view took in since its last frame, as a rendering update starts (htmlViewBeginFrame): the offsets
 // that the compositor scrolled to, whose scroll events the update fires, one drag for the pointer's moves since the
-// last frame, a hover for those moves and for a scroll under the pointer, and a scroll that brings the caret that the
-// user moved into view, so the update's scroll steps fire its events. The document is brought up to date only for those
-// that read it.
+// last frame, the coast of the last pan, a hover for those moves and for a scroll under the pointer, and a scroll that
+// brings the caret that the user moved into view, so the update's scroll steps fire its events. The document is brought
+// up to date only for those that read it.
 void beginFrame(HtmlView* v) {
     v->frameStarted = prClockNow(prDomAgentClock(v->inbox->agent));
     findPages(v);
@@ -2838,6 +3290,7 @@ void beginFrame(HtmlView* v) {
     if (presentation == nullptr || prHtmlPageIsRenderBlocked(v->page))
         return;
     paginate(v, presentation);
+    coast(v);
     drag(v);
     if (v->hoverDue) {
         cssPresentationFlush(presentation);
@@ -2962,11 +3415,28 @@ void present(HtmlView* v) {
         v->onPresented(v->presentedContext, &stats);
 }
 
+// Returns true if an event of `kind` is a pointer's.
+bool isPointer(PrAppEventKind kind) {
+    return kind == PrAppEventKind_PointerMove || kind == PrAppEventKind_PointerDown || kind == PrAppEventKind_PointerUp ||
+        kind == PrAppEventKind_PointerCancel || kind == PrAppEventKind_PointerEnter ||
+        kind == PrAppEventKind_PointerLeave;
+}
+
 // Handles an event that the compositor treated as `flags` say, as prHtmlViewEvent describes. Input other than a move
 // sees the selection that the moves before it dragged.
 PrHtmlViewEventResult handleEvent(HtmlView* view, const PrAppEvent* event, ViewEventFlags flags) {
     if (event->kind != PrAppEventKind_PointerMove)
         drag(view);
+    // A finger that drags a scrollbar's thumb moves it as the mouse does.
+    bool finger = isPointer(event->kind) && !hovers(event->pointer.type) && !view->thumbDragging;
+    if (finger && event->kind == PrAppEventKind_PointerMove)
+        return moveFinger(view, event);
+    if (finger && (event->kind == PrAppEventKind_PointerUp || event->kind == PrAppEventKind_PointerCancel))
+        return liftFinger(view, event);
+    if (finger && event->kind != PrAppEventKind_PointerDown)
+        return PrHtmlViewEventResult_Handled;
+    if (event->kind == PrAppEventKind_PointerCancel && !hovers(event->pointer.type))
+        return releasePointer(view, event);
     switch (event->kind) {
         case PrAppEventKind_KeyDown:
             return keyDown(view, event);
@@ -2982,7 +3452,7 @@ PrHtmlViewEventResult handleEvent(HtmlView* view, const PrAppEvent* event, ViewE
             return PrHtmlViewEventResult_Handled;
         case PrAppEventKind_PointerMove:
             view->pointer = event->pointer.position;
-            view->pointed = true;
+            view->pointed = hovers(event->pointer.type);
             // A held thumb takes the pointer's moves, and nothing beneath it sees them.
             if (view->thumbDragging) {
                 dragThumb(view, event->pointer.position, event->time);
@@ -3068,6 +3538,8 @@ PrHtmlView* prHtmlViewCreate(const PrHtmlViewDesc* desc) {
         .heading = headingOfLink,
     };
     v->scroller = prLayoutScrollerCreate(&host);
+    PrAppPanOptions pan = prAppPanOptionsDefault();
+    v->pan = prAppPanCreate(&pan);
     PR_ASSERT(v->page->view == nullptr);
     v->page->view = v;
     return v;
@@ -3107,6 +3579,11 @@ void prHtmlViewDestroy(PrHtmlView* PR_NULLABLE view) {
     if (commit.removedCount != 0)
         prLayoutCompositorCommit(view->compositor, &commit);
     prLayoutScrollerDestroy(view->scroller);
+    prAppPanDestroy(view->pan);
+    view->panChain.reset();
+    for (const HtmlViewFinger& finger : view->fingers)
+        prDomNodeRelease(prDomElementAsNode(finger.target));
+    view->fingers.reset();
     view->chain.reset();
     view->pages.reset();
     view->found.reset();
@@ -3142,6 +3619,10 @@ void prHtmlViewSetDisplay(PrHtmlView* view, const PrAppDisplay* display) {
 void prHtmlViewSetUserPreferences(PrHtmlView* view, const PrAppUserPreferences* preferences) {
     prHtmlPageSetUserPreferences(view->page, preferences);
     view->inbox->reducedMotion.store(preferences->reducedMotion);
+}
+
+void prHtmlViewSetPointers(PrHtmlView* view, PrAppPointers pointers) {
+    prHtmlPageSetPointers(view->page, pointers);
 }
 
 void prHtmlViewSetWindow(PrHtmlView* view, PrAppWindow* PR_NULLABLE window) {

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "pr/app_display.h"
+#include "pr/app_pointers.h"
 #include "pr/app_user_preferences.h"
 #include "pr/base.h"
 #include "pr/layout_compositor.h"
@@ -28,6 +29,7 @@ struct FrameState {
     PrVec2 extent{};                    // the window's extent, in px
     PrAppDisplay display = prAppDisplayDefault();
     PrAppUserPreferences preferences = prAppUserPreferencesDefault();
+    PrAppPointers pointers = prAppPointersDefault();
     bool occluded = false;              // true if no part of the window was visible (see frameShowsSame)
     uint64_t textureGeneration = 0;     // the texture cache's generation (prTextureCacheGeneration)
 

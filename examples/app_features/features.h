@@ -187,12 +187,14 @@ struct Features {
     String lastKeyText;
     String fields[PrAppTextInputKind_Count];
 
-    // Gestures: the scale and the angle that the gestures add up to, the last swipe, and the trackpad's touches.
+    // Gestures: the scale and the angle that the gestures add up to, the last swipe, the trackpad's touches, and the
+    // fingers on the window.
     float scale = 1;
     float rotation = 0;
     PrVec2 swipe{};
     uint32_t smartMagnifies = 0;
     Array<PrAppTrackpadTouch> touches;
+    Array<PrAppPointerEvent> fingers;
 
     // The tabs of the control window's strip and of the second window's, by id.
     KeptTabs controlTabs;

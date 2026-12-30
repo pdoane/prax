@@ -34,7 +34,7 @@ PrLayoutNode prFormaSlider(PrUiBuilder* builder, PrLayoutNode parent, PrFormaSli
     float step = slider.step > 0 ? slider.step : (slider.max - slider.min) / 100;
     float thumb = s.check + 2;
     UiElement e = ui.div(parent, slider.key).relative().flex().itemsCenter().w(uiFull()).h(thumb + 4).cursorPointer()
-        .pressable().focusable().disabled(slider.disabled);
+        .pressable().focusable().touchDrags(PrUiFlag_TouchDragX).disabled(slider.disabled);
     PrLayoutNode node = e.node();
     bool disabled = e.isDisabled();
     bool rtl = ui.nodeDirection(node) == PrTextDirection_Rtl;

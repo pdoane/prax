@@ -244,6 +244,7 @@ PrAppFrame frameNow(AndroidWindow* window) {
     frame.preferences.textScale = app->configuration.fontScale;
     frame.preferences.scrollbarsTakeSpace = false;
     frame.preferences.scrollbarVisibility = PrAppScrollbarVisibility_WhileActive;
+    frame.pointers = app->configuration.pointers;
     frame.safeArea = insets.safeArea;
     frame.keyboard = insets.keyboard;
     return frame;

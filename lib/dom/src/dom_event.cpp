@@ -197,10 +197,22 @@ PrDomEventTarget* PR_NULLABLE retarget(PrDomEventTarget* PR_NULLABLE target, PrD
     }
 }
 
-// Sets the target of an event that is dispatching. The coalesced and predicted events of a trusted PointerEvent take
-// the same target (pointerevents4/#dom-pointerevent-getcoalescedevents).
+// Retargets each touch of `list` against `target`, from its unadjusted target (touch-events/#retargeting).
+void retargetTouches(PrDomTouchList* list, PrDomEventTarget* PR_NULLABLE target) {
+    for (PrDomTouch* touch : list->items)
+        domEventTargetAssign(&touch->target, retarget(touch->init.target, target));
+}
+
+// Sets the target of an event that is dispatching. The touches of a TouchEvent are retargeted against it, and the
+// coalesced and predicted events of a trusted PointerEvent take it too
+// (pointerevents4/#dom-pointerevent-getcoalescedevents).
 void assignTarget(PrDomEvent* event, PrDomEventTarget* PR_NULLABLE target) {
     domEventTargetAssign(&event->target, target);
+    if (const DomTouchEventData* touch = event->touch) {
+        retargetTouches(touch->touches, target);
+        retargetTouches(touch->targetTouches, target);
+        retargetTouches(touch->changedTouches, target);
+    }
     if (event->pointer == nullptr || !event->trusted)
         return;
     for (PrDomPointerEvent* item : event->pointer->coalesced)
@@ -475,6 +487,12 @@ void domEventRelease(PrDomEvent* PR_NULLABLE event) {
         pointer->predicted.reset();
         prMemoryFree(pointer);
     }
+    if (DomTouchEventData* touch = event->touch) {
+        prDomTouchListRelease(touch->touches);
+        prDomTouchListRelease(touch->targetTouches);
+        prDomTouchListRelease(touch->changedTouches);
+        prMemoryFree(touch);
+    }
     if (event->keyboard != nullptr) {
         prRawStringReset(&event->keyboard->key);
         prRawStringReset(&event->keyboard->code);
@@ -582,7 +600,18 @@ bool domEventDispatch(PrDomEventTarget* target, PrDomEvent* event, PrDomEventTar
         PrDomNode* node = domNodeFromTarget(item);
         return node != nullptr && domNodeShadowRoot(domNodeRoot(node)) != nullptr;
     };
-    if (inShadow(event->target) || inShadow(event->relatedTarget)) {
+    // The touches' targets are the event's touch target list (dom/#event-touch-target-list).
+    auto touchesInShadow = [&](const PrDomTouchList* list) {
+        for (const PrDomTouch* touch : list->items) {
+            if (inShadow(touch->target))
+                return true;
+        }
+        return false;
+    };
+    const DomTouchEventData* touch = event->touch;
+    if (inShadow(event->target) || inShadow(event->relatedTarget) ||
+            (touch != nullptr && (touchesInShadow(touch->touches) || touchesInShadow(touch->targetTouches) ||
+                touchesInShadow(touch->changedTouches)))) {
         assignTarget(event, nullptr);
         domEventTargetAssign(&event->relatedTarget, nullptr);
     }

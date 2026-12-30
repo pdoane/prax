@@ -1225,7 +1225,8 @@ PrLayoutNode prKitTable(PrKit* kit, PrLayoutNode parent, PrKitTable table, PrKit
         // The resize handle of a resizable column, except the last visible one.
         uint32_t next = shown.nextShown(i);
         if (c.resizable && table.widths != nullptr && next != kPrKitColumnNone) {
-            PrLayoutNode edge = prUiElement(ui, heading, 0, kitStyle(k, EdgeBox{}), PrUiFlag_Pressable);
+            PrLayoutNode edge =
+                prUiElement(ui, heading, 0, kitStyle(k, EdgeBox{}), PrUiFlag_Pressable | PrUiFlag_TouchDragX);
             prUiSetCursor(ui, edge, PrAppCursor_ResizeX);
             PrUiDrag drag{};
             if (prUiDrag(ui, edge, 0, 0, &drag)) {

@@ -288,8 +288,8 @@ void nativeRedraw(JNIEnv*, jclass) {
 
 void nativeConfiguration(JNIEnv* env, jclass, jfloat density,
         jfloat fontScale, jint widthDp, jint heightDp, jboolean night, jint rotation, jfloat refreshRate,
-        jfloat headroom, jfloat potentialHeadroom, jboolean wideGamut, jboolean extendedRange, jstring languages,
-        jstring timeZone) {
+        jfloat headroom, jfloat potentialHeadroom, jboolean wideGamut, jboolean extendedRange, jint touchPoints,
+        jboolean mouse, jstring languages, jstring timeZone) {
     makeHost();
     AndroidMessage message{.kind = AndroidMessageKind_Configuration};
     message.configuration = AndroidConfiguration{
@@ -303,6 +303,7 @@ void nativeConfiguration(JNIEnv* env, jclass, jfloat density,
         .potentialHeadroom = potentialHeadroom,
         .wideGamut = wideGamut != JNI_FALSE,
         .extendedRange = extendedRange != JNI_FALSE,
+        .pointers = {.touchPoints = uint8_t(touchPoints), .mouse = mouse != JNI_FALSE},
     };
     message.text = prAndroidStringFrom(env, languages);
     message.more = prAndroidStringFrom(env, timeZone);
@@ -485,7 +486,8 @@ jint JNI_OnLoad(JavaVM* machine, void*) {
         nativeMethod("nativeCommand", "(I)V", nativeCommand),
         nativeMethod("nativeSurface", "(Landroid/view/Surface;II)V", nativeSurface),
         nativeMethod("nativeRedraw", "()V", nativeRedraw),
-        nativeMethod("nativeConfiguration", "(FFIIZIFFFZZLjava/lang/String;Ljava/lang/String;)V", nativeConfiguration),
+        nativeMethod("nativeConfiguration", "(FFIIZIFFFZZIZLjava/lang/String;Ljava/lang/String;)V",
+            nativeConfiguration),
         nativeMethod("nativeInsets", "(IIIII)V", nativeInsets),
         nativeMethod("nativeLowMemory", "()V", nativeLowMemory),
         nativeMethod("nativeMotion", "(IIIIFFI[I[I[FJ)V", nativeMotion),

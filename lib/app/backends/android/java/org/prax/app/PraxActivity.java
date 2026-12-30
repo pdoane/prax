@@ -11,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.graphics.PixelFormat;
+import android.hardware.input.InputManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -75,6 +76,22 @@ public final class PraxActivity extends Activity implements SurfaceHolder.Callba
     private HeadroomListener headroomListener;
 
     // The layer that the program draws to, from API 34, and its surface. The program's thread uses the layer too.
+    private final InputManager.InputDeviceListener devices = new InputManager.InputDeviceListener() {
+        @Override
+        public void onInputDeviceAdded(int device) {
+            reportConfiguration(getResources().getConfiguration());
+        }
+
+        @Override
+        public void onInputDeviceRemoved(int device) {
+            reportConfiguration(getResources().getConfiguration());
+        }
+
+        @Override
+        public void onInputDeviceChanged(int device) {
+            reportConfiguration(getResources().getConfiguration());
+        }
+    };
     private SurfaceControl layer;
     private Surface layerSurface;
 
@@ -85,7 +102,7 @@ public final class PraxActivity extends Activity implements SurfaceHolder.Callba
     static native void nativeRedraw();
     static native void nativeConfiguration(float density, float fontScale, int widthDp, int heightDp, boolean night,
             int rotation, float refreshRate, float headroom, float potentialHeadroom, boolean wideGamut,
-            boolean extendedRange, String languages, String timeZone);
+            boolean extendedRange, int touchPoints, boolean mouse, String languages, String timeZone);
     static native void nativeInsets(int left, int top, int right, int bottom, int ime);
     static native void nativeLowMemory();
     static native void nativeMotion(int action, int actionButton, int buttons, int meta, float horizontal,
@@ -116,6 +133,7 @@ public final class PraxActivity extends Activity implements SurfaceHolder.Callba
         if (Build.VERSION.SDK_INT >= 34) {
             headroomListener = new HeadroomListener(this);
         }
+        getSystemService(InputManager.class).registerInputDeviceListener(devices, null);
         content.setOnApplyWindowInsetsListener((view, insets) -> {
             reportInsets(insets);
             return insets;
@@ -174,6 +192,7 @@ public final class PraxActivity extends Activity implements SurfaceHolder.Callba
         if (headroomListener != null) {
             headroomListener.unregister();
         }
+        getSystemService(InputManager.class).unregisterInputDeviceListener(devices);
         nativeCommand(COMMAND_DESTROY);
         super.onDestroy();
     }
@@ -431,6 +450,25 @@ public final class PraxActivity extends Activity implements SurfaceHolder.Callba
                 insets.getSystemWindowInsetBottom());
     }
 
+    // The system says how well the touch screen tells fingers apart, by features that promise a number of them at least.
+    private int touchPoints() {
+        PackageManager packages = getPackageManager();
+        if (packages.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN_MULTITOUCH_JAZZHAND))
+            return 5;
+        if (packages.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN_MULTITOUCH))
+            return 2;
+        return packages.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN) ? 1 : 0;
+    }
+
+    private static boolean hasMouse() {
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice device = InputDevice.getDevice(id);
+            if (device != null && !device.isVirtual() && device.supportsSource(InputDevice.SOURCE_MOUSE))
+                return true;
+        }
+        return false;
+    }
+
     @SuppressWarnings("deprecation")
     private void reportConfiguration(Configuration configuration) {
         Display display = getWindowManager().getDefaultDisplay();
@@ -445,7 +483,8 @@ public final class PraxActivity extends Activity implements SurfaceHolder.Callba
         }
         nativeConfiguration(getResources().getDisplayMetrics().density, configuration.fontScale,
                 configuration.screenWidthDp, configuration.screenHeightDp, night, display.getRotation(),
-                display.getRefreshRate(), headroom, potential, wide, ratio || (wide && Build.VERSION.SDK_INT >= 34), configuration.getLocales().toLanguageTags(), TimeZone.getDefault().getID());
+                display.getRefreshRate(), headroom, potential, wide, ratio || (wide && Build.VERSION.SDK_INT >= 34),
+                touchPoints(), hasMouse(), configuration.getLocales().toLanguageTags(), TimeZone.getDefault().getID());
     }
 
     private String libraryName() {

@@ -247,6 +247,29 @@ TEST_CASE("a press lands in the run under it, and counts in the whole text") {
     CHECK(s.selection().caret == 6);
 }
 
+TEST_CASE("a finger places the caret as it lifts, and moves nothing until then") {
+    Styled s("abcdef");
+    s.settle();
+    s.select(1, 1);
+    PrLayoutNode run = prLayoutNodeFirstChild(s.tree, s.control);
+    PrRect box = prLayoutRectToPx(prLayoutNodeBounds(s.tree, run, PrLayoutCoordinates_Viewport));
+    PrAppPointerEvent finger{
+        .position = PrVec2{box.right - 1, box.top + 5},
+        .type = PrAppPointerType_Touch,
+        .primary = true,
+        .clicks = 1,
+    };
+    PrAppEvent event{.kind = PrAppEventKind_PointerDown, .time = prClockNow(&s.clock), .pointer = finger};
+    prUiPushEvent(s.ui, kPrUiViewportMain, &event);
+    s.frame();
+    CHECK(s.selection().caret == 1);
+    event.kind = PrAppEventKind_PointerUp;
+    prUiPushEvent(s.ui, kPrUiViewportMain, &event);
+    s.frame();
+    CHECK(s.selection().caret == 6);
+    CHECK(s.selection().anchor == 6);
+}
+
 TEST_CASE("in right-to-left text, Left runs forward across a run boundary, and a selection reaches both runs") {
     // Three Hebrew letters of two bytes each in each run.
     Styled s("\xd7\x90\xd7\x91\xd7\x92\xd7\x93\xd7\x94\xd7\x95", PrTextDirection_Rtl);

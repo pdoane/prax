@@ -108,7 +108,8 @@ PR_NO_PADDING_END
 
 // Creates the band between two panes of a split along `direction`.
 PrLayoutNode splitBand(PrKit& kit, PrLayoutNode box, PrKitDirection direction) {
-    PrLayoutNode band = prUiElement(kit.ui, box, 0, 0, PrUiFlag_Pressable);
+    PrUiFlags drags = direction == PrKitDirection_Row ? PrUiFlag_TouchDragX : PrUiFlag_TouchDragY;
+    PrLayoutNode band = prUiElement(kit.ui, box, 0, 0, PrUiFlag_Pressable | drags);
     bool enabled = (prUiFlags(kit.ui, band) & PrUiFlag_Disabled) == 0;
     BandState state = BandState_Rest;
     if (prUiIsPressed(kit.ui, band, 0))
@@ -707,7 +708,7 @@ void buildStrip(DockBuild& b, PrLayoutNode column, PrKitDockNode leaf) {
         PrKitDockPanelId panel = node.tabs.data[i];
         // A tab is keyed by the dock and its panel, and no strip, so that it keeps its node as it moves between leaves.
         PrLayoutNode tab = prLayoutTreeFrameElement(b.kit->tree, strip, keyOf(b, DockKey_Tab, panel), 0);
-        prUiSetFlags(ui, tab, PrUiFlag_Pressable);
+        prUiSetFlags(ui, tab, PrUiFlag_Pressable | PrUiFlag_TouchDrag);
         b.dock->scratch.push(tab);
         if (prUiClicked(ui, tab, 0))
             node.active = i;

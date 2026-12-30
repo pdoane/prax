@@ -55,6 +55,10 @@ them. Documents take the same events, so one host feeds native UI and documents 
 
 ## Pointer geometry through transforms
 
+- A finger scrolls through a pan (`pr/app_pan.h`), whose scrolls route as the wheel's do and coast once the finger
+  lifts. A pan that sets out cancels the press that the finger began, so a finger that drags a list by one of its
+  buttons does not press it. A widget that a drag moves, such as a slider, asks for the finger's drags along its axis
+  (`PrUiFlag_TouchDragX`, `PrUiFlag_TouchDragY`), and those along the other axis still scroll.
 - Routing reads the tree's hit test, which maps the pointer through each transform's inverse into a box's plane, so a
   node under a rotation, a scale or a projection takes input where it is drawn (layout.md, Trees).
 - A position within a node is measured in the node's own coordinates, never against its bounds in the viewport:

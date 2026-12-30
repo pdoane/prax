@@ -70,11 +70,11 @@
 | css/css-borders                     |     181/181 |     1431/1670 |   85.6% |
 | css/css-box                         |     148/148 |      960/1132 |   84.8% |
 | css/css-break                       |   1250/1250 |     1110/1915 |   57.9% |
-| css/css-cascade                     |     158/158 |     1401/1497 |   93.5% |
+| css/css-cascade                     |     158/158 |     1403/1499 |   93.5% |
 | css/css-color                       |     376/376 |   11776/12968 |   90.8% |
 | css/css-color-adjust                |       36/36 |       171/191 |   89.5% |
 | css/css-color-hdr                   |         4/4 |        66/116 |   56.8% |
-| css/css-conditional                 |     466/467 |     3073/3459 |   88.8% |
+| css/css-conditional                 |     467/467 |     3073/3459 |   88.8% |
 | css/css-contain                     |     573/583 |       838/975 |   85.9% |
 | css/css-content                     |       78/78 |       288/322 |   89.4% |
 | css/css-counter-styles              |     259/259 |       402/402 |  100.0% |
@@ -99,7 +99,7 @@
 | css/css-motion-path                 |         1/1 |           1/1 |  100.0% |
 | css/css-multicol                    |     717/717 |     1916/2228 |   85.9% |
 | css/css-nesting                     |       47/47 |       149/149 |  100.0% |
-| css/css-overflow                    |     684/686 |     1185/1486 |   79.7% |
+| css/css-overflow                    |     686/686 |     1186/1488 |   79.7% |
 | css/css-overscroll-behavior         |       12/12 |         96/97 |   98.9% |
 | css/css-page                        |     258/258 |       240/385 |   62.3% |
 | css/css-parser-api                  |         1/1 |          5/71 |    7.0% |
@@ -108,7 +108,7 @@
 | css/css-pseudo                      |     339/342 |      771/1126 |   68.4% |
 | css/css-ruby                        |     178/178 |       118/247 |   47.7% |
 | css/css-scroll-anchoring            |       77/78 |         92/98 |   93.8% |
-| css/css-scroll-snap                 |     182/197 |       489/838 |   58.3% |
+| css/css-scroll-snap                 |     187/197 |       492/843 |   58.3% |
 | css/css-scrollbars                  |       57/57 |       115/115 |  100.0% |
 | css/css-shadow                      |     203/203 |       424/480 |   88.3% |
 | css/css-shapes                      |     382/382 |     7282/7752 |   93.9% |
@@ -153,7 +153,7 @@
 | web-animations/interfaces           |       47/47 |       758/870 |   87.1% |
 | web-animations/responsive           |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model         |       32/34 |       392/406 |   96.5% |
-| **total**                           | 32635/32780 | 188872/217738 |   86.7% |
+| **total**                           | 32643/32780 | 188878/217747 |   86.7% |
 
 ## dom
 
@@ -163,20 +163,20 @@
 | dom/abort                        |       9/9 |         40/40 |  100.0% |
 | dom/collections                  |     12/12 |         56/56 |  100.0% |
 | dom/crashtests                   |       4/4 |           4/4 |  100.0% |
-| dom/events                       |   195/202 |       700/848 |   82.5% |
+| dom/events                       |   197/202 |       715/849 |   84.2% |
 | dom/lists                        |       5/5 |       187/189 |   98.9% |
-| dom/nodes                        |   397/404 |   14755/15296 |   96.4% |
+| dom/nodes                        |   397/404 |   14764/15296 |   96.5% |
 | dom/ranges                       |     72/72 |   44512/44706 |   99.5% |
 | dom/traversal                    |     18/18 |     1602/1608 |   99.6% |
 | domparsing                       |     46/46 |       320/597 |   53.6% |
 | domparsing/tentative             |     25/36 |       42/1104 |    3.8% |
 | input-events                     |     32/34 |      118/3248 |    3.6% |
 | intersection-observer            |   110/113 |       286/347 |   82.4% |
-| pointerevents                    |   176/228 |     1031/1367 |   75.4% |
+| pointerevents                    |   183/228 |     1143/1412 |   80.9% |
 | pointerevents/bugs               |       1/2 |           0/2 |    0.0% |
-| pointerevents/compat             |     12/15 |         24/56 |   42.8% |
+| pointerevents/compat             |     12/15 |         35/56 |   62.5% |
 | pointerevents/crashtests         |       1/1 |           1/1 |  100.0% |
-| pointerevents/parsing            |       3/3 |          9/15 |   60.0% |
+| pointerevents/parsing            |       3/3 |         15/15 |  100.0% |
 | pointerevents/persistentDeviceId |       2/3 |           4/4 |  100.0% |
 | pointerevents/pointerlock        |       1/8 |           0/8 |    0.0% |
 | selection                        |     93/95 |   33758/33845 |   99.7% |
@@ -187,7 +187,7 @@
 | selection/crashtests             |     34/35 |         34/35 |   97.1% |
 | selection/shadow-dom             |     23/23 |        76/120 |   63.3% |
 | selection/textcontrols           |       7/9 |         27/75 |   36.0% |
-| shadow-dom                       |    98/100 |       691/788 |   87.6% |
+| shadow-dom                       |    98/100 |       692/788 |   87.8% |
 | shadow-dom/crashtests            |     24/25 |         24/25 |   96.0% |
 | shadow-dom/declarative           |     47/57 |      645/7791 |    8.2% |
 | shadow-dom/focus                 |     40/40 |       108/112 |   96.4% |
@@ -195,6 +195,7 @@
 | shadow-dom/leaktests             |       4/4 |         13/16 |   81.2% |
 | shadow-dom/reference-target      |     14/15 |       560/680 |   82.3% |
 | shadow-dom/untriaged             |     59/59 |       245/256 |   95.7% |
+| touch-events                     |     14/15 |       988/997 |   99.0% |
 | uievents                         |       4/4 |       154/174 |   88.5% |
 | uievents/click                   |       4/7 |           4/9 |   44.4% |
 | uievents/constructors            |       2/2 |         21/21 |  100.0% |
@@ -208,7 +209,7 @@
 | uievents/textInput               |       5/7 |          7/22 |   31.8% |
 | webidl                           |       2/2 |       179/192 |   93.2% |
 | webidl/ecmascript-binding        |     43/43 |       281/314 |   89.4% |
-| **total**                        | 1754/1878 | 102661/116701 |   87.9% |
+| **total**                        | 1777/1893 | 103803/117744 |   88.1% |
 
 ## encoding
 
@@ -256,7 +257,7 @@
 | html/semantics                                      | 2607/2913 |   11954/20613 |   57.9% |
 | html/syntax                                         |   311/311 |     8768/8847 |   99.1% |
 | html/the-xhtml-syntax                               |     15/15 |   21368/25609 |   83.4% |
-| html/user-activation                                |     20/21 |         32/46 |   69.5% |
+| html/user-activation                                |     20/21 |         34/47 |   72.3% |
 | html/webappapis                                     |   312/329 |     2420/2903 |   83.3% |
 | inert                                               |     27/29 |        69/112 |   61.6% |
 | png                                                 |       4/4 |           3/4 |   75.0% |
@@ -287,7 +288,7 @@
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       4/6 |           1/6 |   16.6% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8884/9841 | 134818/161186 |   83.6% |
+| **total**                                           | 8884/9841 | 134820/161187 |   83.6% |
 
 ## infrastructure
 

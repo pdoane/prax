@@ -1,5 +1,5 @@
 // The input's pages: the pointer and its modes, the cursors, the keys and their labels, the kinds of text input, and
-// the gestures and touches of a trackpad.
+// the gestures and touches of a trackpad and of a touch screen.
 
 #include "examples/app_features/pages_input.h"
 
@@ -37,6 +37,22 @@ String modifierNames(PrAppModifierFlags modifiers) {
         names.append(prAppModifierName(PrAppModifierFlags(1u << prU64LowestBit(rest))));
     }
     return names.isEmpty() ? String("none") : names;
+}
+
+// Records the fingers on the window.
+void noteFinger(Features& f, const PrAppEvent& e) {
+    if (e.pointer.type != PrAppPointerType_Touch)
+        return;
+    uint32_t at = 0;
+    while (at < f.fingers.count() && f.fingers[at].id != e.pointer.id)
+        ++at;
+    bool down = e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerMove;
+    if (at == f.fingers.count() && down)
+        f.fingers.push(e.pointer);
+    else if (at != f.fingers.count() && down)
+        f.fingers[at] = e.pointer;
+    else if (at != f.fingers.count() && (e.kind == PrAppEventKind_PointerUp || e.kind == PrAppEventKind_PointerCancel))
+        f.fingers.erase(at);
 }
 
 } // namespace
@@ -144,10 +160,23 @@ void pageGestures(Features& f, Window& window, PrLayoutNode parent) {
         note(kit, t, "Rest fingers on the trackpad while the pointer is over this window.");
     for (const PrAppTrackpadTouch& touch : f.touches)
         line(kit, t, format("touch {} at ({:.2f}, {:.2f})", touch.id, touch.position.x, touch.position.y));
+
+    PrLayoutNode n = section(kit, parent, "TOUCH SCREEN");
+    PrAppPointers pointers = window.frame.pointers;
+    line(kit, n, format("{} fingers at once, {}", pointers.touchPoints, pointers.mouse ? "and a mouse" : "and no mouse"));
+    if (f.fingers.isEmpty())
+        note(kit, n, "Touch the screen with a few fingers.");
+    for (const PrAppPointerEvent& finger : f.fingers)
+        line(kit, n, format("finger {}{} at ({:.0f}, {:.0f}), {:.0f} by {:.0f}", finger.id,
+            finger.primary ? " (primary)" : "", finger.position.x, finger.position.y, finger.contactSize.x,
+            finger.contactSize.y));
 }
 
 bool inputWindowEvent(Features& f, Window& window, const PrAppEvent& e) {
     PrAppWindow* app = window.window;
+    if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerMove ||
+            e.kind == PrAppEventKind_PointerUp || e.kind == PrAppEventKind_PointerCancel)
+        noteFinger(f, e);
     switch (e.kind) {
         case PrAppEventKind_PointerEnter:
             f.inside = true;

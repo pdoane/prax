@@ -13,6 +13,7 @@
 #include "app/backends/uikit/src/uikit_device.h"
 #include "app/backends/uikit/src/uikit_immersive.h"
 
+#import <GameController/GameController.h>
 #import <QuartzCore/QuartzCore.h>
 
 // The delegate of the application, which starts the run once UIKit has launched, and gives each scene its delegate.
@@ -642,6 +643,10 @@ using namespace pr_impl;
     preferences.reducedTransparency = UIAccessibilityIsReduceTransparencyEnabled();
     preferences.scrollbarsTakeSpace = false;
     preferences.scrollbarVisibility = PrAppScrollbarVisibility_WhileActive;
+    // Every device of UIKit's but a television tracks the fingers of a hand, or on visionOS its pinches.
+    if (traits.userInterfaceIdiom != UIUserInterfaceIdiomTV)
+        frame.pointers.touchPoints = 5;
+    frame.pointers.mouse = GCMouse.mice.count != 0;
     // The scale of the body text at the user's text size, which is 1 at the default size.
     preferences.textScale =
         float([UIFontMetrics.defaultMetrics scaledValueForValue:1 compatibleWithTraitCollection:traits]);
@@ -1126,6 +1131,8 @@ using namespace pr_impl;
     [self observe:NSProcessInfoPowerStateDidChangeNotification kind:PrAppEventKind_PowerChanged];
     [self observeFrames:UIAccessibilityReduceMotionStatusDidChangeNotification];
     [self observeFrames:UIAccessibilityReduceTransparencyStatusDidChangeNotification];
+    [self observeFrames:GCMouseDidConnectNotification];
+    [self observeFrames:GCMouseDidDisconnectNotification];
 #if !TARGET_OS_VISION
     [self observeFrames:UIScreenReferenceDisplayModeStatusDidChangeNotification];
 #endif

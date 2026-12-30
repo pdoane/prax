@@ -6,6 +6,7 @@
 #pragma once
 
 #include "pr/app_display.h"
+#include "pr/app_pointers.h"
 #include "pr/app_user_preferences.h"
 #include "pr/color.h"
 #include "pr/css.h"
@@ -35,6 +36,10 @@ struct CssMediaValue {
     double number;
 
     PrCssKeyword keyword;     // PrCssKeyword_Unknown if the value is a number
+
+    // A keyword that the feature has as well, as any-pointer has coarse beside fine for a device with both kinds, or
+    // PrCssKeyword_Unknown.
+    PrCssKeyword also = PrCssKeyword_Unknown;
 };
 
 // The number of media features, which are the descriptors from kCssDescriptorMediaFirst up to kCssDescriptorMediaEnd.
@@ -142,6 +147,10 @@ bool cssMediaEnvironmentSetDisplay(CssMediaEnvironment* environment, const PrApp
 // prefers-reduced-motion and prefers-reduced-transparency. A script's overrides stay above them. Also sets whether
 // scrollbars take room. Returns true if any changed.
 bool cssMediaEnvironmentSetUserPreferences(CssMediaEnvironment* environment, const PrAppUserPreferences& preferences);
+
+// Sets the features of the device's pointers (mediaqueries-5/#mf-interaction): a mouse is the primary pointer where
+// there is one, and a touch screen where there is none. Returns true if any changed.
+bool cssMediaEnvironmentSetPointers(CssMediaEnvironment* environment, PrAppPointers pointers);
 
 // Sets the media type.
 void cssMediaEnvironmentSetType(CssMediaEnvironment* environment, PrCssMediaType type);

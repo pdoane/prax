@@ -84,7 +84,8 @@ bool htmlReaderRun(HtmlReader* reader);
 PrHtmlPage* htmlReaderPage(HtmlReader* reader);
 
 // Sets the display and the user preferences that the page uses.
-void htmlReaderSetDisplay(HtmlReader* reader, const PrAppDisplay& display, const PrAppUserPreferences& preferences);
+void htmlReaderSetDisplay(HtmlReader* reader, const PrAppDisplay& display, const PrAppUserPreferences& preferences,
+    PrAppPointers pointers);
 
 } // namespace courier
 

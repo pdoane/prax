@@ -422,7 +422,7 @@ PrLayoutNode portSquare(PrKit& kit, PrLayoutNode row, PrKitGraphSide side, PrCol
     PrLayoutStyleIndex record = kitStyle(kit, PortBox{.input = side == PrKitGraphSide_Input},
         KitColors{.background = color, .border = kit.theme.palette.bg1});
     PrLayoutNode node = prLayoutTreeFrameElement(kit.tree, row, 0, record);
-    prUiSetFlags(kit.ui, node, PrUiFlag_Pressable);
+    prUiSetFlags(kit.ui, node, PrUiFlag_Pressable | PrUiFlag_TouchDrag);
     prUiSetCursor(kit.ui, node, PrAppCursor_Crosshair);
     return node;
 }
@@ -555,7 +555,7 @@ PrLayoutNode prKitGraph(PrKit* kit, PrLayoutNode parent, PrKitGraph graph, PrKit
             KitColors{.background = p.bg2, .border = n.selected ? p.accent : p.line2});
         PrLayoutNode box = prLayoutTreeFrameElement(tree, world, prHashMixKeys(canvas, n.id), record);
         if (editable) {
-            prUiSetFlags(ui, box, PrUiFlag_Pressable);
+            prUiSetFlags(ui, box, PrUiFlag_Pressable | PrUiFlag_TouchDrag);
             prUiSetCursor(ui, box, PrAppCursor_Hand);
         }
         PrLayoutNode header = prLayoutTreeFrameElement(

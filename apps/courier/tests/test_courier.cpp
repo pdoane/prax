@@ -1293,7 +1293,7 @@ TEST_CASE("Courier shows a message's HTML in a page, with images from its parts,
     w.c.htmlReader = htmlReaderCreate(desc);
     PrAppUserPreferences dark = prAppUserPreferencesDefault();
     dark.colorScheme = PrAppColorScheme_Dark;
-    htmlReaderSetDisplay(w.c.htmlReader, prAppDisplayDefault(), dark);
+    htmlReaderSetDisplay(w.c.htmlReader, prAppDisplayDefault(), dark, prAppPointersDefault());
 
     w.addFolder("INBOX");
     w.addMessage("INBOX", 5, "logo", 1, "From: Ann <ann@example.com>\r\n"
