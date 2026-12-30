@@ -23,10 +23,11 @@ else()
 endif()
 # Clang is the compiler whose warnings the code answers to. MSVC and GCC leave out those that they give where Clang, which
 # knows more of a value, does not: of conversions, signs, shadowed names, variables that may be uninitialized, and
-# indices that may be out of bounds. GCC also warns of the direction marks that the locales' data holds.
+# indices that may be out of bounds. GCC also warns of the direction marks that the locales' data holds, and of a vector
+# type of x86's intrinsics that is a template argument, whose attributes it drops.
 set(_pr_gnu_warnings -Wall -Wimplicit-fallthrough -Wcast-qual -Wundef -Wdouble-promotion -Wformat=2
     -Wno-sign-compare -Wno-maybe-uninitialized -Wno-bidi-chars -Wno-unused-result
-    -Wno-array-bounds -Wno-stringop-overflow)
+    -Wno-array-bounds -Wno-stringop-overflow -Wno-ignored-attributes)
 add_library(pr_warnings INTERFACE)
 target_compile_options(pr_warnings INTERFACE
     $<$<C_COMPILER_ID:MSVC>:/W4 /wd4190 /wd4201 /wd4200 /wd4244 /wd4245 /wd4267 /wd4018 /wd4389 /wd4456 /wd4457
@@ -65,6 +66,55 @@ function(pr_js_library target file)
     if (PR_INSTALL)
         install(FILES ${source} DESTINATION ${CMAKE_INSTALL_DATADIR}/prax)
     endif()
+endfunction()
+
+# Finds the system's libraries of pkg-config's `modules`, as the imported target PkgConfig::<name>, and records them for
+# the installed package, which finds them again for its consumers (install.cmake).
+#
+#   pr_pkg_config(<name> <module>...)
+function(pr_pkg_config name)
+    if (TARGET PkgConfig::${name})
+        return()
+    endif()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(${name} REQUIRED IMPORTED_TARGET GLOBAL ${ARGN})
+    list(JOIN ARGN " " modules)
+    set_property(GLOBAL APPEND PROPERTY PR_PKG_CONFIG_PACKAGES "${name}=${modules}")
+endfunction()
+
+# Generates the client code of Wayland protocols, by their paths under wayland-protocols' directory, into `target`. An
+# absolute path names a protocol that the repository carries, as one outside wayland-protocols. The headers are
+# wayland-protocols/<name>-client-protocol.h, which the target includes privately, and the code is compiled with the
+# target, without its warnings.
+#
+#   pr_wayland_protocols(<target> <protocol>...)
+function(pr_wayland_protocols target)
+    find_package(PkgConfig REQUIRED)
+    find_program(PR_WAYLAND_SCANNER wayland-scanner REQUIRED)
+    pkg_get_variable(protocols wayland-protocols pkgdatadir)
+    if (NOT protocols)
+        message(FATAL_ERROR "pr_wayland_protocols: wayland-protocols is not installed")
+    endif()
+    set(directory ${CMAKE_CURRENT_BINARY_DIR}/wayland_protocols/wayland-protocols)
+    file(MAKE_DIRECTORY ${directory})
+    foreach (protocol IN LISTS ARGN)
+        get_filename_component(name ${protocol} NAME_WE)
+        if (IS_ABSOLUTE ${protocol})
+            set(xml ${protocol})
+        else()
+            set(xml ${protocols}/${protocol})
+        endif()
+        set(header ${directory}/${name}-client-protocol.h)
+        set(code ${directory}/${name}-protocol.c)
+        add_custom_command(OUTPUT ${header} ${code}
+            COMMAND ${PR_WAYLAND_SCANNER} client-header ${xml} ${header}
+            COMMAND ${PR_WAYLAND_SCANNER} private-code ${xml} ${code}
+            DEPENDS ${xml}
+            COMMENT "Generating the client code of ${name}")
+        target_sources(${target} PRIVATE ${header} ${code})
+        set_source_files_properties(${code} PROPERTIES COMPILE_OPTIONS "${PR_NO_WARNINGS}")
+    endforeach()
+    target_include_directories(${target} SYSTEM PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/wayland_protocols)
 endfunction()
 
 # Declares PR_<MODULE>_<BACKEND>, the option that builds a backend's library, prax::<module>_<backend>. It defaults to

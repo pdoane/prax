@@ -36,7 +36,9 @@ EXTENSIONS = (
     "KHR_video_decode_h265",
     "KHR_video_decode_queue",
     "KHR_video_queue",
+    "KHR_wayland_surface",
     "KHR_win32_surface",
+    "KHR_xcb_surface",
 )
 
 

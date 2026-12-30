@@ -14,14 +14,16 @@ extern "C" {
 #endif
 
 // The application backends. Default uses the backend that the PR_BACKEND_APP environment variable names (pr/backend.h),
-// or, if the variable is unset or empty, the platform's backend. A program can also supply its own backend
-// (pr/app_backend.h).
+// or, if the variable is unset or empty, the platform's backend: on Linux, Wayland's where a compositor answers, and
+// otherwise X11's. A program can also supply its own backend (pr/app_backend.h).
 enum {
     PrAppBackend_Default,
     PrAppBackend_AppKit,
     PrAppBackend_UiKit,
     PrAppBackend_Win32,
     PrAppBackend_Web,
+    PrAppBackend_Wayland,
+    PrAppBackend_X11,
     PrAppBackend_Count,
 };
 typedef uint8_t PrAppBackend;

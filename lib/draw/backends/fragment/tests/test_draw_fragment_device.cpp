@@ -15,6 +15,7 @@
 #include "pr/min_max.h"
 #include "pr/span.h"
 #include "pr/string.h"
+#include "pr/string_ops.h"
 #include "pr/thread.h"
 #include "pr/vec.h"
 
@@ -269,6 +270,39 @@ double fractionDiffering(const Array<uint8_t>& a, const Array<uint8_t>& b, int t
     return double(differing) / double(a.count() / 4);
 }
 
+// Returns `pixels`, `width` pixels wide, with each pixel the mean of the 7 by 7 around it that lie in the image.
+Array<uint8_t> neighborhoodMeans(const Array<uint8_t>& pixels, int width) {
+    const int height = int(pixels.count()) / 4 / width;
+    Array<uint8_t> means(pixels.count());
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            for (int k = 0; k < 4; ++k) {
+                int sum = 0;
+                int count = 0;
+                for (int v = y < 3 ? 0 : y - 3; v <= y + 3 && v < height; ++v) {
+                    for (int u = x < 3 ? 0 : x - 3; u <= x + 3 && u < width; ++u, ++count)
+                        sum += pixels[uint32_t(v * width + u) * 4 + uint32_t(k)];
+                }
+                means[uint32_t(y * width + x) * 4 + uint32_t(k)] = uint8_t(sum / count);
+            }
+        }
+    }
+    return means;
+}
+
+// Returns true if `drawn`, an image 96 pixels wide that `device` sampled by `sampling`, agrees with the cpu backend's
+// `expected`. A device's anisotropic filter picks its levels and taps by its own approximation of the footprint. The
+// cpu backend takes the footprint's minor axis, with even taps along its major axis, as texel reads do. Mesa's software
+// rasterizer weighs its taps over a wider footprint, which softens detail but keeps the mean of each neighborhood.
+bool samplesAgree(PrGpuDevice* device, const Array<uint8_t>& drawn, const Array<uint8_t>& expected,
+        PrDrawSampling sampling) {
+    if (sampling != PrDrawSampling_Mipmap)
+        return fractionDiffering(drawn, expected, 2) <= 0.002;
+    if (prStringStartsWith(prGpuDeviceInfo(device).adapter, "llvmpipe"))
+        return fractionDiffering(neighborhoodMeans(drawn, 96), neighborhoodMeans(expected, 96), 16) <= 0.002;
+    return fractionDiffering(drawn, expected, 32) <= 0.002;
+}
+
 // The texels of an image that a brush tiles, and the gap between the tiles.
 struct TiledTexels {
     PrRect texels;
@@ -325,11 +359,7 @@ void checkImageSampling(PrGpuDevice* gpuDevice, Span<const TiledTexels> tiled, S
                     Array<uint8_t> drawn = device.render(list);
                     Array<uint8_t> expected = cpuRender(cpuList, 96, 96);
                     prDrawListRelease(cpuList);
-                    // The hardware's anisotropic filter picks its levels and taps by its own approximation of the
-                    // footprint. The cpu backend takes the footprint's minor axis, with even taps along its major axis,
-                    // as texel reads do.
-                    bool approximate = sampling == PrDrawSampling_Mipmap;
-                    CHECK(fractionDiffering(drawn, expected, approximate ? 32 : 2) <= 0.002);
+                    CHECK(samplesAgree(gpuDevice, drawn, expected, sampling));
                     prDrawListRelease(list);
                 }
             }
@@ -3339,9 +3369,7 @@ TEST_CASE("the fragment renderer samples a sub-rectangle with a gutter as the cp
             Array<uint8_t> drawn = device.render(list);
             Array<uint8_t> expected = cpuRender(cpuList, 96, 96);
             prDrawListRelease(cpuList);
-            // As for the whole image, the hardware's anisotropic filter differs from cpu's in its levels and taps.
-            bool approximate = sampling == PrDrawSampling_Mipmap;
-            CHECK(fractionDiffering(drawn, expected, approximate ? 32 : 2) <= 0.002);
+            CHECK(samplesAgree(gpuDevice, drawn, expected, sampling));
             prDrawListRelease(list);
         }
         prTextureSourceRelease(image);

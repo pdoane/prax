@@ -1,4 +1,4 @@
-if (APPLE OR WIN32)
+if (APPLE OR WIN32 OR PR_LINUX_DESKTOP)
     # The documents that the viewer shows: the corpora's documents, the pipelines that show them, and conversions.
     add_library(viewer_documents STATIC
         conversions.cpp
