@@ -1322,6 +1322,15 @@ def check_type_names(report, path, text):
                    "%s is an alias; write the standard type" % match.group(1))
 
 
+def check_null(report, path, text):
+    """A public C header compiles as C and as C++, so its null pointer is PR_NULL: MSVC's NULL is the
+    integer 0 in C++, which converts to no pointer where a conditional expression gives it."""
+    for match in re.finditer(r"\bNULL\b", mask_non_code(text)):
+        line = text[text.rfind("\n", 0, match.start()) + 1:match.start()]
+        if not re.match(r"[ \t]*#[ \t]*define[ \t]+PR_NULL\b", line):
+            report.add(path, line_of(text, match.start()), "null", "NULL in a public header; write PR_NULL")
+
+
 def enum_typedefs(text):
     """Returns the fixed-width typedefs that a file declares, which include the names of its enumerations."""
     return set(re.findall(r"^typedef \w+ (\w+);", text, re.M))
@@ -2966,6 +2975,7 @@ def check_code_file(path):
     if is_public(path):
         check_macro_constants(report, path, text)
         check_public_includes(report, path, text)
+        check_null(report, path, text)
     elif not c_header:
         # Internal C++: its own names, its own types, and C++ spellings.
         check_internal_names(report, path, text, shared.names, shared.classes)

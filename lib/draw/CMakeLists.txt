@@ -26,7 +26,7 @@ pr_slang(pr_draw src/draw_display.slang VARIABLE kDrawDisplayShaders)
 pr_backend_shared(draw atlas INCLUDE backends/shared/include SOURCES backends/shared/src/draw_shared_atlas.cpp
     LINK prax::font PUBLIC prax::draw prax::geom prax::path)
 pr_backend_shared(draw writer SOURCES backends/shared/src/draw_shared_writer.cpp LINK prax::draw prax::path)
-pr_backend_shared(draw memory SOURCES backends/shared/src/draw_shared_memory.cpp LINK prax::draw prax::path)
+pr_backend_shared(draw memory SOURCES backends/shared/src/draw_shared_memory.cpp LINK prax::draw)
 
 # Renderers.
 pr_backend(draw cpu SHARED memory INCLUDE backends/cpu/include SOURCES

@@ -253,6 +253,20 @@ class TestIncludes(unittest.TestCase):
         self.assertEqual(self.rules("tools/harness/test_main.cpp", '#include "doctest/doctest.h"\n'), [])
 
 
+class Null(unittest.TestCase):
+    def rules(self, source):
+        report = lint.Report()
+        lint.check_null(report, os.path.join(lint.ROOT, "lib/a/include/pr/a.h"), source)
+        return [(line, rule) for _, line, rule, _ in report.problems]
+
+    def test_a_public_header_writes_pr_null(self):
+        self.assertEqual(self.rules("int f(int* p) {\n    return p == NULL;\n}\n"), [(2, "null")])
+        self.assertEqual(self.rules("int f(int* p) {\n    return p == PR_NULL;\n}\n"), [])
+
+    def test_comments_and_the_macros_own_definition_name_it(self):
+        self.assertEqual(self.rules("// NULL in C, and nullptr in C++.\n#define PR_NULL NULL\n"), [])
+
+
 class Builtins(unittest.TestCase):
     def rules(self, source, path="lib/core/src/a.cpp"):
         report = lint.Report()
@@ -725,6 +739,18 @@ class ModuleDependencies(unittest.TestCase):
                  'lib/path/src/flatten.h': '#include "pr/geom.h"\n',
                  'lib/path/tests/test_flatten.cpp': '#include "path/src/flatten.h"\n'}
         self.assertEqual(self.problems(cmake, files), [])
+
+    def test_sources_that_a_variable_lists_are_the_targets(self):
+        cmake = self.CMAKE + 'set(hull_sources lib/hull/src/scan.mm)\n' \
+                             'list(APPEND hull_sources lib/hull/src/hull.mm)\n' \
+                             'pr_library(hull INCLUDE lib/hull/include ${hull_sources})\n' \
+                             'add_executable(hull_tests lib/hull/tests/test_hull.mm)\n' \
+                             'target_link_libraries(hull_tests PRIVATE hull)\n'
+        files = {'lib/path/src/path.cpp': '#include "pr/geom.h"\n',
+                 'lib/hull/src/hull.mm': '#include "pr/geom.h"\n',
+                 'lib/hull/tests/test_hull.mm': '#include "hull/src/hull.h"\n'}
+        self.assertEqual(self.problems(cmake, files),
+                         [('lib/hull/src/hull.mm', 'hull includes pr/geom.h, of geom, which it does not link')])
 
     def test_a_harness_include_uses_what_the_harness_header_includes(self):
         cmake = self.CMAKE + 'add_executable(path_tests lib/path/tests/test_flatten.cpp)\n' \

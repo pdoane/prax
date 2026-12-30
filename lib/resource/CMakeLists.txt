@@ -6,7 +6,7 @@ target_link_libraries(pr_resource PUBLIC prax::core PRIVATE prax::core_cpp)
 
 # Where a platform keeps a program's resources as the files of a directory, and a file mapped through POSIX.
 pr_backend_shared(resource directory SOURCES backends/shared/src/resource_shared_directory.cpp LINK prax::resource)
-pr_backend_shared(resource posix SOURCES backends/shared/src/resource_shared_posix.cpp LINK prax::resource)
+pr_backend_shared(resource posix SOURCES backends/shared/src/resource_shared_posix.cpp LINK prax::core)
 
 pr_backend(resource apple SHARED directory posix INCLUDE backends/apple/include SOURCES
     backends/apple/src/resource_apple.cpp
