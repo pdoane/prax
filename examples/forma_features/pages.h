@@ -116,10 +116,7 @@ struct ModelCaches {
     bool foldersListed = false;
 };
 
-PR_NO_PADDING_BEGIN
-// What the pages show and edit, which the window keeps from frame to frame. It is plain bytes with no padding, so that
-// the page's memo takes the whole of it as its inputs and builds the page again whenever any of it changes. Its fields
-// go by their alignment.
+// What the pages show and edit, which the window keeps from frame to frame.
 struct Model {
     // --- Eight bytes ---
 
@@ -207,6 +204,7 @@ struct Model {
 
     // --- Bytes ---
 
+    bool printsCounts = false;      // whether the window prints how many frames it makes (the bar)
     bool navigation = true;         // whether the sidebar of pages is open
     bool terms = false;
     bool newsletter = true;
@@ -272,7 +270,6 @@ struct Model {
     // Whether the headings of the tree of branches, Local and Remote, are open.
     bool refGroups[2] = {true, true};
 };
-PR_NO_PADDING_END
 
 // Copies `text` into `buffer` of `size` bytes, cut short to fit, and keeps it terminated.
 void copyText(PrStringView text, char* buffer, size_t size);

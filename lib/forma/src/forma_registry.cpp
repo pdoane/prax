@@ -15,16 +15,11 @@ namespace pr_impl {
 
 namespace {
 
-// What a node provides to the entry points created under it: the registry and the keymap, and the generations of what
-// they show, which a kept build that reads them holds.
-PR_NO_PADDING_BEGIN
+// What a node provides to the entry points created under it.
 struct Provided {
     PrCommandRegistry* registry;
     const PrAppKeymap* PR_NULLABLE keymap;
-    uint64_t state;
-    uint64_t bindings;
 };
-PR_NO_PADDING_END
 
 // Returns what `node` or the nearest node above it provides, asserting that one does.
 const Provided& providedAt(UiBuilder& ui, PrLayoutNode node) {
@@ -92,12 +87,7 @@ using namespace pr_impl;
 void prFormaProvideRegistry(PrUiBuilder* builder, PrLayoutNode node, PrCommandRegistry* registry,
         const PrAppKeymap* PR_NULLABLE keymap) {
     UiBuilder ui(builder);
-    ui.provide<Provided>(node) = Provided{
-        .registry = registry,
-        .keymap = keymap,
-        .state = prCommandRegistryStateGeneration(registry),
-        .bindings = keymap != nullptr ? prAppKeymapGeneration(keymap) : 0,
-    };
+    ui.provide<Provided>(node) = Provided{.registry = registry, .keymap = keymap};
 }
 
 PrLayoutNode prFormaRegistryMenuItem(PrUiBuilder* builder, PrLayoutNode menu, PrFormaRegistryEntry entry) {

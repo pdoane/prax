@@ -1,4 +1,4 @@
-// The pages of input, memos and time: what an element reads of the pointer and the keys, focus, text that the user
+// The pages of input, state and time: what an element reads of the pointer and the keys, focus, text that the user
 // edits, parts of a build that a round keeps, state kept on nodes, and values that follow the round's time.
 
 #pragma once
@@ -18,8 +18,8 @@ void pageKeys(Features& f, UiBuilder& ui, PrLayoutNode page);
 // Text inputs of one line and of several, and of each kind of text.
 void pageEditing(Features& f, UiBuilder& ui, PrLayoutNode page);
 
-// Memos, a memo whose build returns what happened, state kept on a node, and values that a node provides.
-void pageMemos(Features& f, UiBuilder& ui, PrLayoutNode page);
+// State kept on a node, and values that a node provides.
+void pageNodeState(Features& f, UiBuilder& ui, PrLayoutNode page);
 
 // The round's time, and progress along an animation that a build follows.
 void pageTime(Features& f, UiBuilder& ui, PrLayoutNode page);

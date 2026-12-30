@@ -453,22 +453,14 @@ TEST_CASE("a button group rounds only the corners at its ends, and its buttons s
     CHECK(declared(group).name == "Text alignment");
 }
 
-TEST_CASE("a button group in a kept memo stays joined as its buttons' colors move with the pointer") {
+TEST_CASE("a button group stays joined as its buttons' colors move with the pointer") {
     FormaFixture f;
     PrLayoutNode buttons[3] = {};
     f.content = [&](PrUiBuilder* b, PrLayoutNode page) {
-        struct Group {
-            PrLayoutNode* buttons;
-            bool operator==(const Group&) const = default;
-
-            void build(UiBuilder& ui, UiElement root) const {
-                PrLayoutNode group = prFormaButtonGroup(ui.handle(), root, {.name = "Text alignment"});
-                static const PrStringView kLabels[] = {"Left", "Center", "Right"};
-                for (uint32_t i = 0; i < 3; ++i)
-                    buttons[i] = prFormaButton(ui.handle(), group, {.key = i + 1, .label = kLabels[i]}, {});
-            }
-        };
-        UiBuilder(b).memo(page, Group{.buttons = buttons});
+        PrLayoutNode group = prFormaButtonGroup(b, page, {.name = "Text alignment"});
+        static const PrStringView kLabels[] = {"Left", "Center", "Right"};
+        for (uint32_t i = 0; i < 3; ++i)
+            buttons[i] = prFormaButton(b, group, {.key = i + 1, .label = kLabels[i]}, {});
     };
     f.frame();
     f.frame();
@@ -3399,34 +3391,6 @@ TEST_CASE("a registry's palette groups the commands that match its text by categ
     CHECK(c.runs == Array<String>({"view.wrap"}));
     CHECK_FALSE(open);
     CHECK(list == kPrLayoutNodeNone);
-}
-
-TEST_CASE("a kept build of a registry's entry points builds again as the registry says that its states changed") {
-    FormaFixture f;
-    Commands c;
-    PrLayoutNode root = kPrLayoutNodeNone;
-    struct Memo {
-        uint32_t unused = 0;
-        bool operator==(const Memo&) const = default;
-        void build(UiBuilder& ui, UiElement root) const {
-            prFormaRegistryButton(ui.handle(), root.node(), {.command = "edit.paste"}, {});
-        }
-    };
-    f.content = [&](PrUiBuilder* b, PrLayoutNode page) {
-        prFormaProvideRegistry(b, page, c.registry, c.keymap);
-        UiBuilder ui(b);
-        root = ui.memo(page, Memo{}).node();
-    };
-    f.frame();
-    auto disabled = [&] {
-        Declared declared(f);
-        return (declared(prLayoutNodeFirstChild(f.tree, root)).states & PrSemanticStateFlag_Disabled) != 0;
-    };
-    CHECK(disabled());
-    c.pastes = true;
-    prCommandRegistryStateChanged(c.registry);
-    f.frame();
-    CHECK_FALSE(disabled());
 }
 
 TEST_CASE("a combobox suggests options as the user types, steps among them by the keys, and keeps focus in its field") {
