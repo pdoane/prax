@@ -473,6 +473,48 @@ TEST_CASE("a buffer is created zeroed, in device memory and in memory that the a
     });
 }
 
+TEST_CASE("a buffer's native object is adopted as another buffer over the same memory") {
+    onEachBackend([](Fixture& f) {
+        PrGpuNativeBufferKind kind = PrGpuNativeBufferKind_Count;
+        for (PrGpuNativeBufferKind k = 0; k < PrGpuNativeBufferKind_Count; ++k) {
+            if (prGpuDeviceHasNativeBuffer(f.device, k))
+                kind = k;
+        }
+        // A web page's device has no objects that native code reaches.
+        if (kind == PrGpuNativeBufferKind_Count) {
+            CHECK(f.backend == PrGpuBackend_Webgpu);
+            return;
+        }
+        PrGpuBufferDesc desc{.size = 64, .usage = PrGpuBufferUsageFlag_All};
+        PrGpuBuffer original{};
+        REQUIRE(prGpuBufferCreate(f.device, &desc, &original) == PrStatus_Ok);
+        PrGpuNativeBuffer native{};
+        REQUIRE(prGpuBufferNative(f.device, original, kind, &native));
+        PrGpuBuffer adopted{};
+        PrGpuBufferDesc mapped = desc;
+        mapped.memory = PrGpuMemory_Upload;
+        CHECK(prGpuBufferAdopt(f.device, &native, &mapped, nullptr, nullptr, &adopted) == PrStatus_NotSupported);
+        bool released = false;
+        REQUIRE(prGpuBufferAdopt(f.device, &native, &desc, [](void* PR_NULLABLE context) {
+            *static_cast<bool*>(context) = true;
+        }, &released, &adopted) == PrStatus_Ok);
+        CHECK(prGpuBufferDesc(f.device, adopted).size == 64);
+        Array<uint8_t> bytes(64);
+        for (uint32_t i = 0; i < 64; ++i)
+            bytes[i] = uint8_t(i + 1);
+        prGpuBufferUpload(f.device, adopted, 0, bytes.data(), 64);
+        CHECK(f.read(original, 64) == bytes);
+        CHECK(!released);
+        prGpuBufferRelease(f.device, adopted);
+        prGpuDeviceWaitIdle(f.device);
+        // The device frees what it retired as its later work is done.
+        CHECK(f.read(original, 64) == bytes);
+        prGpuDeviceWaitIdle(f.device);
+        CHECK(released);
+        prGpuBufferRelease(f.device, original);
+    });
+}
+
 TEST_CASE("uploads to one resource before a submission land as they would copied in order") {
     onEachBackend([](Fixture& f) {
         PrGpuBufferDesc desc{.size = 4096, .usage = PrGpuBufferUsageFlag_Storage};

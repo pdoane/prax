@@ -85,6 +85,11 @@ struct GpuDxgiSwapChainFunctions {
     // the device holds, as resizing the buffers needs. A buffer without a texture is skipped.
     void (*releaseBuffersFn)(GpuDxgiSwapChain* swapChain);
 
+    // Resizing the buffers uses the immediate context of Direct3D 11, whose backend holds its lock around it. Null for
+    // a backend without one.
+    void (*PR_NULLABLE lockContextFn)(GpuDxgiSwapChain* swapChain);
+    void (*PR_NULLABLE unlockContextFn)(GpuDxgiSwapChain* swapChain);
+
     // Returns the texture of the buffer that the next frame draws into, which takes `extent` as its own.
     PrGpuTexture (*frameFn)(GpuDxgiSwapChain* swapChain, PrUVec2 extent);
 
@@ -98,7 +103,6 @@ struct GpuDxgiSwapChainFunctions {
 // scales to the window, and each resize resizes them.
 struct GpuDxgiSwapChain : GpuSharedSwapChain {
     const GpuDxgiSwapChainFunctions* functions;
-    PrMutex* PR_NULLABLE resizeMutex;       // held while DXGI resizes the buffers, if the backend sets it
     IDXGISwapChain3* swapChain;             // held
     HWND window;
     bool hdr;                               // PrGpuSwapChainIntent_Hdr or WideGamut, which present alike
@@ -120,11 +124,11 @@ struct GpuDxgiSwapChain : GpuSharedSwapChain {
 };
 
 // Creates the swap chain of `device` for `surface`, a window, in `swapChain`, which the backend allocated zeroed with
-// prMemoryAlloc, as large as its own structure, and in which it may set `resizeMutex`. `presenter` is what DXGI creates
-// the swap chain over: the device of Direct3D 11, or the queue of Direct3D 12. `adapter` is the device's adapter. The
-// swap chain is made in the format and the color space that its intent wants for the window's display. Installs the
-// swap chain's functions and takes its buffers. Returns NotSupported if the surface is not a window or DXGI refuses,
-// and Limit if the device has no room for the buffers' textures; then frees `swapChain`.
+// prMemoryAlloc, as large as its own structure. `presenter` is what DXGI creates the swap chain over: the device of
+// Direct3D 11, or the queue of Direct3D 12. `adapter` is the device's adapter. The swap chain is made in the format and
+// the color space that its intent wants for the window's display. Installs the swap chain's functions and takes its
+// buffers. Returns NotSupported if the surface is not a window or DXGI refuses, and Limit if the device has no room for
+// the buffers' textures; then frees `swapChain`.
 PrStatus gpuDxgiSwapChainCreate(GpuDxgiSwapChain* swapChain, PrGpuDevice* device, IDXGIFactory6* PR_NULLABLE factory,
     IUnknown* presenter, LUID adapter, const GpuDxgiSwapChainFunctions* functions, const PrSurface* surface,
     const PrGpuSwapChainDesc* desc);

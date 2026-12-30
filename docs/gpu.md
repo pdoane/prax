@@ -297,14 +297,18 @@ Code below lib/gpu, such as a renderer that calls a platform API directly, acces
 objects. This is the reverse of embedding. lib/gpu defines native objects as tagged unions, one for each role, so that
 such code works with any lib/gpu implementation on the same API without depending on a particular backend:
 
-- **The device's own objects** (`PrGpuNativeDevice`, `prGpuDeviceNative`), such as Metal's device and queue, which code
-  below lib/gpu uses to create its own resources.
+- **The device's own objects** (`PrGpuNativeDevice`, `prGpuDeviceNative`), such as Metal's device and queue or
+  Direct3D 11's device and immediate context, which code below lib/gpu uses to create its own resources.
 - **Pass targets** (`PrGpuNativeTarget`): what a pass encodes into, such as a Metal encoder, a Vulkan command buffer, a
   web page's canvas, or texels in memory. A native draw (`prGpuPassNativeDraw`) receives the pass's target, and an
   application pass is given as one (`PrGpuPassDesc::native`).
-- **Textures as resources** (`PrGpuNativeTexture`, `prGpuTextureNative`), such as an `id<MTLTexture>`, a canvas, or
-  texels in memory.
+- **Textures and buffers as resources** (`PrGpuNativeTexture`, `prGpuTextureNative`, `PrGpuNativeBuffer`,
+  `prGpuBufferNative`), such as an `id<MTLTexture>`, a `VkBuffer`, a canvas, or texels in memory.
 - **Application command buffers** (`PrGpuNativeCommands`) that a device records into.
+
+A kind names a type of object, not a version of an API: Metal and Metal 4 devices hand out textures of one kind, and
+queues of two. Direct3D 11 has no kind of pass target or command buffer, because a submission runs in order with the
+application's own calls on the immediate context, so an application draws between submissions.
 
 Encoding commands and being a resource are different roles, so pass targets and textures have separate kinds, even when
 one object, such as a canvas, fills both roles. A device reports which kinds of each it hands out

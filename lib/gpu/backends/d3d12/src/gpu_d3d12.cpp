@@ -1436,6 +1436,34 @@ PrStatus accelerationBufferCreate(D3d12Device* d, const PrGpuBufferDesc* desc, P
     return PrStatus_Ok;
 }
 
+// Puts a buffer that `desc` describes into a new slot, with a second one for the writes of a storage buffer, whose
+// views cover `size` bytes. Returns zero, and releases nothing, if no slot is left.
+uint32_t addBuffer(D3d12Device* d, ID3D12Resource* buffer, const PrGpuBufferDesc& desc, uint64_t size, bool storage) {
+    prMutexLock(&d->mutex);
+    uint32_t slot = takeSlotLocked(d);
+    uint32_t storageSlot = slot != 0 && storage ? takeSlotLocked(d) : 0;
+    if (slot != 0 && storage && storageSlot == 0) {
+        d->resources.free(slot);
+        slot = 0;
+    }
+    prMutexUnlock(&d->mutex);
+    if (slot == 0)
+        return 0;
+    D3d12Resource& r = d->resources[slot];
+    r.kind = D3d12Slot_Buffer;
+    r.buffer = desc;
+    r.buffer.name = PrStringView{};
+    r.resource = buffer;
+    r.storage = storageSlot;
+    r.address = buffer->GetGPUVirtualAddress();
+    writeBufferView(d, buffer, size, slot, false);
+    if (storageSlot != 0) {
+        d->resources[storageSlot].kind = D3d12Slot_Storage;
+        writeBufferView(d, buffer, size, storageSlot, true);
+    }
+    return slot;
+}
+
 PrStatus bufferCreate(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuffer* out) {
     D3d12Device* d = d3d12Of(device);
     if (desc->usage & PrGpuBufferUsageFlag_AccelerationStructure)
@@ -1461,31 +1489,44 @@ PrStatus bufferCreate(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuf
         buffer->Release();
         return PrStatus_Limit;
     }
-    prMutexLock(&d->mutex);
-    uint32_t slot = takeSlotLocked(d);
-    uint32_t storageSlot = slot != 0 && storage ? takeSlotLocked(d) : 0;
-    if (slot != 0 && storage && storageSlot == 0) {
-        d->resources.free(slot);
-        slot = 0;
-    }
-    prMutexUnlock(&d->mutex);
+    uint32_t slot = addBuffer(d, buffer, *desc, size, storage);
     if (slot == 0) {
         buffer->Release();
         return PrStatus_Limit;
     }
-    D3d12Resource& r = d->resources[slot];
-    r.kind = D3d12Slot_Buffer;
-    r.buffer = *desc;
-    r.buffer.name = PrStringView{};
-    r.resource = buffer;
-    r.storage = storageSlot;
-    r.mapped = static_cast<uint8_t*>(mapped);
-    r.address = buffer->GetGPUVirtualAddress();
-    writeBufferView(d, buffer, size, slot, false);
-    if (storageSlot != 0) {
-        d->resources[storageSlot].kind = D3d12Slot_Storage;
-        writeBufferView(d, buffer, size, storageSlot, true);
+    d->resources[slot].mapped = static_cast<uint8_t*>(mapped);
+    out->id = slot;
+    return PrStatus_Ok;
+}
+
+// A buffer's native object is its ID3D12Resource.
+bool bufferNative(PrGpuDevice* device, PrGpuBuffer buffer, PrGpuNativeBufferKind, PrGpuNativeBuffer* out) {
+    out->d3d12 = d3d12Of(device)->resources[buffer.id].resource;
+    return true;
+}
+
+// Adopts an application's ID3D12Resource, a buffer that the GPU writes, so in no upload or readback heap. The device
+// holds a reference to it until the buffer is freed.
+PrStatus bufferAdopt(PrGpuDevice* device, const PrGpuNativeBuffer* native, const PrGpuBufferDesc* desc,
+        PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuBuffer* out) {
+    D3d12Device* d = d3d12Of(device);
+    ID3D12Resource* buffer = static_cast<ID3D12Resource*>(native->d3d12);
+    D3D12_RESOURCE_DESC rd = buffer->GetDesc();
+    bool storage = (desc->usage & PrGpuBufferUsageFlag_Storage) != 0;
+    // A reserved resource has no heap to ask about.
+    D3D12_HEAP_PROPERTIES heap{};
+    bool mapped = SUCCEEDED(buffer->GetHeapProperties(&heap, nullptr)) &&
+        (heap.Type == D3D12_HEAP_TYPE_UPLOAD || heap.Type == D3D12_HEAP_TYPE_READBACK);
+    if (rd.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || rd.Width < desc->size || mapped ||
+            (storage && (rd.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0))
+        return PrStatus_NotSupported;
+    buffer->AddRef();
+    uint32_t slot = addBuffer(d, buffer, *desc, desc->size, storage);
+    if (slot == 0) {
+        buffer->Release();
+        return PrStatus_Limit;
     }
+    d->resources[slot].adoption = gpuSharedAdoptionCreate(release, context);
     out->id = slot;
     return PrStatus_Ok;
 }
@@ -3806,6 +3847,8 @@ PrGpuDevice* prGpuD3d12Create(const PrGpuD3d12Options* PR_NULLABLE options) {
     d->commandsBeginFn = commandsBegin;
     d->nativeFn = deviceNative;
     d->textureNativeFn = textureNative;
+    d->bufferNativeFn = bufferNative;
+    d->bufferAdoptFn = bufferAdopt;
     d->textureAdoptFn = textureAdopt;
     d->texturePlaneFn = texturePlane;
     d->videoDecoderCreateFn = d3d12VideoDecoderCreate;
@@ -3816,6 +3859,7 @@ PrGpuDevice* prGpuD3d12Create(const PrGpuD3d12Options* PR_NULLABLE options) {
     d->info.backend = "Direct3D 12";
     d->nativeTargets = 1u << PrGpuNativeTargetKind_D3d12;
     d->nativeTextures = 1u << PrGpuNativeTextureKind_D3d12;
+    d->nativeBuffers = 1u << PrGpuNativeBufferKind_D3d12;
     d->adoptedTextures = 1u << PrGpuNativeTextureKind_D3d12 | 1u << PrGpuNativeTextureKind_Win32Handle;
     // A shader resource view places the channels that it is sampled with.
     d->info.features = PrGpuFeatureFlag_TextureCompressionBc | PrGpuFeatureFlag_Bindless | PrGpuFeatureFlag_Indirect |
