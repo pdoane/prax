@@ -450,8 +450,7 @@ if (PR_GPU_WEBGPU)
     list(APPEND PR_SHADER_TARGETS wgsl)
 endif()
 if (PR_GPU_VULKAN)
-    pr_dependency_available(vulkan_headers)
-    set(PR_VULKAN_HEADERS ${vulkan_headers_SOURCE_DIR}/include)
+    include(cmake/vulkan_headers.cmake)
     # Vulkan has two shader targets, the baseline and local read (cmake/shader_library.cmake). The build compiles those
     # that the system's drivers support. KosmicKrisp on Apple's systems and the drivers on Windows lack dynamic rendering
     # local read, so they get only the baseline. Other systems compile both.
