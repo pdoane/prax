@@ -45,10 +45,10 @@ struct Fixture {
     PrGpuDevice* device = nullptr;
     PrGpuShaderLibrary* library = nullptr;
 
-    explicit Fixture(bool slotsOnly = false) {
+    explicit Fixture(bool withoutBindless = false) {
         PrGpuVulkanOptions options = prGpuVulkanOptionsDefault();
         options.validation = true;
-        options.slotsOnly = slotsOnly;
+        options.withheldFeatures = withoutBindless ? PrGpuFeatureFlag_Bindless : 0u;
         // Without a pool, the device's creation is done when the constructor returns.
         device = prGpuVulkanCreate(&options);
         PrStatus status = prGpuDeviceLostStatus(device);
@@ -70,6 +70,11 @@ struct Fixture {
         uint32_t errors = prGpuDeviceValidationErrors(device);
         prGpuDeviceDestroy(device);
         CHECK(errors == 0);
+    }
+
+    // Returns true if shaders reach resources by handle, as some of the test shaders do.
+    bool bindless() const {
+        return (prGpuDeviceInfo(device).features & PrGpuFeatureFlag_Bindless) != 0;
     }
 
     PrGpuBuffer buffer(uint64_t size, PrGpuBufferUsageFlags usage, PrGpuMemory memory = PrGpuMemory_Device) {
@@ -194,7 +199,7 @@ using namespace pr_impl;
 
 TEST_CASE("vulkan records into the application's command buffer, around the application's own work, and submits it") {
     Fixture f;
-    if (f.device == nullptr)
+    if (f.device == nullptr || !f.bindless())
         return;
     AppVulkan app(f.device);
     VkCommandBuffer native = app.begin();
@@ -363,7 +368,7 @@ TEST_CASE("vulkan adopts an application's planar image, and shaders read each of
     freeMemory(app.device, held, nullptr);
 }
 
-TEST_CASE("vulkan's device of slots only refuses an entry point that reaches a resource by handle, and runs the others") {
+TEST_CASE("vulkan's device without bindless refuses an entry point that reaches a resource by handle, and runs the others") {
     Fixture f(true);
     if (f.device == nullptr)
         return;
@@ -429,8 +434,10 @@ TEST_CASE("vulkan refuses an entry point that needs a feature that the device la
         CHECK(traced.id == 0);
     }
     PrGpuPipeline doubled{};
-    CHECK(prGpuPipelineCreateCompute(f.device, library, "doubled", "doubled", &doubled) == PrStatus_Ok);
-    prGpuPipelineRelease(f.device, doubled);
+    status = prGpuPipelineCreateCompute(f.device, library, "doubled", "doubled", &doubled);
+    CHECK(status == (f.bindless() ? PrStatus_Ok : PrStatus_NotSupported));
+    if (status == PrStatus_Ok)
+        prGpuPipelineRelease(f.device, doubled);
     prGpuShaderLibraryDestroy(library);
 }
 

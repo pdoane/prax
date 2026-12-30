@@ -29,6 +29,9 @@ extern "C" {
 
 // How a device is created.
 typedef struct PrGpuD3d11Options {
+    PrGpuPreference preference;
+    PrGpuFeatureFlags withheldFeatures;     // the features that the device goes without (PrGpuDeviceOptions)
+
     // Turns on the debug layer, and writes the layer's errors and warnings to the standard error. The layer must be
     // installed, as Windows' Graphics Tools install it. Without it the device is created as if the option were off.
     bool validation;

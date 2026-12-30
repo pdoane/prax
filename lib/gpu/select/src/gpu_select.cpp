@@ -84,7 +84,7 @@ constexpr PrBackendInterface kInterface{
 
 // Creates a device with `backend`, which is not Default, using `o` in place of the backend's own options where they
 // overlap. Returns null if the build does not include the backend, or if the backend cannot create a device with these
-// options, as with slotsOnly on a backend whose devices all have bindless.
+// options, as with bindless withheld from a backend whose devices all have it.
 PrGpuDevice* PR_NULLABLE create(PrGpuBackend backend, const PrGpuDeviceOptions& o) {
     // A build without a backend has no use for the options.
     (void)o;
@@ -93,7 +93,7 @@ PrGpuDevice* PR_NULLABLE create(PrGpuBackend backend, const PrGpuDeviceOptions& 
         case PrGpuBackend_Metal: {
             PrGpuMetalOptions metal = prGpuMetalOptionsDefault();
             metal.validation = o.validation;
-            metal.slotsOnly = o.slotsOnly;
+            metal.withheldFeatures = o.withheldFeatures;
             metal.pool = o.pool;
             metal.ready = o.ready;
             metal.readyContext = o.readyContext;
@@ -105,7 +105,7 @@ PrGpuDevice* PR_NULLABLE create(PrGpuBackend backend, const PrGpuDeviceOptions& 
         case PrGpuBackend_Metal4: {
             PrGpuMetal4Options metal = prGpuMetal4OptionsDefault();
             metal.validation = o.validation;
-            metal.slotsOnly = o.slotsOnly;
+            metal.withheldFeatures = o.withheldFeatures;
             metal.pool = o.pool;
             metal.ready = o.ready;
             metal.readyContext = o.readyContext;
@@ -117,7 +117,8 @@ PrGpuDevice* PR_NULLABLE create(PrGpuBackend backend, const PrGpuDeviceOptions& 
         case PrGpuBackend_Vulkan: {
             PrGpuVulkanOptions vulkan = prGpuVulkanOptionsDefault();
             vulkan.validation = vulkan.validation || o.validation;
-            vulkan.slotsOnly = o.slotsOnly;
+            vulkan.withheldFeatures = o.withheldFeatures;
+            vulkan.preference = o.preference;
             vulkan.pool = o.pool;
             vulkan.ready = o.ready;
             vulkan.readyContext = o.readyContext;
@@ -128,10 +129,12 @@ PrGpuDevice* PR_NULLABLE create(PrGpuBackend backend, const PrGpuDeviceOptions& 
 #if defined(PR_GPU_HAS_D3D12)
         case PrGpuBackend_D3d12: {
             // Direct3D 12 devices always have bindless; slot binding is tested alongside it.
-            if (o.slotsOnly)
+            if ((o.withheldFeatures & PrGpuFeatureFlag_Bindless) != 0)
                 return nullptr;
             PrGpuD3d12Options d3d12 = prGpuD3d12OptionsDefault();
             d3d12.validation = d3d12.validation || o.validation;
+            d3d12.preference = o.preference;
+            d3d12.withheldFeatures = o.withheldFeatures;
             d3d12.pool = o.pool;
             d3d12.ready = o.ready;
             d3d12.readyContext = o.readyContext;
@@ -144,6 +147,8 @@ PrGpuDevice* PR_NULLABLE create(PrGpuBackend backend, const PrGpuDeviceOptions& 
             // Direct3D 11 has no bindless, so its devices always bind resources to slots.
             PrGpuD3d11Options d3d11 = prGpuD3d11OptionsDefault();
             d3d11.validation = d3d11.validation || o.validation;
+            d3d11.preference = o.preference;
+            d3d11.withheldFeatures = o.withheldFeatures;
             d3d11.pool = o.pool;
             d3d11.ready = o.ready;
             d3d11.readyContext = o.readyContext;

@@ -461,40 +461,6 @@ void nameObject(ID3D12Object* object, PrStringView name) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Formats and states
 
-// The format of a texture's resource: typeless for depth, which shader resource views read in a color format, and for
-// sRGB that shaders write, whose unordered access views take the linear format.
-DXGI_FORMAT resourceFormatOf(PrGpuFormat format, PrGpuTextureUsageFlags usage) {
-    switch (format) {
-        case PrGpuFormat_D16: return DXGI_FORMAT_R16_TYPELESS;
-        case PrGpuFormat_D32F: return DXGI_FORMAT_R32_TYPELESS;
-        case PrGpuFormat_D32FS8: return DXGI_FORMAT_R32G8X24_TYPELESS;
-        case PrGpuFormat_Rgba8Srgb:
-            return (usage & PrGpuTextureUsageFlag_Storage) ? DXGI_FORMAT_R8G8B8A8_TYPELESS : gpuDxgiFormat(format);
-        case PrGpuFormat_Bgra8Srgb:
-            return (usage & PrGpuTextureUsageFlag_Storage) ? DXGI_FORMAT_B8G8R8A8_TYPELESS : gpuDxgiFormat(format);
-        default: return gpuDxgiFormat(format);
-    }
-}
-
-// The format in which shaders read a texture.
-DXGI_FORMAT shaderFormatOf(PrGpuFormat format) {
-    switch (format) {
-        case PrGpuFormat_D16: return DXGI_FORMAT_R16_UNORM;
-        case PrGpuFormat_D32F: return DXGI_FORMAT_R32_FLOAT;
-        case PrGpuFormat_D32FS8: return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
-        default: return gpuDxgiFormat(format);
-    }
-}
-
-// The format in which shaders write a texture, which no sRGB format is.
-DXGI_FORMAT storageFormatOf(PrGpuFormat format) {
-    switch (format) {
-        case PrGpuFormat_Rgba8Srgb: return DXGI_FORMAT_R8G8B8A8_UNORM;
-        case PrGpuFormat_Bgra8Srgb: return DXGI_FORMAT_B8G8R8A8_UNORM;
-        default: return gpuDxgiFormat(format);
-    }
-}
-
 // The format of a texture's texels in a buffer that a copy reads or writes: the resource's, or its plane's for the
 // depth of a depth-stencil texture and for a texture that is a plane of a planar resource.
 DXGI_FORMAT copyFormatOf(const D3d12Resource& r) {
@@ -3441,11 +3407,11 @@ bool hasFeatures(ID3D12Device* device) {
         options12.EnhancedBarriersSupported;
 }
 
-// Creates a device on the hardware adapter at `index` in the system's order of performance, or with an index of -1 on
+// Creates a device on the hardware adapter at `index` in the system's order of `preference`, or with an index of -1 on
 // the first hardware adapter in that order that has what the backend needs. Returns null if there is none.
-ID3D12Device10* PR_NULLABLE createDevice(IDXGIFactory6* factory, int32_t index) {
+ID3D12Device10* PR_NULLABLE createDevice(IDXGIFactory6* factory, PrGpuPreference preference, int32_t index) {
     UINT next = index < 0 ? 0 : UINT(index);
-    while (IDXGIAdapter1* adapter = gpuDxgiNextAdapter(factory, &next)) {
+    while (IDXGIAdapter1* adapter = gpuDxgiNextAdapter(factory, preference, &next)) {
         // An index picks its own adapter, and none where that is a software adapter, which the enumeration passes over.
         bool picked = index < 0 || next == UINT(index) + 1;
         ID3D12Device10* device = nullptr;
@@ -3673,7 +3639,7 @@ PrStatus initializeDevice(GpuSharedDevice* device) {
             d->device = nullptr;
         }
     } else if (d->factory != nullptr) {
-        d->device = createDevice(d->factory, o.adapter);
+        d->device = createDevice(d->factory, o.preference, o.adapter);
     }
     if (d->device == nullptr)
         return PrStatus_NotSupported;
@@ -3863,6 +3829,6 @@ PrGpuDevice* prGpuD3d12Create(const PrGpuD3d12Options* PR_NULLABLE options) {
     d->info.maxTextureSlots = kTextureSlots;
     d->info.maxRwTextureSlots = kRwTextureSlots;
     d->info.storageOffsetAlignment = 16;
-    gpuSharedDeviceStart(d, d->options.pool, d->options.ready, d->options.readyContext);
+    gpuSharedDeviceStart(d, d->options.withheldFeatures, d->options.pool, d->options.ready, d->options.readyContext);
     return d;
 }

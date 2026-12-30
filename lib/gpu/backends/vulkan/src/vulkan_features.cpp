@@ -67,6 +67,11 @@ constexpr uint32_t kSpirvCapabilityInt64 = 11;
 constexpr uint32_t kSpirvCapabilityInt16 = 22;
 constexpr uint32_t kSpirvCapabilityInt8 = 39;
 constexpr uint32_t kSpirvCapabilityRayQueryKhr = 4472;
+constexpr uint32_t kSpirvCapabilityShaderNonUniform = 5301;
+constexpr uint32_t kSpirvCapabilityRuntimeDescriptorArray = 5302;
+constexpr uint32_t kSpirvCapabilitySampledImageArrayNonUniform = 5307;
+constexpr uint32_t kSpirvCapabilityStorageBufferArrayNonUniform = 5308;
+constexpr uint32_t kSpirvCapabilityStorageImageArrayNonUniform = 5309;
 constexpr uint32_t kSpirvCapabilityVulkanMemoryModel = 5345;
 constexpr uint32_t kSpirvCapabilityVulkanMemoryModelDeviceScope = 5346;
 
@@ -82,6 +87,20 @@ constexpr CapabilityFeature kCapabilityFeatures[] = {
     {kSpirvCapabilityInt16, offsetof(VulkanFeatures, features.features.shaderInt16)},
     {kSpirvCapabilityInt8, offsetof(VulkanFeatures, vulkan12.shaderInt8)},
     {kSpirvCapabilityRayQueryKhr, offsetof(VulkanFeatures, rayQuery.rayQuery)},
+    {kSpirvCapabilityShaderNonUniform, offsetof(VulkanFeatures, vulkan12.descriptorIndexing)},
+    {kSpirvCapabilityRuntimeDescriptorArray, offsetof(VulkanFeatures, vulkan12.runtimeDescriptorArray)},
+    {
+        kSpirvCapabilitySampledImageArrayNonUniform,
+        offsetof(VulkanFeatures, vulkan12.shaderSampledImageArrayNonUniformIndexing),
+    },
+    {
+        kSpirvCapabilityStorageBufferArrayNonUniform,
+        offsetof(VulkanFeatures, vulkan12.shaderStorageBufferArrayNonUniformIndexing),
+    },
+    {
+        kSpirvCapabilityStorageImageArrayNonUniform,
+        offsetof(VulkanFeatures, vulkan12.shaderStorageImageArrayNonUniformIndexing),
+    },
     {kSpirvCapabilityVulkanMemoryModel, offsetof(VulkanFeatures, vulkan12.vulkanMemoryModel)},
     {kSpirvCapabilityVulkanMemoryModelDeviceScope, offsetof(VulkanFeatures, vulkan12.vulkanMemoryModelDeviceScope)},
 };
@@ -108,7 +127,7 @@ uint32_t vulkanExtensionNames(VulkanExtensionFlags extensions, VulkanExtensionLe
     return count;
 }
 
-VulkanExtensionFlags vulkanExtensionsNamed(const char* PR_NONNULL const* PR_NULLABLE names, uint32_t count) {
+VulkanExtensionFlags vulkanExtensionsNamed(const PrStringView* PR_NULLABLE names, uint32_t count) {
     VulkanExtensionFlags found = 0;
     for (uint32_t i = 0; i < count; ++i) {
         VulkanExtension extension = vulkanExtensionNamed(names[i]);

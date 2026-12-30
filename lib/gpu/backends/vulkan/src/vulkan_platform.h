@@ -15,6 +15,10 @@ void vulkanLoaderClose(void* PR_NULLABLE loader);
 // Returns the integer value of an environment variable, or `fallback` if it is not set or not an integer.
 int32_t vulkanEnvironment(const char* name, int32_t fallback);
 
+// Returns the extensions that an environment variable names, separated by commas. Names that the backend does not know
+// are left out.
+VulkanExtensionFlags vulkanEnvironmentExtensions(const char* name);
+
 // Writes a line to the standard error.
 void vulkanLog(const char* prefix, const char* text);
 

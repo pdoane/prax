@@ -173,6 +173,6 @@ PrGpuDevice* prGpuCanvas2dCreate(const PrGpuDeviceOptions* PR_NULLABLE options) 
     GpuSharedDevice* device = static_cast<GpuSharedDevice*>(gpuMemoryCreate("canvas2d", &kCanvases, o.limits));
     device->swapChainCreateFn = swapChainCreate;
     device->initialize = initialize;
-    gpuSharedDeviceStart(device, o.pool, o.ready, o.readyContext);
+    gpuSharedDeviceStart(device, o.withheldFeatures, o.pool, o.ready, o.readyContext);
     return device;
 }

@@ -93,7 +93,8 @@ enum {
     PrGpuFeatureFlag_SpanTimestamps = 1u << 12,
 
     // Shaders trace rays inline against acceleration structures (RayQuery in Slang), which command buffers build
-    // (prGpuCommandsBuildBottomLevel and prGpuCommandsBuildTopLevel).
+    // (prGpuCommandsBuildBottomLevel and prGpuCommandsBuildTopLevel). The device also has PrGpuFeatureFlag_Bindless,
+    // since shaders are given the structures as handles.
     PrGpuFeatureFlag_RayQuery = 1u << 13,
 };
 typedef uint32_t PrGpuFeatureFlags;
@@ -312,14 +313,25 @@ typedef struct PrGpuDeviceInfo {
 // no pool. On the web, the page's event loop calls it.
 typedef void (*PrGpuDeviceReadyFn)(void* PR_NULLABLE context, PrGpuDevice* device);
 
+// The GPU that a device is created on, where the system has several, as a laptop with an integrated and a discrete GPU
+// does. A system with one GPU creates every device on it.
+enum {
+    PrGpuPreference_HighPerformance,
+    PrGpuPreference_LowPower,
+};
+typedef uint8_t PrGpuPreference;
+
 // How a device is created.
 typedef struct PrGpuDeviceOptions {
     bool validation;        // turns on the API's validation where it is installed
 
-    // Creates a device without PrGpuFeatureFlag_Bindless where the system has it, so that a renderer's slot path runs
-    // and is tested beside its bindless path. A backend whose devices always have bindless creates none, and
-    // prGpuDeviceCreate returns null for it.
-    bool slotsOnly;
+    PrGpuPreference preference;
+
+    // Features that the device goes without even where the GPU has them, so that what a program does on a lesser GPU
+    // runs and is tested on this one. The device reports none of them, and refuses what needs them. Features that need
+    // a withheld one go with it. A backend that cannot do without one of them, as Direct3D 12 cannot without bindless,
+    // creates no device, and prGpuDeviceCreate returns null for it.
+    PrGpuFeatureFlags withheldFeatures;
 
     // The task pool that runs the device's creation and the backend's other asynchronous work, or null. Without a pool,
     // prGpuDeviceCreate creates the device before it returns, except on the web, where creation is always asynchronous.
@@ -334,7 +346,7 @@ typedef struct PrGpuDeviceOptions {
     PrGpuDeviceLimits limits;
 } PrGpuDeviceOptions;
 
-// Returns the default options: without validation, and with the default limits.
+// Returns the default options: a high-performance GPU, without validation, and with the default limits.
 PrGpuDeviceOptions prGpuDeviceOptionsDefault(void);
 
 // Waits for the device's creation and its work to finish, then frees the device. Every object of the device must be

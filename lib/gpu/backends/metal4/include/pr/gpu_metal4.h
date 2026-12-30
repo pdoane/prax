@@ -12,7 +12,7 @@
 //
 // All of a device's resources are in a single residency set attached to the device's queue. An application that submits
 // its own command buffers that use the device's resources must add the set to its own queue (PrGpuNativeMetalDevice). A
-// device has PrGpuFeatureFlag_Bindless unless it is created with `slotsOnly`.
+// device has PrGpuFeatureFlag_Bindless unless it is created with it withheld.
 
 #pragma once
 
@@ -30,7 +30,8 @@ typedef struct PrGpuMetal4Options {
     void* PR_NULLABLE device;   // the application's id<MTLDevice>; null for the system's default
     void* PR_NULLABLE queue;    // the application's id<MTL4CommandQueue> on the device; null to create one
     bool validation;            // labels objects for Metal's validation, which the environment turns on
-    bool slotsOnly;             // creates a device without PrGpuFeatureFlag_Bindless
+
+    PrGpuFeatureFlags withheldFeatures;     // the features that the device goes without (PrGpuDeviceOptions)
 
     // The device's creation runs on `pool`, or during the call if it is null. `ready` is called once the creation is
     // done (PrGpuDeviceOptions).

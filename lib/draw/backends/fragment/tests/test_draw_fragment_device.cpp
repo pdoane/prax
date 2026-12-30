@@ -37,19 +37,19 @@ using namespace pr;
 
 // Runs `test` with a device of the platform's GPU on each binding tier that the platform has (pr/gpu.h): a device with
 // bindless where the GPU has it, and a device of slots alone where the backend makes one
-// (PrGpuDeviceOptions::slotsOnly). A GPU without bindless, such as the iOS simulator's, runs the test once, on its
-// slots.
+// (PrGpuDeviceOptions::withheldFeatures). A GPU without bindless, such as the iOS simulator's, runs the test once, on
+// its slots.
 template <typename Test>
 void onEachTier(Test test) {
     const bool tiers[] = {false, true};
     REQUIRE(testGpuDevice() != nullptr);
-    for (bool slotsOnly : tiers) {
-        PrGpuDevice* device = testGpuDevice(slotsOnly);
+    for (bool withoutBindless : tiers) {
+        PrGpuDevice* device = testGpuDevice(withoutBindless);
         if (device == nullptr)
             continue;
         bool bindless = (prGpuDeviceInfo(device).features & PrGpuFeatureFlag_Bindless) != 0;
         // The device is of the other tier, which the other run covers.
-        if (bindless == slotsOnly)
+        if (bindless == withoutBindless)
             continue;
         CAPTURE(bindless);
         test(device);

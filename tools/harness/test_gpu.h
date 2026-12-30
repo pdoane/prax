@@ -13,20 +13,21 @@ PR_ASSUME_NONNULL_BEGIN
 namespace harness {
 
 // Returns the device of the platform's GPU that the cases of the binary share. The device has the default backend and
-// options, or is one of slots alone if `slotsOnly` is set (PrGpuDeviceOptions::slotsOnly). The first call makes the
-// device, and the end of the run destroys it (atTestRunEnd). Returns null if the platform cannot make the device. A
-// case leaves the device as it found it, so it destroys what it creates on the device.
-inline PrGpuDevice* PR_NULLABLE testGpuDevice(bool slotsOnly = false) {
+// options, or is one without PrGpuFeatureFlag_Bindless if `withoutBindless` is set
+// (PrGpuDeviceOptions::withheldFeatures). The first call makes the device, and the end of the run destroys it
+// (atTestRunEnd). Returns null if the platform cannot make the device. A case leaves the device as it found it, so it
+// destroys what it creates on the device.
+inline PrGpuDevice* PR_NULLABLE testGpuDevice(bool withoutBindless = false) {
     struct Shared {
         bool made = false;
         PrGpuDevice* PR_NULLABLE device = nullptr;
     };
     static Shared shared[2];
-    Shared& tier = shared[slotsOnly ? 1 : 0];
+    Shared& tier = shared[withoutBindless ? 1 : 0];
     if (!tier.made) {
         tier.made = true;
         PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();
-        options.slotsOnly = slotsOnly;
+        options.withheldFeatures = withoutBindless ? PrGpuFeatureFlag_Bindless : 0u;
         if (gpuDeviceCreate(PrGpuBackend_Default, &options, &tier.device) == PrStatus_Ok) {
             atTestRunEnd([](void* PR_NULLABLE context) {
                 Shared& ended = *static_cast<Shared*>(context);

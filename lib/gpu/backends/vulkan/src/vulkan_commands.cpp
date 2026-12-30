@@ -20,6 +20,7 @@
 #include "pr/align.h"
 #include "pr/alloc.h"
 #include "pr/assert.h"
+#include "pr/count_of.h"
 #include "pr/integer.h"
 #include "pr/mem.h"
 #include "pr/min_max.h"
@@ -53,6 +54,9 @@ VulkanCommands* commandsOfPass(PrGpuPass* pass) {
 void changed(VulkanCommands* c, PrGpuNativeStateFlags flags) {
     c->changed |= flags;
 }
+
+// The descriptor sets of a pool that command buffers take their slots' sets from (slotSetTake).
+constexpr uint32_t kSlotPoolSets = 64;
 
 // Returns a command slot from the device's free list, or a new one. Called with the device's mutex held.
 bool slotTake(VulkanDevice* d, VulkanCommandSlot* out) {
@@ -136,7 +140,7 @@ void beginWork(VulkanDevice* d, VulkanCommands* c) {
         d->vk.CmdResetQueryPool(c->buffer, c->slot.queries, 0, kVulkanQueryCount);
         d->vk.CmdWriteTimestamp2(c->buffer, VK_PIPELINE_STAGE_2_NONE, c->slot.queries, 0);
     }
-    if (d->ownsDescriptors) {
+    if (d->ownsDescriptors && d->bindless) {
         for (VkPipelineBindPoint point : kBindPoints)
             d->vk.CmdBindDescriptorSets(c->buffer, point, d->layout, VulkanSet_Bindless, 1, &d->set, 0, nullptr);
     }
@@ -172,8 +176,52 @@ void pushWrite(VkWriteDescriptorSet* writes, uint32_t* count, uint32_t binding, 
     write.pImageInfo = image;
 }
 
-// Pushes the descriptors of a draw or a dispatch at `point`, if they changed since the last one there: the uniform
-// buffer, the slots that are bound, and, for a draw in a pass that reads its target, the target.
+// Returns a descriptor set for the slots of one draw or dispatch, on a device that does not push descriptors. The set
+// is the command buffer's until it is retired. Returns null if the device has no memory for it.
+VkDescriptorSet slotSetTake(VulkanDevice* d, VulkanCommands* c) {
+    if (c->slotSetsLeft == 0) {
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        prMutexLock(&d->mutex);
+        if (d->freeSlotPools.count != 0) {
+            pool = d->freeSlotPools.last();
+            d->freeSlotPools.pop();
+        }
+        prMutexUnlock(&d->mutex);
+        if (pool == VK_NULL_HANDLE) {
+            const VkDescriptorPoolSize sizes[] = {
+                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kSlotPoolSets},
+                {VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, kSlotPoolSets},
+                {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSlotPoolSets * (kVulkanBufferSlots + kVulkanRwBufferSlots)},
+                {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSlotPoolSets * kVulkanTextureSlots},
+                {VK_DESCRIPTOR_TYPE_SAMPLER, kSlotPoolSets * kVulkanTextureSlots},
+                {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSlotPoolSets * kVulkanRwTextureSlots},
+            };
+            VkDescriptorPoolCreateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            info.maxSets = kSlotPoolSets;
+            info.poolSizeCount = countOf(sizes);
+            info.pPoolSizes = sizes;
+            if (!vulkanCheck(d, d->vk.CreateDescriptorPool(d->device, &info, nullptr, &pool)))
+                return VK_NULL_HANDLE;
+        }
+        c->slotPools.push(pool);
+        c->slotSetsLeft = kSlotPoolSets;
+    }
+    VkDescriptorSetAllocateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    info.descriptorPool = c->slotPools.last();
+    info.descriptorSetCount = 1;
+    info.pSetLayouts = &d->pushLayout;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (!vulkanCheck(d, d->vk.AllocateDescriptorSets(d->device, &info, &set)))
+        return VK_NULL_HANDLE;
+    --c->slotSetsLeft;
+    return set;
+}
+
+// Pushes the descriptors of a draw or a dispatch at `point`, if they changed since the last one there, or binds a set
+// of them on a device that does not push: the uniform buffer, the slots that are bound, and, for a draw in a pass that
+// reads its target, the target.
 void flushPush(VulkanDevice* d, VulkanCommands* c, uint32_t point) {
     if (!c->pushDirty[point])
         return;
@@ -218,8 +266,19 @@ void flushPush(VulkanDevice* d, VulkanCommands* c, uint32_t point) {
         write.descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
         write.pImageInfo = &target;
     }
-    if (count != 0)
+    if (count == 0)
+        return;
+    if (d->vk.CmdPushDescriptorSetKHR != nullptr) {
         d->vk.CmdPushDescriptorSetKHR(c->buffer, kBindPoints[point], d->layout, VulkanSet_Push, count, writes);
+        return;
+    }
+    VkDescriptorSet set = slotSetTake(d, c);
+    if (set == VK_NULL_HANDLE)
+        return;
+    for (uint32_t i = 0; i < count; ++i)
+        writes[i].dstSet = set;
+    d->vk.UpdateDescriptorSets(d->device, count, writes, 0, nullptr);
+    d->vk.CmdBindDescriptorSets(c->buffer, kBindPoints[point], d->layout, VulkanSet_Push, 1, &set, 0, nullptr);
 }
 
 // The stages and accesses of a set of PrGpuAccessFlags.
@@ -1321,7 +1380,7 @@ void passNativeDraw(PrGpuPass* pass, PrGpuNativeTargetKind, PrGpuNativeDrawFn dr
         .vulkan = {.commandBuffer = c->buffer, .pipelineLayout = reinterpret_cast<uint64_t>(d->layout)},
     };
     draw(context, &target);
-    if (d->ownsDescriptors)
+    if (d->ownsDescriptors && d->bindless)
         d->vk.CmdBindDescriptorSets(c->buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, d->layout, VulkanSet_Bindless, 1, &d->set,
             0, nullptr);
     coverPass(d, c, c->pass.extent);
@@ -1418,12 +1477,27 @@ void passDrawIndexed(PrGpuPass* pass, uint32_t indexCount, uint32_t instanceCoun
     d->vk.CmdDrawIndexed(c->buffer, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
 }
 
+// Calls `draw` with runs of `count` draws: all of them at once, or one at a time on a device that reads only one draw
+// from a buffer in a call.
+template <typename Draw>
+void indirectCalls(const VulkanDevice* d, uint32_t count, Draw draw) {
+    if (d->enabled.features.features.multiDrawIndirect) {
+        draw(0, count);
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i)
+        draw(i, 1);
+}
+
 void passDrawIndirect(PrGpuPass* pass, PrGpuBuffer buffer, uint64_t offset, uint32_t count, uint32_t stride) {
     PrGpuDevice* device = static_cast<GpuSharedPass*>(pass)->commands->device;
     VulkanDevice* d = vulkanDevice(device);
     VulkanCommands* c = commandsOfPass(pass);
     prepareDraw(d, c);
-    d->vk.CmdDrawIndirect(c->buffer, vulkanResourceAt(d, buffer.id).buffer, offset, count, stride);
+    VkBuffer draws = vulkanResourceAt(d, buffer.id).buffer;
+    indirectCalls(d, count, [&](uint32_t first, uint32_t calls) {
+        d->vk.CmdDrawIndirect(c->buffer, draws, offset + uint64_t(first) * stride, calls, stride);
+    });
 }
 
 void passDrawIndexedIndirect(PrGpuPass* pass, PrGpuBuffer buffer, uint64_t offset, uint32_t count, uint32_t stride) {
@@ -1431,7 +1505,10 @@ void passDrawIndexedIndirect(PrGpuPass* pass, PrGpuBuffer buffer, uint64_t offse
     VulkanDevice* d = vulkanDevice(device);
     VulkanCommands* c = commandsOfPass(pass);
     prepareDraw(d, c);
-    d->vk.CmdDrawIndexedIndirect(c->buffer, vulkanResourceAt(d, buffer.id).buffer, offset, count, stride);
+    VkBuffer draws = vulkanResourceAt(d, buffer.id).buffer;
+    indirectCalls(d, count, [&](uint32_t first, uint32_t calls) {
+        d->vk.CmdDrawIndexedIndirect(c->buffer, draws, offset + uint64_t(first) * stride, calls, stride);
+    });
 }
 
 // Calls the functions that take the times of a command buffer's spans. A lost device or a cancelled command buffer
@@ -1493,6 +1570,12 @@ void retire(VulkanDevice* d, VulkanCommands* c, bool lost) {
         else
             vulkanRetire(d, VulkanRetired{VulkanRetireKind_Slot, chunk.slot, 0});
     }
+    for (VkDescriptorPool pool : c->slotPools.span()) {
+        d->vk.ResetDescriptorPool(d->device, pool, 0);
+        d->freeSlotPools.push(pool);
+    }
+    c->slotPools.count = 0;
+    c->slotSetsLeft = 0;
     gpuSharedStagingCollect(&d->staging, c->fence);
     d->openSerials.removeFirst(c->serial);
     c->chunks.count = 0;
@@ -1678,6 +1761,7 @@ void vulkanCommandsReset(VulkanDevice* d) {
     for (uint32_t i = 0; i < d->freeCommands.count; ++i) {
         VulkanCommands* c = d->freeCommands.data[i];
         c->chunks.reset();
+        c->slotPools.reset();
         c->done.reset();
         c->spansDone.reset();
         c->presents.reset();
@@ -1692,6 +1776,9 @@ void vulkanCommandsReset(VulkanDevice* d) {
         d->vk.DestroyQueryPool(d->device, slot.queries, nullptr);
     }
     d->freeCommandSlots.reset();
+    for (VkDescriptorPool pool : d->freeSlotPools.span())
+        d->vk.DestroyDescriptorPool(d->device, pool, nullptr);
+    d->freeSlotPools.reset();
     d->freeChunks.reset();
 }
 

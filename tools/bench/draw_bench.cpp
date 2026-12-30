@@ -502,7 +502,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--images") == 0 && i + 1 < argc)
             images = argv[++i];
         else if (std::strcmp(argv[i], "--slots") == 0)
-            deviceOptions.slotsOnly = true;
+            deviceOptions.withheldFeatures = PrGpuFeatureFlag_Bindless;
         else if (std::strcmp(argv[i], "--pack") == 0 && i + 1 < argc) {
             ++i;
             if (std::strcmp(argv[i], "never") == 0)

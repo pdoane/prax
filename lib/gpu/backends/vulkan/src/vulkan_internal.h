@@ -135,6 +135,7 @@ namespace pr_impl {
     X(QueueSubmit2) \
     X(QueueWaitIdle) \
     X(ResetCommandPool) \
+    X(ResetDescriptorPool) \
     X(UpdateDescriptorSets) \
     X(WaitSemaphores)
 
@@ -465,6 +466,12 @@ struct VulkanCommands : GpuSharedCommands {
     uint32_t uniformSize;
     VulkanSlots slots;
     bool pushDirty[2];              // for graphics and compute
+
+    // The pools of the slots' descriptor sets on a device that does not push them, the last of which has `slotSetsLeft`
+    // more.
+    RawArray<VkDescriptorPool> slotPools;
+    uint32_t slotSetsLeft;
+
     PrGpuNativeStateFlags changed;  // the state that the device changed since the last sync
 
     // The stream: the chunks that the command buffer took, the last of which it fills.
@@ -553,15 +560,16 @@ struct VulkanDevice : GpuSharedDevice {
     VkPhysicalDeviceLimits limits;
     VkPhysicalDeviceMemoryProperties memoryProperties;
 
-    // The extensions and features that the device was created with, by the backend or the application. Memory and
-    // buffers have device addresses where it has bufferDeviceAddress.
+    // The extensions and features that the device was created with, by the backend or the application.
     VulkanExtensionFlags instanceExtensions;
     VulkanExtensionFlags extensions;
+    VulkanExtensionFlags withheldExtensions;    // which the device takes its adapter to lack
     VulkanFeatures enabled;
     bool localRead;                 // true if a draw reads its target as an input attachment
     bool importsShared;             // imports the memory of textures that Direct3D shares by handle
     bool importsSharedPlanar;       // and of those of planar formats
     bool bindless;                  // has PrGpuFeatureFlag_Bindless
+    bool rayQuery;                  // has PrGpuFeatureFlag_RayQuery, so memory and buffers have device addresses
     uint32_t scratchAlignment;      // of an acceleration structure build's scratch, with PrGpuFeatureFlag_RayQuery
 
     // The application's functions for device memory, or null if the device allocates all of its memory.
@@ -595,6 +603,7 @@ struct VulkanDevice : GpuSharedDevice {
     GpuSharedTable<VulkanPipeline> pipelines;
     RawArray<VulkanStreamChunk> freeChunks;
     RawArray<VulkanCommandSlot> freeCommandSlots;
+    RawArray<VkDescriptorPool> freeSlotPools;
     RawArray<VulkanCommands*> freeCommands;
     RawArray<VulkanStagingPage> pages;             // by index; a page with no buffer is free
     GpuSharedStaging staging;
@@ -631,12 +640,10 @@ inline const VulkanResource& vulkanResourceAt(const VulkanDevice* d, uint32_t sl
 // Returns the usage that every buffer of the device has for builds of acceleration structures, which read buffers by
 // their addresses and use them as scratch.
 inline VkBufferUsageFlags vulkanAddressUsage(const VulkanDevice* d) {
-    VkBufferUsageFlags usage = 0;
-    if (d->enabled.vulkan12.bufferDeviceAddress)
-        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-    if (d->enabled.accelerationStructure.accelerationStructure)
-        usage |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-    return usage;
+    if (!d->rayQuery)
+        return 0;
+    return VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
 }
 
 // Return the backend's state behind the interface's objects.

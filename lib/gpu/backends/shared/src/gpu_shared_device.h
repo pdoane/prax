@@ -52,6 +52,7 @@ void gpuSharedAdoptionRelease(GpuSharedAdoption* PR_NULLABLE adoption);
 struct GpuSharedDevice : PrGpuDevice {
     PrGpuShaderTarget shaderTarget;     // the code that the backend runs
     PrGpuDeviceInfo info;
+    PrGpuFeatureFlags withheld;         // the features to go without, which the end of the creation takes from `info`
     uint32_t nativeTargets;             // bit k is set if the device hands out PrGpuNativeTargetKind k
     uint32_t nativeTextures;            // bit k is set if the device hands out PrGpuNativeTextureKind k
     uint32_t nativeBuffers;             // bit k is set if the device hands out and adopts PrGpuNativeBufferKind k
@@ -148,15 +149,18 @@ PrGpuDeviceLimits gpuSharedDeviceLimits(PrGpuDeviceLimits asked);
 
 // Starts the device's creation. The constructor calls it after filling the function table and the backend's
 // `initialize`, `removed` and `destroy`. It runs `initialize` as a job of `pool`, or during the call if `pool` is null,
-// then publishes the stage and calls `ready`.
-void gpuSharedDeviceStart(GpuSharedDevice* device, PrTaskPool* PR_NULLABLE pool, PrGpuDeviceReadyFn PR_NULLABLE ready,
-    void* PR_NULLABLE readyContext);
+// then publishes the stage and calls `ready`. The device goes without the features `withheld` (PrGpuDeviceOptions).
+void gpuSharedDeviceStart(GpuSharedDevice* device, PrGpuFeatureFlags withheld, PrTaskPool* PR_NULLABLE pool,
+    PrGpuDeviceReadyFn PR_NULLABLE ready, void* PR_NULLABLE readyContext);
 
 // Starts the creation of a device whose system creates devices asynchronously, as a web page's does. The backend calls
 // gpuSharedDeviceFinish with the status that the creation reached once the system is done, on the thread that started
 // the creation. The device has no `initialize`.
-void gpuSharedDeviceStartLater(GpuSharedDevice* device, PrGpuDeviceReadyFn PR_NULLABLE ready,
+void gpuSharedDeviceStartLater(GpuSharedDevice* device, PrGpuFeatureFlags withheld, PrGpuDeviceReadyFn PR_NULLABLE ready,
     void* PR_NULLABLE readyContext);
+
+// Returns `features` without those `withheld`, and without those that need a feature which is then missing.
+PrGpuFeatureFlags gpuSharedFeatures(PrGpuFeatureFlags features, PrGpuFeatureFlags withheld);
 
 // Publishes the stage that the device's initialization reached, Ready for Ok and Failed otherwise, and calls the ready
 // callback. gpuSharedDeviceStart calls it once `initialize` returns.

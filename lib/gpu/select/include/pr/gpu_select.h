@@ -39,8 +39,8 @@ const PrBackendInterface* prGpuSelectInterface(void);
 // Creates a device of `backend` on the system's default adapter. Returns the device at once, while its creation may
 // still run. Null options mean the defaults. A backend's own header creates a device over the application's native
 // device. Returns null if the build does not include the backend, or if the backend creates no device with the options
-// (PrGpuDeviceOptions::slotsOnly). For Default, it also returns null if PR_BACKEND_GPU names a backend that is unknown
-// or not built (prBackendFromEnvironment).
+// (PrGpuDeviceOptions::withheldFeatures). For Default, it also returns null if PR_BACKEND_GPU names a backend that is
+// unknown or not built (prBackendFromEnvironment).
 //
 // The device is ready once its creation is done (prGpuDeviceIsReady). Until then, it does no work, and the calls that
 // make objects fail with InvalidState. If the creation fails, such as on a system without an adapter that the backend
