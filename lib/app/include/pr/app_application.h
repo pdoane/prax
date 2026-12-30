@@ -206,8 +206,7 @@ void prAppRequestQuit(PrApp* app);
 // ends and the application receives ImmersiveClosed. The program then stops using the session and destroys it.
 
 // Asks the system to open the immersive space. ImmersiveOpened follows once it opens, or ImmersiveClosed if it does
-// not. Returns NotSupported on a platform without immersive spaces, and InvalidState while the space is open or
-// opening.
+// not. Returns NotSupported on a system that opens none, and InvalidState while the space is open or opening.
 PrStatus prAppImmersiveOpen(PrApp* app);
 
 // Asks the system to close the immersive space, which ImmersiveClosed follows. Does nothing if no space is open.

@@ -354,14 +354,10 @@ void stateChanged(AppleSession* session, nw_connection_state_t state, nw_error_t
                     delivery->version = PrTlsVersion_Tls12;
                 else
                     delivery->version = PrTlsVersion_None;
-                char* protocol = const_cast<char*>(sec_protocol_metadata_copy_negotiated_protocol(secure));
-                if (protocol != nullptr) {
-                    size_t size = 0;
-                    while (protocol[size] != 0)
-                        ++size;
-                    delivery->protocol = prRawStringCopy(PrStringView{protocol, size});
-                    free(protocol);
-                }
+                // The metadata owns the string.
+                const char* protocol = sec_protocol_metadata_get_negotiated_protocol(secure);
+                if (protocol != nullptr)
+                    delivery->protocol = prRawStringCopy(PrStringView(protocol));
                 sec_release(secure);
                 nw_release(metadata);
             }

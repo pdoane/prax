@@ -885,13 +885,8 @@ PrStatus spawnOnPipes(const PrProcessDesc* desc, const int input[2], const int o
     else
         posix_spawn_file_actions_addinherit_np(&actions, 2);
 #endif
-    if (directory != nullptr) {
-#if defined(__APPLE__)
-        posix_spawn_file_actions_addchdir(&actions, directory);
-#else
+    if (directory != nullptr)
         posix_spawn_file_actions_addchdir_np(&actions, directory);
-#endif
-    }
     // The child starts with no signal blocked and SIGPIPE's default action, whatever the thread that starts it has.
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);

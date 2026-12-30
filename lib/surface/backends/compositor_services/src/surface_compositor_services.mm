@@ -115,14 +115,18 @@ PrStatus frameBegin(PrSurfaceSession* session, PrSurfaceFrame* out) {
         cp_time_wait_until(cp_frame_timing_get_optimal_input_time(predicted));
         cp_frame_start_submission(frame);
         // The frame draws for the device's own displays. A frame with no drawables is cancelled.
-        cp_drawable_array_t drawables = cp_frame_query_drawables(frame);
-        for (size_t i = 0; i < cp_drawable_array_get_count(drawables) && drawable == nullptr; ++i) {
-            cp_drawable_t d = cp_drawable_array_get_drawable(drawables, i);
-            if (cp_drawable_get_target(d) == cp_drawable_target_built_in)
-                drawable = d;
+        if (@available(visionOS 26.0, *)) {
+            cp_drawable_array_t drawables = cp_frame_query_drawables(frame);
+            for (size_t i = 0; i < cp_drawable_array_get_count(drawables) && drawable == nullptr; ++i) {
+                cp_drawable_t d = cp_drawable_array_get_drawable(drawables, i);
+                if (cp_drawable_get_target(d) == cp_drawable_target_built_in)
+                    drawable = d;
+            }
+            if (drawable == nullptr && cp_drawable_array_get_count(drawables) != 0)
+                cp_frame_end_submission(frame);
+        } else {
+            drawable = cp_frame_query_drawable(frame);
         }
-        if (drawable == nullptr && cp_drawable_array_get_count(drawables) != 0)
-            cp_frame_end_submission(frame);
     }
     cp_time_t presentation = cp_frame_timing_get_presentation_time(cp_drawable_get_frame_timing(drawable));
     // The device's pose when the frame shows, which the compositor reprojects the frame from.

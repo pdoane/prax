@@ -756,8 +756,9 @@ PrStatus decoderCreate(PrMediaCodec*, const PrBlob* blob, PrMediaDecodeFlags dec
         [source.asset.resourceLoader setDelegate:source.loader queue:source.queue];
         if (!loadValues(source.asset, @[@"tracks", @"duration", @"playable"]))
             return PrStatus_NotSupported;
+        // A movie whose tracks were read is sound, and does not play if this system lacks a decoder for one.
         if (!source.asset.playable)
-            return PrStatus_InvalidData;
+            return source.asset.tracks.count != 0 ? PrStatus_NotSupported : PrStatus_InvalidData;
         double duration = secondsOf(source.asset.duration);
         info->duration = duration;
         NSArray<AVAssetTrack*>* tracks = source.asset.tracks;

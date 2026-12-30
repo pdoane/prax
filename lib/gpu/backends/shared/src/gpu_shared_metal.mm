@@ -64,6 +64,30 @@ void setHeapEntry(id<MTLBuffer> heap, uint32_t slot, uint64_t value) {
     static_cast<uint64_t*>(heap.contents)[slot] = value;
 }
 
+// Has the queue hold a residency set, which may be null.
+void queueAddResidency(GpuMetalDevice* d, id PR_NULLABLE set) {
+    if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, visionOS 2.0, *)) {
+        if (set != nil)
+            [d->queue addResidencySet:set];
+    }
+}
+
+void queueRemoveResidency(GpuMetalDevice* d, id PR_NULLABLE set) {
+    if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, visionOS 2.0, *)) {
+        if (set != nil)
+            [d->queue removeResidencySet:set];
+    }
+}
+
+// Returns the layer's residency set, which holds its drawables' textures. Returns null for a device without a residency
+// set, whose encoders make resident the drawables that they bind, and before version 26 of the systems, whose layers
+// have none, so that the device's set holds a drawable's texture.
+id PR_NULLABLE layerResidency(GpuMetalDevice* d, CAMetalLayer* layer) {
+    if (@available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *))
+        return d->residency != nil ? layer.residencySet : nil;
+    return nil;
+}
+
 void freeResource(GpuMetalDevice* d, uint32_t slot) {
     GpuMetalResource& r = d->resources[slot];
     if (r.object != nil) {
@@ -362,6 +386,12 @@ MTLTextureUsage textureUsage(PrGpuTextureUsageFlags usage) {
     // the pixel format of its texture, or swaps the sRGB form for the other form (PrGpuTextureUsageFlag_SrgbViews).
     // Metal needs the usage for neither.
     MTLTextureUsage u = 0;
+#if TARGET_OS_SIMULATOR
+    // The simulators' API validation, which Xcode turns on by default, has a bug: it aborts at an sRGB view of a
+    // texture without the usage.
+    if ((usage & PrGpuTextureUsageFlag_SrgbViews) != 0)
+        u |= MTLTextureUsagePixelFormatView;
+#endif
     if (usage & PrGpuTextureUsageFlag_Sampled)
         u |= MTLTextureUsageShaderRead;
     if (usage & PrGpuTextureUsageFlag_Storage)
@@ -641,7 +671,12 @@ PrStatus samplerCreate(PrGpuDevice* device, const PrGpuSamplerDesc* desc, PrGpuS
         sd.maxAnisotropy = desc->maxAnisotropy > 1 ? desc->maxAnisotropy : 1;
         sd.lodMinClamp = desc->minLod;
         sd.lodMaxClamp = desc->maxLod;
-        sd.lodBias = desc->lodBias;
+        if (desc->lodBias != 0) {
+            if (@available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *))
+                sd.lodBias = desc->lodBias;
+            else
+                return PrStatus_NotSupported;
+        }
         sd.compareFunction = gpuMetalCompare(desc->compare);
         sd.supportArgumentBuffers = YES;
         id<MTLSamplerState> sampler = [d->device newSamplerStateWithDescriptor:sd];
@@ -844,10 +879,7 @@ PrStatus swapChainCreate(PrGpuDevice* device, const PrSurface* surface, const Pr
 #endif
         // The compositor blends a layer that is not opaque by its premultiplied alpha.
         layer.opaque = (desc->flags & PrGpuSwapChainFlag_Transparent) == 0;
-        // A device with a residency set does not rely on its encoders for residency, so its queue holds the layer's
-        // drawables. Otherwise a drawable is resident in the encoders that bind it.
-        if (d->residency != nil)
-            [d->queue addResidencySet:layer.residencySet];
+        queueAddResidency(d, layerResidency(d, layer));
         GpuMetalSwapChain* sc = allocZeroed<GpuMetalSwapChain>();
         static_cast<PrGpuSwapChain&>(*sc) = *d->swapChainFunctions;
         gpuSharedSwapChainInit(sc, device, surface, desc);
@@ -987,8 +1019,7 @@ void gpuMetalSwapChainDestroy(PrGpuSwapChain* handle) {
     GpuMetalSwapChain* sc = static_cast<GpuMetalSwapChain*>(handle);
     gpuMetalWaitIdle(device);
     releaseDrawable(d, sc);
-    if (d->residency != nil)
-        [d->queue removeResidencySet:sc->layer.residencySet];
+    queueRemoveResidency(d, layerResidency(d, sc->layer));
     [sc->layer release];
     prMemoryFree(sc);
 }
@@ -1196,22 +1227,6 @@ MTLVertexDescriptor* PR_NULLABLE gpuMetalVertexDescriptor(const PrGpuVertexLayou
         b.stepRate = 1;
     }
     return vd;
-}
-
-// The stages of the work that makes accesses.
-MTLStages gpuMetalStages(PrGpuAccessFlags access) {
-    MTLStages stages = 0;
-    if (access & (PrGpuAccessFlag_IndexRead | PrGpuAccessFlag_IndirectRead | PrGpuAccessFlag_VertexRead |
-            PrGpuAccessFlag_VertexWrite))
-        stages |= MTLStageVertex;
-    if (access & (PrGpuAccessFlag_IndirectRead | PrGpuAccessFlag_ComputeRead | PrGpuAccessFlag_ComputeWrite))
-        stages |= MTLStageDispatch;
-    if (access & (PrGpuAccessFlag_FragmentRead | PrGpuAccessFlag_FragmentWrite | PrGpuAccessFlag_ColorAttachment |
-            PrGpuAccessFlag_DepthStencilRead | PrGpuAccessFlag_DepthStencilWrite))
-        stages |= MTLStageFragment;
-    if (access & (PrGpuAccessFlag_CopyRead | PrGpuAccessFlag_CopyWrite))
-        stages |= MTLStageBlit;
-    return stages;
 }
 
 // Puts an object into a new resource slot, adds it to the residency set and writes its heap entry. Returns zero if no
@@ -1451,10 +1466,12 @@ PrStatus gpuMetalSwapChainAcquire(PrGpuSwapChain* handle, PrUVec2 extent, PrGpuS
         uint32_t slot = gpuMetalResourceAdd(d, GpuMetalSlot_Texture, texture, texture.gpuResourceID._impl);
         if (slot == 0)
             return PrStatus_Limit;
-        // The layer's residency set holds the drawable's texture, so the device's does not.
-        prMutexLock(&d->mutex);
-        [d->residency removeAllocation:texture];
-        prMutexUnlock(&d->mutex);
+        // Where the layer's residency set holds the drawable's texture, the device's does not.
+        if (layerResidency(d, sc->layer) != nil) {
+            prMutexLock(&d->mutex);
+            [d->residency removeAllocation:texture];
+            prMutexUnlock(&d->mutex);
+        }
         d->resources[slot].texture = PrGpuTextureDesc{
             .format = sc->info.format,
             .usage = PrGpuTextureUsageFlag_RenderTarget | PrGpuTextureUsageFlag_Sampled,
@@ -1786,9 +1803,11 @@ void gpuMetalDeviceOpen(GpuMetalDevice* d, id<MTLDevice> device, GpuMetalDeviceF
     d->bindless = bindless;
     // Without a residency set, the calls that add to it and commit it do nothing.
     if ((flags & GpuMetalDeviceFlag_Residency) != 0) {
-        MTLResidencySetDescriptor* rd = [[MTLResidencySetDescriptor new] autorelease];
-        rd.initialCapacity = 256;
-        d->residency = [device newResidencySetWithDescriptor:rd error:nil];
+        if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, visionOS 2.0, *)) {
+            MTLResidencySetDescriptor* rd = [[MTLResidencySetDescriptor new] autorelease];
+            rd.initialCapacity = 256;
+            d->residency = [device newResidencySetWithDescriptor:rd error:nil];
+        }
     }
     // A heap has an entry for each slot, and slot zero, which is no object.
     d->resourceHeap = [device newBufferWithLength:(d->resources.count + 1) * sizeof(uint64_t)
@@ -1836,8 +1855,7 @@ void gpuMetalDeviceOpen(GpuMetalDevice* d, id<MTLDevice> device, GpuMetalDeviceF
 
 void gpuMetalDeviceAddQueue(GpuMetalDevice* d, id queue) {
     d->queue = queue;
-    if (d->residency != nil)
-        [d->queue addResidencySet:d->residency];
+    queueAddResidency(d, d->residency);
 }
 
 void gpuMetalDeviceReset(GpuMetalDevice* d) {
@@ -1858,8 +1876,7 @@ void gpuMetalDeviceReset(GpuMetalDevice* d) {
         [d->pipelines[i].depthStencil release];
     }
     prMutexUnlock(&d->mutex);
-    if (d->residency != nil)
-        [d->queue removeResidencySet:d->residency];
+    queueRemoveResidency(d, d->residency);
     d->resources.reset();
     d->samplers.reset();
     d->pipelines.reset();

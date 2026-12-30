@@ -38,6 +38,22 @@ extern const PrGpuSwapChain kSwapChainFunctions;
 
 constexpr MTLStages kAllStages = MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit;
 
+// The stages of the work that makes accesses.
+MTLStages stagesOf(PrGpuAccessFlags access) {
+    MTLStages stages = 0;
+    if (access & (PrGpuAccessFlag_IndexRead | PrGpuAccessFlag_IndirectRead | PrGpuAccessFlag_VertexRead |
+            PrGpuAccessFlag_VertexWrite))
+        stages |= MTLStageVertex;
+    if (access & (PrGpuAccessFlag_IndirectRead | PrGpuAccessFlag_ComputeRead | PrGpuAccessFlag_ComputeWrite))
+        stages |= MTLStageDispatch;
+    if (access & (PrGpuAccessFlag_FragmentRead | PrGpuAccessFlag_FragmentWrite | PrGpuAccessFlag_ColorAttachment |
+            PrGpuAccessFlag_DepthStencilRead | PrGpuAccessFlag_DepthStencilWrite))
+        stages |= MTLStageFragment;
+    if (access & (PrGpuAccessFlag_CopyRead | PrGpuAccessFlag_CopyWrite))
+        stages |= MTLStageBlit;
+    return stages;
+}
+
 // What a command buffer held of this backend's own objects.
 enum {
     HeldKind_Allocator = GpuMetalHeldKind_Backend,
@@ -517,8 +533,8 @@ void commandsPopGroup(PrGpuCommands* commands) {
 // an encoder that runs those stages in between, so without the wider wait nothing orders this barrier after the work
 // that wrote the resource, such as a copy in a command buffer committed just before.
 void barrier(Commands* c, PrGpuAccessFlags before, PrGpuAccessFlags after) {
-    MTLStages wait = gpuMetalStages(before);
-    MTLStages hold = gpuMetalStages(after);
+    MTLStages wait = stagesOf(before);
+    MTLStages hold = stagesOf(after);
     if (wait == 0 || hold == 0)
         return;
     if ((before & PrGpuAccessFlag_Write) == 0)
@@ -887,11 +903,21 @@ constexpr PrGpuSwapChain kSwapChainFunctions = {
     .cancelCaptureFn = gpuSharedSwapChainCancelCapture,
 };
 
+// Whether the system has Metal 4. Everything else in this file runs only after this has returned true, so it asks for
+// no availability of its own (lib/gpu/CMakeLists.txt).
+bool systemHasMetal4() {
+    if (@available(macOS 26.0, *))
+        return true;
+    return false;
+}
+
 // Opens the device over the Metal device that the options name, or over the system's default device. Makes the queue
 // and the compiler. Returns NotSupported if the system has no Metal device that supports Metal 4.
 PrStatus initializeDevice(GpuSharedDevice* device) {
     Device* d = static_cast<Device*>(device);
     const PrGpuMetal4Options& o = d->options;
+    if (!systemHasMetal4())
+        return PrStatus_NotSupported;
     @autoreleasepool {
         id<MTLDevice> metal;
         if (o.device != nullptr)
