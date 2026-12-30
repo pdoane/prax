@@ -150,7 +150,7 @@ void openShared(Browser& b) {
     b.images = prImageCodecSetCreateDefault(b.compress);
     b.media = prMediaCodecCreate(PrMediaCodecBackend_Default);
     // Without an output device, pages play without sound.
-    b.audioOutput = prAudioOutputCreate(PrAudioOutputBackend_Default, PrAudioFormat{48000, 2}, b.clock);
+    b.audioOutput = prAudioOutputCreate(PrAudioOutputBackend_Default, PrAudioFormat{48000, 2}, PrAudioUsage_Media, b.clock);
     if (b.audioOutput != nullptr)
         b.mixer = prAudioMixerCreate(b.audioOutput);
     b.io = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
