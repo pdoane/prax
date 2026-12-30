@@ -26,7 +26,7 @@ typedef uint8_t PrGpuShaderStage;
 
 // The code of a shader library, by the backend that runs it (cmake/shader_library.cmake).
 enum {
-    PrGpuShaderTarget_Metal = 1,            // a metallib
+    PrGpuShaderTarget_Metal = 1,            // a metallib, or Metal's source
     PrGpuShaderTarget_Spirv = 2,            // a SPIR-V module for each entry point, which does not read the target
     PrGpuShaderTarget_SpirvLocalRead = 3,   // a SPIR-V module for each entry point, which reads the target with dynamic
                                             // rendering local read
