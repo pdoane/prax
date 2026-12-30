@@ -249,6 +249,7 @@ struct Composed final : Window {
     PrLayoutTree* tree = nullptr;
     PrLayoutCompositor* compositor = nullptr;
     PrDrawList* list = nullptr;
+    PrGpuSwapChain* PR_NULLABLE swapChain = nullptr;
     PrDrawPresenter* PR_NULLABLE presenter = nullptr;
     PrKitWindow chrome{};
     PrAppWindowDecoration decoration = PrAppWindowDecoration_System;
@@ -295,13 +296,15 @@ void fail(Example& x, PrStringView message) {
     prAppExit(x.app, 1);
 }
 
-// Detaches the texture cache from the device, destroys every window's presenter and the presenters of its portals'
-// windows, then destroys the renderer, the display shader and the device.
+// Detaches the texture cache from the device, destroys every window's swap chain and presenter and those of its
+// portals' windows, then destroys the renderer, the display shader and the device.
 void closeGpu(Example& x) {
     prTextureCacheSetDevice(x.textures, nullptr);
     for (Composed* w : x.windows) {
         prUiSetRenderer(w->ui, nullptr, nullptr);
+        prGpuSwapChainDestroy(w->swapChain);
         prDrawPresenterDestroy(w->presenter);
+        w->swapChain = nullptr;
         w->presenter = nullptr;
     }
     prDrawDisplayDestroy(x.gpu.display);
@@ -349,28 +352,23 @@ bool openGpu(Example& x) {
     return true;
 }
 
-// Returns true if `w` can render. Creates the device, and the window's presenter on it, if they do not exist yet, and
-// gives the window's UI context the renderer that its portals' windows present with. A transparent window's presenter
-// presents alpha.
+// Returns true if `w` can render. Creates the device, and the window's presenter on it, if they do not exist yet, makes
+// the swap chain present to the window's surface, and gives the window's UI context the renderer that its portals'
+// windows present with. A transparent window's swap chain presents alpha.
 bool openPresenter(Example& x, Composed& w) {
     if (!openGpu(x))
         return false;
-    if (w.presenter == nullptr) {
-        PrDrawPresenterDesc desc{
-            .renderer = x.gpu.renderer,
-            .display = x.gpu.display,
-            .surface = prAppWindowSurface(w.window),
-            .swapChain = {
-                .intent = PrGpuSwapChainIntent_Sdr,
-                .flags = PrGpuSwapChainFlags(w.transparent ? PrGpuSwapChainFlag_Transparent : 0),
-            },
-        };
-        PrStatus status = prDrawPresenterCreate(&desc, &w.presenter);
-        if (status == PrStatus_NotSupported)
-            fail(x, "the GPU device cannot render to the window");
-        if (status != PrStatus_Ok)
-            return false;
-    }
+    if (w.presenter == nullptr)
+        w.presenter = prDrawPresenterCreate(x.gpu.renderer, x.gpu.display);
+    PrGpuSwapChainDesc desc{
+        .intent = PrGpuSwapChainIntent_Sdr,
+        .flags = PrGpuSwapChainFlags(w.transparent ? PrGpuSwapChainFlag_Transparent : 0),
+    };
+    PrStatus status = prGpuSwapChainEnsure(x.gpu.device, prAppWindowSurface(w.window), &desc, &w.swapChain);
+    if (status == PrStatus_NotSupported)
+        fail(x, "the GPU device cannot render to the window");
+    if (status != PrStatus_Ok)
+        return false;
     prUiSetRenderer(w.ui, x.gpu.renderer, x.gpu.display);
     return true;
 }
@@ -402,6 +400,7 @@ void reapWindows(Example& x) {
         x.windows.erase(i);
         prKitDestroy(w->kit);
         prUiDestroy(w->ui);
+        prGpuSwapChainDestroy(w->swapChain);
         prDrawPresenterDestroy(w->presenter);
         prAppWindowDestroy(w->window);
         prDrawListRelease(w->list);
@@ -447,7 +446,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     if (w.closing || !openPresenter(x, w))
         return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
-    prDrawPresenterWait(w.presenter);
+    prGpuSwapChainWait(w.swapChain);
     beginWindowFrame(x, w, f->time);
     w.frame = *f;
     prKitSetStudioPalette(w.kit, f->preferences.colorScheme);
@@ -463,7 +462,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
         .clear = canvas,
         .display = f->display.color,
     };
-    prDrawPresenterPresent(w.presenter, &present);
+    prDrawPresenterPresent(w.presenter, w.swapChain, &present);
     PrAppOutput output = prUiOutput(w.ui);
     // An animated image changes at a known time, so the window requests a frame for then.
     output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(x.textures));

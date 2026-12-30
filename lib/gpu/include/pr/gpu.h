@@ -1864,7 +1864,8 @@ typedef struct PrGpuSwapChainInfo {
 // Creates a swap chain that presents to `surface`, which must outlive it. Without PrGpuSwapChainFlag_Threaded, a frame
 // presents within the window's display transaction: from the thread that runs the window, while it draws a frame, so
 // that a resize shows each frame at the window's size. Returns NotSupported for a kind of surface the device cannot
-// present to, and Lost if the device is lost. On failure, `*out` is null.
+// present to, InvalidState if the surface's handle is null, as while a window has no surface, and Lost if the device is
+// lost. On failure, `*out` is null.
 PrStatus prGpuSwapChainCreate(PrGpuDevice* device, PrSurface surface, const PrGpuSwapChainDesc* desc,
     PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out);
 

@@ -1424,6 +1424,8 @@ PrStatus prGpuSwapChainCreate(PrGpuDevice* device, PrSurface surface, const PrGp
     PrStatus refused = refusal(device);
     if (refused != PrStatus_Ok)
         return refused;
+    if (surface.handle == nullptr)
+        return PrStatus_InvalidState;
     return device->swapChainCreateFn(device, &surface, desc, out);
 }
 

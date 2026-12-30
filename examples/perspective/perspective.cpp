@@ -506,17 +506,18 @@ void requestDevice(Window& w) {
     w.device = prGpuDeviceCreate(PrGpuBackend_Default, &options);
 }
 
-// Returns true while the device is being created.
-bool creatingDevice(const Window& w) {
-    return w.device != nullptr && !prGpuDeviceIsReady(w.device);
+// Returns true while the window waits for a device: one that is being created, or a lost one that the next frame
+// replaces.
+bool awaitingDevice(const Window& w) {
+    return w.device != nullptr && (!prGpuDeviceIsReady(w.device) || prGpuDeviceIsLost(w.device));
 }
 
 // Returns true if the window can render. Frees a lost device with everything created on it, and creates another. Once
-// the device is ready, creates the swap chain for SDR, the renderer and the example's pipelines. A device whose
-// creation failed, or that cannot render to the window, stops the application.
+// the device is ready, creates the renderer and the example's pipelines, and makes the swap chain present to the
+// window's surface. A device whose creation failed, or that cannot render to the window, stops the application.
 bool openDevice(Window& w) {
     if (w.device != nullptr && prGpuDeviceIsLost(w.device)) {
-        if (w.swapChain == nullptr) {
+        if (w.frame == nullptr) {
             printError("perspective: no GPU device to render with ({})\n",
                 prStatusName(prGpuDeviceLostStatus(w.device)));
             prAppExit(w.app, 1);
@@ -527,25 +528,29 @@ bool openDevice(Window& w) {
     requestDevice(w);
     if (w.device == nullptr || !prGpuDeviceIsReady(w.device) || prGpuDeviceIsLost(w.device))
         return false;
-    if (w.swapChain != nullptr)
-        return true;
-    PrSurface surface = prAppWindowSurface(w.window);
-    PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Sdr};
-    // The window's images realize on its pool, in a cache on its device.
-    PrTextureCacheDesc textures = prTextureCacheDescDefault(w.device);
-    textures.tasks = w.pool;
-    w.textures = prTextureCacheCreate(&textures);
-    setTextures(w.panels, w.textures);
-    if (prGpuSwapChainCreate(w.device, surface, &desc, &w.swapChain) != PrStatus_Ok ||
-            prDrawRendererCreate(PrDrawRendererBackend_Default, w.device, nullptr, &w.renderer) != PrStatus_Ok ||
-            (w.pipelines = pipelinesCreate(w.device)) == nullptr) {
+    PrStatus status = PrStatus_Ok;
+    if (w.frame == nullptr) {
+        // The window's images realize on its pool, in a cache on its device.
+        PrTextureCacheDesc textures = prTextureCacheDescDefault(w.device);
+        textures.tasks = w.pool;
+        w.textures = prTextureCacheCreate(&textures);
+        setTextures(w.panels, w.textures);
+        status = prDrawRendererCreate(PrDrawRendererBackend_Default, w.device, nullptr, &w.renderer);
+        w.pipelines = status == PrStatus_Ok ? pipelinesCreate(w.device) : nullptr;
+        if (w.pipelines != nullptr)
+            w.frame = prDrawFrameCreate(w.renderer);
+    }
+    if (w.frame != nullptr) {
+        PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Sdr};
+        status = prGpuSwapChainEnsure(w.device, prAppWindowSurface(w.window), &desc, &w.swapChain);
+    }
+    if (w.frame == nullptr || status == PrStatus_NotSupported) {
         printError("perspective: the device cannot render to the window\n");
         closeDevice(w);
         prAppExit(w.app, 1);
         return false;
     }
-    w.frame = prDrawFrameCreate(w.renderer);
-    return true;
+    return status == PrStatus_Ok;
 }
 
 // Returns `*texture` made again in `format` at `extent` if it is not already that.
@@ -617,7 +622,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     Window& w = *static_cast<Window*>(context);
     // Frames continue while the device is being created.
     if (!openDevice(w))
-        return PrAppOutput{.wantsFrame = creatingDevice(w)};
+        return PrAppOutput{.wantsFrame = awaitingDevice(w)};
     prGpuSwapChainWait(w.swapChain);
     if (prClockTimeIsNone(w.origin))
         w.origin = f->time;

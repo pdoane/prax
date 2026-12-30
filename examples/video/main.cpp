@@ -123,6 +123,7 @@ struct Window {
     PrGpuDevice* device = nullptr;
     PrDrawRenderer* renderer = nullptr;
     PrDrawDisplay* display = nullptr;
+    PrGpuSwapChain* PR_NULLABLE swapChain = nullptr;
     PrDrawPresenter* presenter = nullptr;
     PrTextureCache* textures = nullptr;     // on `device` while it exists
     PrDrawList* list = nullptr;
@@ -178,10 +179,12 @@ void closeDevice(Window& w) {
         prTextureCacheSetDevice(w.textures, nullptr);
     prMediaVideoDestroy(w.video);
     w.video = nullptr;
+    prGpuSwapChainDestroy(w.swapChain);
     prDrawPresenterDestroy(w.presenter);
     prDrawDisplayDestroy(w.display);
     prDrawRendererDestroy(w.renderer);
     prGpuDeviceDestroy(w.device);
+    w.swapChain = nullptr;
     w.presenter = nullptr;
     w.display = nullptr;
     w.renderer = nullptr;
@@ -208,8 +211,8 @@ void fail(Window& w, PrStringView message) {
 }
 
 // Returns true if the window can render. Frees a lost device with everything created on it, and creates another. Once
-// the device is ready, creates the renderer and a presenter for HDR. A device whose creation failed, or that cannot
-// render to the window, stops the application.
+// the device is ready, creates the renderer and the presenter, and makes the swap chain, for HDR, present to the
+// window's surface. A device whose creation failed, or that cannot render to the window, stops the application.
 bool openDevice(Window& w) {
     if (w.device != nullptr && prGpuDeviceIsLost(w.device)) {
         if (w.presenter == nullptr) {
@@ -222,26 +225,25 @@ bool openDevice(Window& w) {
     requestDevice(w);
     if (w.device == nullptr || !prGpuDeviceIsReady(w.device) || prGpuDeviceIsLost(w.device))
         return false;
-    if (w.presenter != nullptr)
-        return true;
-    bool created = prDrawRendererCreate(PrDrawRendererBackend_Default, w.device, nullptr, &w.renderer) == PrStatus_Ok;
-    if (created) {
-        w.display = prDrawDisplayCreate(w.device);
-        PrDrawPresenterDesc desc{
-            .renderer = w.renderer,
-            .display = w.display,
-            .surface = prAppWindowSurface(w.window),
-            .swapChain = {.intent = PrGpuSwapChainIntent_Hdr},
-        };
-        created = prDrawPresenterCreate(&desc, &w.presenter) == PrStatus_Ok;
+    PrStatus status = PrStatus_Ok;
+    if (w.presenter == nullptr) {
+        status = prDrawRendererCreate(PrDrawRendererBackend_Default, w.device, nullptr, &w.renderer);
+        if (status == PrStatus_Ok) {
+            w.display = prDrawDisplayCreate(w.device);
+            w.presenter = prDrawPresenterCreate(w.renderer, w.display);
+            prTextureCacheSetDevice(w.textures, w.device);
+        }
     }
-    if (!created) {
+    if (status == PrStatus_Ok) {
+        PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Hdr};
+        status = prGpuSwapChainEnsure(w.device, prAppWindowSurface(w.window), &desc, &w.swapChain);
+    }
+    if (w.presenter == nullptr || status == PrStatus_NotSupported) {
         closeDevice(w);
         fail(w, "the device cannot render to the window");
         return false;
     }
-    prTextureCacheSetDevice(w.textures, w.device);
-    return true;
+    return status == PrStatus_Ok;
 }
 
 // Returns the name of the chosen video: its resource, or the file that the arguments name.
@@ -554,7 +556,7 @@ void build(void* context, PrUi*, const PrUiRound*) {
 // Renders the list into the window at `extent` target pixels, cleared to `clear`, and presents it.
 void render(Window& w, PrUVec2 extent, const PrAppDisplay& display, PrColor16 clear) {
     PrDrawPresentDesc present{.list = w.list, .extent = extent, .clear = clear, .display = display.color};
-    prDrawPresenterPresent(w.presenter, &present);
+    prDrawPresenterPresent(w.presenter, w.swapChain, &present);
 }
 
 bool open(void*, PrAppWindow* window, const PrAppFrame*) {
@@ -569,7 +571,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     // Until its device is ready, the window shows nothing of the application.
     if (!openDevice(w))
         return PrAppOutput{.settling = true};
-    prDrawPresenterWait(w.presenter);
+    prGpuSwapChainWait(w.swapChain);
     prTextureCacheSetTime(w.textures, f->time);
     openVideo(w, f->time);
     double seconds = 0;
