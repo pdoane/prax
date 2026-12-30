@@ -3,6 +3,13 @@
 
 #include "gpu/backends/vulkan/src/vulkan_platform.h"
 
+#include "pr/alloc.h"
+#include "pr/environment.h"
+#include "pr/raw_string.h"
+#if defined(_WIN32)
+#include "pr/windows_string.h"
+#endif
+
 #if defined(_WIN32)
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -11,6 +18,7 @@
 #include <vulkan/vulkan_win32.h>
 #else
 #include <dlfcn.h>
+#include <sys/stat.h>
 #endif
 #if defined(__APPLE__)
 #define VK_USE_PLATFORM_METAL_EXT
@@ -129,6 +137,126 @@ VulkanExtensionFlags vulkanEnvironmentExtensions(const char* name) {
         rest = PrStringView{rest.data + next, rest.size - next};
     }
     return extensions;
+}
+
+PrRawString vulkanPipelineCachePath(PrStringView given) {
+    PrRawString path = prEnvironmentVariable("PR_VULKAN_PIPELINE_CACHE");
+    if (!prRawStringIsEmpty(&path))
+        return path;
+    if (given.data != nullptr)
+        return prRawStringCopy(given);
+#if defined(__ANDROID__)
+    // The user's cache directory, as lib/file finds it.
+    path = prEnvironmentVariable("XDG_CACHE_HOME");
+    if (prRawStringIsEmpty(&path)) {
+        path = prEnvironmentVariable("HOME");
+        if (prRawStringIsEmpty(&path))
+            return path;
+        prRawStringAppend(&path, "/.cache");
+    }
+    prRawStringAppend(&path, "/prax-vulkan-pipelines");
+#endif
+    return path;
+}
+
+namespace {
+
+// Opens the file at `path`, to write it from its start or else to read it, or returns null.
+FILE* PR_NULLABLE openFile(PrStringView path, bool write) {
+#if defined(_WIN32)
+    wchar_t* wide = prWindowsWidenCopy(path, nullptr);
+    FILE* file = nullptr;
+    if (wide == nullptr || _wfopen_s(&file, wide, write ? L"wb" : L"rb") != 0)
+        file = nullptr;
+    prMemoryFree(wide);
+    return file;
+#else
+    char* terminated = static_cast<char*>(prMemoryAlloc(path.size + 1));
+    prMemCopy(terminated, path.data, path.size);
+    terminated[path.size] = '\0';
+    FILE* file = fopen(terminated, write ? "wb" : "rb");
+    prMemoryFree(terminated);
+    return file;
+#endif
+}
+
+// Creates the directory that holds `path`, if it is missing and the one above it is not.
+void createDirectoryOf(PrStringView path) {
+    size_t size = path.size;
+    while (size != 0 && path.data[size - 1] != '/' && path.data[size - 1] != '\\')
+        --size;
+    if (size <= 1)
+        return;
+#if defined(_WIN32)
+    wchar_t* wide = prWindowsWidenCopy(PrStringView{path.data, size - 1}, nullptr);
+    if (wide != nullptr)
+        CreateDirectoryW(wide, nullptr);
+    prMemoryFree(wide);
+#else
+    char* directory = static_cast<char*>(prMemoryAlloc(size));
+    prMemCopy(directory, path.data, size - 1);
+    directory[size - 1] = '\0';
+    mkdir(directory, 0777);
+    prMemoryFree(directory);
+#endif
+}
+
+// Gives the file at `from` the name `to`, in place of a file that has it.
+bool renameFile(const PrRawString& from, PrStringView to) {
+#if defined(_WIN32)
+    wchar_t* wideFrom = prWindowsWidenCopy(prRawStringView(&from), nullptr);
+    wchar_t* wideTo = prWindowsWidenCopy(to, nullptr);
+    bool renamed = wideFrom != nullptr && wideTo != nullptr && MoveFileExW(wideFrom, wideTo, MOVEFILE_REPLACE_EXISTING);
+    prMemoryFree(wideFrom);
+    prMemoryFree(wideTo);
+    return renamed;
+#else
+    PrStringView view = prRawStringView(&from);
+    char* names = static_cast<char*>(prMemoryAlloc(view.size + to.size + 2));
+    prMemCopy(names, view.data, view.size);
+    names[view.size] = '\0';
+    char* target = names + view.size + 1;
+    prMemCopy(target, to.data, to.size);
+    target[to.size] = '\0';
+    bool renamed = rename(names, target) == 0;
+    prMemoryFree(names);
+    return renamed;
+#endif
+}
+
+} // namespace
+
+bool vulkanFileRead(PrStringView path, RawArray<uint8_t>* out) {
+    FILE* file = openFile(path, false);
+    if (file == nullptr)
+        return false;
+    uint8_t part[4096];
+    for (size_t size = fread(part, 1, sizeof(part), file); size != 0; size = fread(part, 1, sizeof(part), file)) {
+        uint32_t at = out->count;
+        out->resize(at + uint32_t(size));
+        prMemCopy(out->data + at, part, size);
+    }
+    bool read = ferror(file) == 0;
+    fclose(file);
+    return read;
+}
+
+bool vulkanFileReplace(PrStringView path, PrByteView data) {
+    // Two processes may write the file at once, each its own copy first.
+    PrRawString partial = prRawStringCopy(path);
+    char suffix[24];
+    int length = snprintf(suffix, sizeof(suffix), ".%u", unsigned(prEnvironmentProcessId()));
+    prRawStringAppend(&partial, PrStringView{suffix, size_t(length)});
+    createDirectoryOf(path);
+    FILE* file = openFile(prRawStringView(&partial), true);
+    bool written = false;
+    if (file != nullptr) {
+        written = fwrite(data.data, 1, data.size, file) == data.size;
+        written = fclose(file) == 0 && written;
+        written = written && renameFile(partial, path);
+    }
+    prRawStringReset(&partial);
+    return written;
 }
 
 void vulkanLog(const char* prefix, const char* text) {

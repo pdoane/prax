@@ -773,7 +773,7 @@ WRAPPERS = {
     "lib/gpu/backends/d3d12/src/gpu_d3d12_video.cpp": {"d3d12.h", "d3d12video.h", "dxva.h", "windows.h"},
     "lib/gpu/backends/shared/src/gpu_shared_dxgi.h": {"dcomp.h", "dxgi1_6.h", "windows.h"},
     "lib/gpu/backends/vulkan/src/vulkan_features.h": {"vulkan/vulkan_core.h"},
-    "lib/gpu/backends/vulkan/src/vulkan_platform.cpp": {"android/log.h", "dlfcn.h", "stdio.h", "stdlib.h",
+    "lib/gpu/backends/vulkan/src/vulkan_platform.cpp": {"android/log.h", "dlfcn.h", "stdio.h", "stdlib.h", "sys/stat.h",
                                                         "vulkan/vulkan_android.h", "vulkan/vulkan_metal.h",
                                                         "vulkan/vulkan_wayland.h", "vulkan/vulkan_xcb.h",
                                                         "vulkan/vulkan_win32.h", "windows.h"},

@@ -17,6 +17,7 @@
 #include "pr/count_of.h"
 #include "pr/mem.h"
 
+#include "gpu/backends/vulkan/src/vulkan_pipeline_cache.h"
 #include "gpu/backends/vulkan/src/vulkan_resources.h"
 
 namespace pr_impl {
@@ -450,9 +451,10 @@ PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipeline
     info.pDynamicState = &dynamic;
     info.layout = d->layout;
     VkPipeline pipeline = VK_NULL_HANDLE;
-    VkResult result = d->vk.CreateGraphicsPipelines(d->device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+    VkResult result = d->vk.CreateGraphicsPipelines(d->device, d->pipelineCache.cache, 1, &info, nullptr, &pipeline);
     if (!vulkanCheck(d, result))
         return result == VK_ERROR_DEVICE_LOST ? PrStatus_Lost : PrStatus_NotSupported;
+    vulkanPipelineCacheChanged(d);
     vulkanName(d, VK_OBJECT_TYPE_PIPELINE, uint64_t(pipeline), desc->name);
     return pipelineAdd(d, pipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, PrGpuExtent{0, 0, 0}, desc->readsTarget, out);
 }
@@ -473,9 +475,10 @@ PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary* li
     info.stage.pName = entry;
     info.layout = d->layout;
     VkPipeline pipeline = VK_NULL_HANDLE;
-    VkResult result = d->vk.CreateComputePipelines(d->device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+    VkResult result = d->vk.CreateComputePipelines(d->device, d->pipelineCache.cache, 1, &info, nullptr, &pipeline);
     if (!vulkanCheck(d, result))
         return result == VK_ERROR_DEVICE_LOST ? PrStatus_Lost : PrStatus_NotSupported;
+    vulkanPipelineCacheChanged(d);
     vulkanName(d, VK_OBJECT_TYPE_PIPELINE, uint64_t(pipeline), name);
     return pipelineAdd(d, pipeline, VK_PIPELINE_BIND_POINT_COMPUTE, compute->groupSize, false, out);
 }
