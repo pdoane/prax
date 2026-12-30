@@ -79,7 +79,7 @@ which Ubuntu names:
 ```sh
 apt-get install pkg-config libxcb1-dev libxcb-xkb-dev libxcb-randr0-dev libxcb-present-dev libxcb-xfixes0-dev \
     libxcb-shape0-dev libxcb-xinput-dev libxcb-cursor-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-    wayland-protocols libdecor-0-dev libfontconfig-dev libssl-dev
+    wayland-protocols libdecor-0-dev libfontconfig-dev libpulse-dev libssl-dev
 ```
 
 A build without one of the backends (the `PR_<MODULE>_<BACKEND>` options below) needs none of its packages. The tests of
@@ -158,6 +158,8 @@ are off, and a program that names one turns its option on. A development build (
 | audio | `PR_AUDIO_MEMORY` | output kept in memory, for a run without a device | every platform | on where there is no other |
 | audio | `PR_AUDIO_APPLE` | Core Audio | Apple platforms | on |
 | audio | `PR_AUDIO_WINDOWS` | WASAPI | Windows | on |
+| audio | `PR_AUDIO_ANDROID` | AAudio | Android | on |
+| audio | `PR_AUDIO_PULSE` | PulseAudio, or PipeWire in its place | Linux | on |
 | compression | `PR_COMPRESS_BUILTIN` | Prax's codecs, for Deflate, Brotli, LZFSE, LZ4 and Zstandard | every platform | on |
 | compression | `PR_COMPRESS_APPLE` | Apple's Compression library, for Deflate, Brotli and LZFSE | Apple platforms | off |
 | credentials | `PR_CREDENTIAL_KEYCHAIN` | the Keychain | Apple platforms | on |

@@ -42,7 +42,8 @@ TEST_CASE("a backend's name round trips, ignoring case") {
 TEST_CASE("a memory output keeps what it renders on its own thread, at the pace of its clock" *
         doctest::skip(!prThreadSupported())) {
     TestClock clock;
-    PrAudioOutput* output = prAudioOutputCreate(PrAudioOutputBackend_Memory, PrAudioFormat{48000, 2}, clock.get());
+    PrAudioOutput* output =
+        prAudioOutputCreate(PrAudioOutputBackend_Memory, PrAudioFormat{48000, 2}, PrAudioUsage_Media, clock.get());
     REQUIRE(output != nullptr);
     CHECK(prAudioOutputLatency(output) == 0);
     CHECK(!prAudioOutputIsHostPaced(output));

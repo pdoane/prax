@@ -20,6 +20,8 @@ enum {
     PrAudioOutputBackend_Default,
     PrAudioOutputBackend_Apple,     // Core Audio
     PrAudioOutputBackend_Windows,   // WASAPI
+    PrAudioOutputBackend_Android,   // AAudio
+    PrAudioOutputBackend_Pulse,     // PulseAudio
     PrAudioOutputBackend_Memory,    // keeps the samples in memory
     PrAudioOutputBackend_Count,
 };
@@ -29,10 +31,11 @@ typedef uint8_t PrAudioOutputBackend;
 // includes.
 const PrBackendInterface* prAudioOutputSelectInterface(void);
 
-// Creates an audio output of `format` with `backend`, whose time is on `clock`, which must outlive it. Returns null if
-// the build does not include the backend, or if the backend fails to start, as it does on a system without an output
-// device.
-PrAudioOutput* PR_NULLABLE prAudioOutputCreate(PrAudioOutputBackend backend, PrAudioFormat format, const PrClock* clock);
+// Creates an audio output of `format` for sounds of `usage` with `backend`, whose time is on `clock`, which must
+// outlive it. Returns null if the build does not include the backend, or if the backend fails to start, as it does on a
+// system without an output device.
+PrAudioOutput* PR_NULLABLE prAudioOutputCreate(PrAudioOutputBackend backend, PrAudioFormat format, PrAudioUsage usage,
+    const PrClock* clock);
 
 #if defined(__cplusplus)
 }

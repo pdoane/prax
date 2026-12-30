@@ -3,6 +3,7 @@
 #include "pr/audio_apple.h"
 
 #include "pr/alloc.h"
+#include "pr/atomic.h"
 #include "pr/audio_backend.h"
 #include "pr/memory.h"
 
@@ -21,6 +22,7 @@ struct AppleOutput : PrAudioOutput {
     AudioUnit unit;
     PrAudioRenderFn render;
     void* context;
+    Atomic<double> latency;     // in seconds, of the device that plays
     bool running;
 };
 
@@ -31,34 +33,17 @@ OSStatus renderCallback(void* context, AudioUnitRenderActionFlags*, const AudioT
     return noErr;
 }
 
-bool start(PrAudioOutput* base, PrAudioRenderFn render, void* PR_NULLABLE context) {
-    AppleOutput* output = static_cast<AppleOutput*>(base);
-    output->render = render;
-    output->context = context;
-    output->running = AudioOutputUnitStart(output->unit) == noErr;
-    return output->running;
-}
-
-void stop(PrAudioOutput* base) {
-    AppleOutput* output = static_cast<AppleOutput*>(base);
-    if (output->running)
-        AudioOutputUnitStop(output->unit);
-    output->running = false;
-}
-
-double latency(PrAudioOutput* base) {
-    AppleOutput* output = static_cast<AppleOutput*>(base);
+double readLatency(AudioUnit unit) {
     double seconds = 0;
     Float64 unitLatency = 0;
     UInt32 size = sizeof(unitLatency);
-    if (AudioUnitGetProperty(output->unit, kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0, &unitLatency, &size) == noErr)
+    if (AudioUnitGetProperty(unit, kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0, &unitLatency, &size) == noErr)
         seconds += unitLatency;
 #if TARGET_OS_OSX
     // The device's own latency, its safety offset and its buffer, in frames at the device's rate.
     AudioDeviceID device = 0;
     size = sizeof(device);
-    if (AudioUnitGetProperty(output->unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device,
-            &size) != noErr)
+    if (AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, &size) != noErr)
         return seconds;
     Float64 rate = 0;
     AudioObjectPropertyAddress address{
@@ -82,6 +67,33 @@ double latency(PrAudioOutput* base) {
     }
 #endif
     return seconds;
+}
+
+#if TARGET_OS_OSX
+// Called on a thread of Core Audio's when the unit moves to another device.
+void deviceChanged(void* context, AudioUnit unit, AudioUnitPropertyID, AudioUnitScope, AudioUnitElement) {
+    static_cast<AppleOutput*>(context)->latency.store(readLatency(unit));
+}
+#endif
+
+bool start(PrAudioOutput* base, PrAudioRenderFn render, void* PR_NULLABLE context) {
+    AppleOutput* output = static_cast<AppleOutput*>(base);
+    output->render = render;
+    output->context = context;
+    output->latency.store(readLatency(output->unit));
+    output->running = AudioOutputUnitStart(output->unit) == noErr;
+    return output->running;
+}
+
+void stop(PrAudioOutput* base) {
+    AppleOutput* output = static_cast<AppleOutput*>(base);
+    if (output->running)
+        AudioOutputUnitStop(output->unit);
+    output->running = false;
+}
+
+double latency(PrAudioOutput* base) {
+    return static_cast<AppleOutput*>(base)->latency.load();
 }
 
 void destroy(PrAudioOutput* base) {
@@ -124,6 +136,7 @@ PrAudioOutput* PR_NULLABLE prAudioAppleCreate(PrAudioFormat format, const PrCloc
     output->stopFn = stop;
     output->latencyFn = latency;
     output->unit = unit;
+    output->latency.store(0);
     AudioStreamBasicDescription stream{};
     stream.mSampleRate = format.sampleRate;
     stream.mFormatID = kAudioFormatLinearPCM;
@@ -138,6 +151,9 @@ PrAudioOutput* PR_NULLABLE prAudioAppleCreate(PrAudioFormat format, const PrCloc
         sizeof(stream)) == noErr;
     ok = ok && AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &callback,
         sizeof(callback)) == noErr;
+#if TARGET_OS_OSX
+    ok = ok && AudioUnitAddPropertyListener(unit, kAudioOutputUnitProperty_CurrentDevice, deviceChanged, output) == noErr;
+#endif
     ok = ok && AudioUnitInitialize(unit) == noErr;
     if (!ok) {
         AudioComponentInstanceDispose(unit);

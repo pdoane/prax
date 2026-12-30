@@ -1466,7 +1466,7 @@ bool start(void* context, PrApp* app) {
     e.stream.codec = prMediaCodecCreate(PrMediaCodecBackend_Default);
     // A run under automation, which captures the window, makes no sound.
     if (!prAppHostAutomationRequested()) {
-        e.audioOutput = prAudioOutputCreate(PrAudioOutputBackend_Default, PrAudioFormat{48000, 2}, e.clock);
+        e.audioOutput = prAudioOutputCreate(PrAudioOutputBackend_Default, PrAudioFormat{48000, 2}, PrAudioUsage_Game, e.clock);
         e.mixer = e.audioOutput != nullptr ? prAudioMixerCreate(e.audioOutput) : nullptr;
         e.stream.mixer = e.mixer;
     }
