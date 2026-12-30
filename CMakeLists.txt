@@ -204,7 +204,11 @@ if (MSVC)
     # clang-cl calls compiler-rt's builtins for what has no instruction, such as division of 128-bit integers and the
     # conversion of a double to _Float16, which MSVC's runtime does not provide. Every program links them.
     if (CMAKE_C_COMPILER_ID STREQUAL "Clang")
-        execute_process(COMMAND ${CMAKE_C_COMPILER} /clang:--rtlib=compiler-rt /clang:-print-libgcc-file-name
+        set(target "")
+        if (CMAKE_C_COMPILER_TARGET)
+            set(target --target=${CMAKE_C_COMPILER_TARGET})
+        endif()
+        execute_process(COMMAND ${CMAKE_C_COMPILER} ${target} /clang:--rtlib=compiler-rt /clang:-print-libgcc-file-name
             OUTPUT_VARIABLE PR_CLANG_BUILTINS OUTPUT_STRIP_TRAILING_WHITESPACE)
         if (NOT EXISTS "${PR_CLANG_BUILTINS}")
             message(FATAL_ERROR "clang-cl names no compiler-rt builtins library: ${PR_CLANG_BUILTINS}")

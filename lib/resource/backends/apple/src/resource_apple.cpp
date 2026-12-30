@@ -39,14 +39,16 @@ bool isBundleDirectory(CFBundleRef bundle) {
     return named;
 }
 
-// Returns the directory of the program's resources. Core Foundation gives a program outside a bundle the directory that
-// holds its executable as its main bundle, which is not a bundle directory, even if the program carries an Info.plist
-// of its own and so an identifier.
+// Returns the directory of the program's resources (pr_stage_resources). The bundles of UIKit's platforms are flat,
+// with the executable among the resources, where a resource could take the executable's name or that of a file that
+// signing adds. So the resources have a directory of their own beside the executable, as outside a bundle. Core
+// Foundation gives a program outside a bundle the directory that holds its executable as its main bundle, which is not
+// a bundle directory, even if the program carries an Info.plist of its own and so an identifier.
 PrRawString resourceDirectory() {
     CFBundleRef bundle = CFBundleGetMainBundle();
     if (bundle == nullptr)
         return prRawStringNull();
-    if (isBundleDirectory(bundle))
+    if (TARGET_OS_OSX && isBundleDirectory(bundle))
         return pathOfUrl(CFBundleCopyResourcesDirectoryURL(bundle));
     PrRawString executable = pathOfUrl(CFBundleCopyExecutableURL(bundle));
     PrRawString beside = resourceDirectoryBeside(prRawStringView(&executable));

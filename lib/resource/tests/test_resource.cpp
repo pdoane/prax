@@ -4,7 +4,8 @@
 
 #include "tools/harness/test.h"
 
-// The tests' resources are the files of lib/resource/tests/fixtures, under the name fixtures.
+// The tests' resources are the files of lib/resource/tests/fixtures, under the name fixtures, and those of its nested
+// directory under the program's own name.
 
 namespace pr_impl {
 
@@ -32,6 +33,13 @@ TEST_CASE("a resource opens as a blob of the file that the build staged for it")
 
 TEST_CASE("each file of a directory that is a resource is a resource under the directory's name") {
     const PrBlob* blob = prResourcesOpen(programResources(), "fixtures/nested/inner.txt");
+    REQUIRE(blob != nullptr);
+    CHECK(textOf(blob) == "nested\n");
+    prBlobRelease(blob);
+}
+
+TEST_CASE("a program's resources may have the program's own name") {
+    const PrBlob* blob = prResourcesOpen(programResources(), "resource_tests/inner.txt");
     REQUIRE(blob != nullptr);
     CHECK(textOf(blob) == "nested\n");
     prBlobRelease(blob);

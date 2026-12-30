@@ -177,7 +177,7 @@ public:
 // sequentially consistent fence does. Two threads that each store and then, after a fence, load what the other stored
 // see at least one of the stores, which acquire and release do not promise.
 PR_FORCE_INLINE void atomicFence() {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
     atomicMsvcFence();
 #else
     __atomic_thread_fence(__ATOMIC_SEQ_CST);

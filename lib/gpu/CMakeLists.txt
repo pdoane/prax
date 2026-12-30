@@ -83,7 +83,7 @@ pr_backend_shared(gpu dxgi_shared SOURCES backends/shared/src/gpu_shared_dxgi.cp
 pr_backend(gpu d3d12 SHARED shared dxgi_shared INCLUDE backends/d3d12/include SOURCES backends/d3d12/src/gpu_d3d12.cpp
     backends/d3d12/src/gpu_d3d12_video.cpp)
 if (TARGET pr_gpu_d3d12)
-    target_link_libraries(pr_gpu_d3d12 PUBLIC d3d12 dxgi)
+    target_link_libraries(pr_gpu_d3d12 PUBLIC d3d12 dxgi dxguid)
 endif()
 pr_backend(gpu d3d11 SHARED shared dxgi_shared INCLUDE backends/d3d11/include SOURCES backends/d3d11/src/gpu_d3d11.cpp)
 if (TARGET pr_gpu_d3d11)

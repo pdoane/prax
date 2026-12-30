@@ -365,7 +365,7 @@ constexpr uint64_t kDragSceneRow = 1;
 constexpr uint64_t kDragAsset = 2;
 
 void buildScenePanel(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
-    char count[16];
+    char count[24];
     snprintf(count, sizeof count, "%zu", editor.nodes.size());
     PrLayoutNode header = prKitPanelHeader(kit, parent, {.title = "SCENE"});
     prKitBadge(kit, header, {.text = count}, {.variant = PrKitBadgeVariant_Accent});

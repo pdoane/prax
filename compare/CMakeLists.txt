@@ -34,7 +34,7 @@ endfunction()
 # The warnings of the comparisons' own code.
 add_library(compare_warnings INTERFACE)
 target_compile_options(compare_warnings INTERFACE
-    $<IF:$<CXX_COMPILER_ID:MSVC>,/W4 /WX,-Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers>)
+    $<IF:$<CXX_COMPILER_ID:MSVC>,/W4 /WX /D_CRT_SECURE_NO_WARNINGS,-Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers>)
 
 # The measuring code of Prax's benchmarks (tools/harness/harness.h), which reads the processor's counters.
 add_library(compare_harness STATIC ${PRAX_ROOT}/tools/harness/harness.cpp ${PRAX_ROOT}/tools/harness/harness_clock.cpp
