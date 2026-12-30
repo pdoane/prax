@@ -6,9 +6,11 @@ sources, the internal headers beside its sources in lib/, the headers beside its
 the public headers that it owns.
 """
 
+import functools
 import glob
 import os
 import re
+from pathlib import Path
 
 # The ways a target can link another, as CMake spells them.
 VISIBILITIES = ("PUBLIC", "PRIVATE", "INTERFACE")
@@ -72,6 +74,19 @@ def relative(value, directory):
     else:
         value = os.path.join(directory, value)
     return os.path.normpath(value).replace(os.sep, "/")
+
+
+def expanded(arguments, variables):
+    """Returns `arguments` with each that is a reference to one of `variables`, as ${sources}, replaced by its values,
+    which take the reference's line."""
+    found = []
+    for value, line in arguments:
+        match = re.match(r"\$\{(\w+)\}$", value)
+        if match and match.group(1) in variables:
+            found += [(each, line) for each in variables[match.group(1)]]
+        else:
+            found.append((value, line))
+    return found
 
 
 def commands(root, path="CMakeLists.txt"):
@@ -151,12 +166,21 @@ def targets(root):
                 if value.startswith("prax::"):
                     target(name).engine_links.add(linked)
 
+    # The lists that each file sets, by name. One that several branches of a condition set holds what each sets.
+    variables = {}
     for path, command, arguments, line in every:
         if not arguments or "${" in arguments[0][0]:
             continue
         directory = os.path.dirname(path)
         name = arguments[0][0]
-        rest = arguments[1:]
+        lists = variables.setdefault(path, {})
+        rest = expanded(arguments[1:], lists)
+        if command == "set":
+            lists.setdefault(name, []).extend(value for value, _ in rest)
+            continue
+        if command == "list" and name == "APPEND" and rest:
+            lists.setdefault(rest[0][0], []).extend(value for value, _ in rest[1:])
+            continue
         if command in ("add_library", "add_executable"):
             values = [value for value, _ in rest]
             if "ALIAS" in values:
@@ -272,7 +296,21 @@ def source_owners(graph):
 
 
 def files(root, target):
-    """Returns the absolute paths of the target's files."""
+    """Returns the absolute paths of the target's files: its sources, and the headers beside them, except the header of
+    another target's source that none of its own includes, as where the shared libraries of a module's backends have one
+    directory."""
+    own = {os.path.join(root, source) for source in target.sources}
+
+    @functools.cache
+    def included():
+        texts = [Path(path).read_text(encoding="utf-8") for path in own if os.path.exists(path)]
+        return {os.path.basename(name) for text in texts for name in re.findall(r'^#include "([^"]+)"', text, re.M)}
+
+    def is_anothers(header):
+        stem = os.path.splitext(header)[0]
+        sources = [stem + extension for extension in (".cpp", ".mm", ".c") if os.path.exists(stem + extension)]
+        return bool(sources) and own.isdisjoint(sources) and os.path.basename(header) not in included()
+
     found = set()
     for source in target.sources:
         path = os.path.join(root, source)
@@ -281,7 +319,7 @@ def files(root, target):
         found.add(path)
         directory = os.path.dirname(path)
         if source.startswith("lib/"):
-            found.update(glob.glob(os.path.join(directory, "*.h")))
+            found.update(path for path in glob.glob(os.path.join(directory, "*.h")) if not is_anothers(path))
         else:
             header = os.path.splitext(path)[0] + ".h"
             if os.path.exists(header):
