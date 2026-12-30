@@ -10,17 +10,6 @@ namespace pr_impl {
 
 namespace {
 
-#define PR_VULKAN_EXTENSION_NAME(name) "VK_" #name,
-const char* const kExtensionNames[VulkanExtension_Count] = {PR_VULKAN_DEVICE_EXTENSIONS(PR_VULKAN_EXTENSION_NAME)};
-#undef PR_VULKAN_EXTENSION_NAME
-
-bool sameName(const char* a, const char* b) {
-    size_t i = 0;
-    while (a[i] == b[i] && a[i] != '\0')
-        ++i;
-    return a[i] == b[i];
-}
-
 // A structure of VulkanFeatures: its type, where it lies, its size, and the extension that adds it, or zero for the
 // core's.
 struct Structure {
@@ -99,17 +88,32 @@ constexpr CapabilityFeature kCapabilityFeatures[] = {
 
 } // namespace
 
-const char* vulkanExtensionName(VulkanExtension extension) {
-    return kExtensionNames[extension];
+VulkanExtensionFlags vulkanExtensionsEnabled(VulkanExtensionFlags wanted, VulkanExtensionFlags available) {
+    VulkanExtensionFlags enabled = 0;
+    for (VulkanExtension k = 0; k < VulkanExtension_Count; ++k) {
+        VulkanExtensionFlags needed = kVulkanExtensions[k].needed;
+        if ((wanted & vulkanExtensionFlag(k)) != 0 && (needed & available) == needed)
+            enabled |= needed;
+    }
+    return enabled;
+}
+
+uint32_t vulkanExtensionNames(VulkanExtensionFlags extensions, VulkanExtensionLevel level,
+        const char* PR_NULLABLE (&names)[VulkanExtension_Count]) {
+    uint32_t count = 0;
+    for (VulkanExtension k = 0; k < VulkanExtension_Count; ++k) {
+        if ((extensions & vulkanExtensionFlag(k)) != 0 && kVulkanExtensions[k].level == level)
+            names[count++] = kVulkanExtensions[k].name;
+    }
+    return count;
 }
 
 VulkanExtensionFlags vulkanExtensionsNamed(const char* PR_NONNULL const* PR_NULLABLE names, uint32_t count) {
     VulkanExtensionFlags found = 0;
     for (uint32_t i = 0; i < count; ++i) {
-        for (VulkanExtension k = 0; k < VulkanExtension_Count; ++k) {
-            if (sameName(names[i], kExtensionNames[k]))
-                found |= vulkanExtensionFlag(k);
-        }
+        VulkanExtension extension = vulkanExtensionNamed(names[i]);
+        if (extension != VulkanExtension_Count)
+            found |= vulkanExtensionFlag(extension);
     }
     return found;
 }

@@ -101,13 +101,13 @@ void vulkanLogStall(uint64_t reached, uint64_t fence, uint32_t seconds) {
         static_cast<unsigned long long>(reached), static_cast<unsigned long long>(fence), seconds);
 }
 
-const char* PR_NULLABLE vulkanSurfaceExtension(void) {
+VulkanExtensionFlags vulkanSurfaceExtensions(void) {
 #if defined(_WIN32)
-    return VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
+    return vulkanExtensionFlag(VulkanExtension_KHR_win32_surface);
 #elif defined(__APPLE__)
-    return VK_EXT_METAL_SURFACE_EXTENSION_NAME;
+    return vulkanExtensionFlag(VulkanExtension_EXT_metal_surface);
 #else
-    return nullptr;
+    return 0;
 #endif
 }
 
@@ -146,11 +146,11 @@ VkResult vulkanSurfaceCreate(VulkanDevice* d, const PrSurface* surface, const Pr
 #endif
 }
 
-const char* PR_NULLABLE vulkanSharedMemoryExtension(void) {
+VulkanExtensionFlags vulkanSharedMemoryExtensions(void) {
 #if defined(_WIN32)
-    return VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME;
+    return vulkanExtensionFlag(VulkanExtension_KHR_external_memory_win32);
 #else
-    return nullptr;
+    return 0;
 #endif
 }
 

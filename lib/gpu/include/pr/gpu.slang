@@ -59,6 +59,9 @@
 //     PR_GPU_TEXTURE(Texture2D<float4>, image, 0);            // a Texture slot, and its sampler as imageSampler
 //     PR_GPU_RW_TEXTURE(WTexture2D<float4>, written, 0);      // an RwTexture slot, written
 //
+// Only fragment and compute shaders write buffers and textures. Some devices have no writes from the vertex stage, as
+// WebGPU and some mobile GPUs do not, so no backend enables them.
+//
 // A Buffer slot is a ByteAddressBuffer, and an RwBuffer slot is a RWByteAddressBuffer. Direct3D 11 views a buffer as
 // structured only if the buffer was created for one stride, which a buffer of pr/gpu.h is not. A texture is any texture
 // type. An RwTexture slot that a shader only writes is of a write-only type, such as WTexture2D, which every format

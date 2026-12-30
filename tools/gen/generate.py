@@ -108,6 +108,7 @@ GENERATORS = {
                                                     "unicode_normalization_data.cpp", "unicode_property_data.cpp",
                                                     "unicode_staged.h")),
     "url": Generator(("publicsuffix",), pairs("url/src", "url_public_suffix", "url_scheme")),
+    "vulkan": Generator(("vulkan_registry",), pairs("gpu/backends/vulkan/src", "vulkan_extensions")),
     "wasm": Generator((), files("wasm/src", "wasm_simd.c", "wasm_simd.h", "wasm_simd_table.h")),
     "webidl": Generator(("webref",), pairs("webidl/src", "webidl_error")),
     "webp": Generator(("rfcs",), pairs("webp/src", "vp8_tables")),
