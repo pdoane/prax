@@ -70,7 +70,7 @@ bool deviceAllocate(VulkanDevice* d, uint32_t type, uint64_t size, const Request
     VkMemoryAllocateFlagsInfo addressed{};
     addressed.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
     addressed.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
-    if (d->enabled.vulkan12.bufferDeviceAddress) {
+    if (d->rayQuery) {
         addressed.pNext = info.pNext;
         info.pNext = &addressed;
     }

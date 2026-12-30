@@ -337,7 +337,7 @@ TEST_CASE("a device reports its backend and limits") {
     });
 }
 
-TEST_CASE("Metal, Metal 4 and Vulkan create a device of slots only wherever they create a device") {
+TEST_CASE("Metal, Metal 4 and Vulkan create a device without bindless wherever they create a device") {
     if (!gpuTests())
         return;
     const PrGpuBackend backends[] = {PrGpuBackend_Metal, PrGpuBackend_Metal4, PrGpuBackend_Vulkan};
@@ -350,6 +350,64 @@ TEST_CASE("Metal, Metal 4 and Vulkan create a device of slots only wherever they
         Fixture slots(backend, true);
         REQUIRE(slots.device != nullptr);
         CHECK_FALSE(slots.bindless);
+        // Ray queries come only with bindless.
+        CHECK((prGpuDeviceInfo(slots.device).features & PrGpuFeatureFlag_RayQuery) == 0);
+    }
+}
+
+TEST_CASE("a device reports none of the features withheld from it, and refuses what needs them") {
+    for (PrGpuBackend backend = PrGpuBackend_Default + 1; backend < PrGpuBackend_Count; ++backend) {
+        if (!gpuTests() && backend != PrGpuBackend_Memory)
+            continue;
+        CAPTURE(prBackendName(prGpuSelectInterface(), backend));
+        constexpr PrGpuFeatureFlags compressed = PrGpuFeatureFlag_TextureCompressionBc |
+            PrGpuFeatureFlag_TextureCompressionEtc2 | PrGpuFeatureFlag_TextureCompressionAstc |
+            PrGpuFeatureFlag_TextureCompressionAstcHdr;
+        PrGpuDeviceOptions options{
+            .validation = true,
+            .withheldFeatures = compressed | PrGpuFeatureFlag_TargetReads | PrGpuFeatureFlag_TextureSwizzle |
+                PrGpuFeatureFlag_BorderAddress | PrGpuFeatureFlag_Timestamps,
+        };
+        PrGpuDevice* device = nullptr;
+        if (gpuDeviceCreate(backend, &options, &device) != PrStatus_Ok)
+            continue;
+        PrGpuFeatureFlags features = prGpuDeviceInfo(device).features;
+        CHECK((features & options.withheldFeatures) == 0);
+        // What only a device with a withheld feature has goes with it.
+        CHECK((features & (PrGpuFeatureFlag_OrderedTargetReads | PrGpuFeatureFlag_SpanTimestamps)) == 0);
+        const PrGpuFormat formats[] = {PrGpuFormat_Bc7, PrGpuFormat_Etc2Rgb8, PrGpuFormat_Astc4x4};
+        for (PrGpuFormat format : formats) {
+            CHECK_FALSE(prGpuDeviceSupportsFormat(device, format, PrGpuTextureUsageFlag_Sampled));
+            PrGpuTextureDesc desc = prGpuTextureDesc2d(format, PrUVec2{4, 4}, PrGpuTextureUsageFlag_Sampled);
+            PrGpuTexture texture{};
+            CHECK(prGpuTextureCreate(device, &desc, &texture) == PrStatus_NotSupported);
+        }
+        PrGpuSamplerDesc border{.address = {PrGpuAddress_Border, PrGpuAddress_Border, PrGpuAddress_Border}};
+        PrGpuSampler sampler{};
+        CHECK(prGpuSamplerIntern(device, &border, &sampler) == PrStatus_NotSupported);
+        CHECK(prGpuDeviceValidationErrors(device) == 0);
+        prGpuDeviceDestroy(device);
+    }
+}
+
+TEST_CASE("a backend that creates a device creates one of either preference of GPU") {
+    if (!gpuTests())
+        return;
+    const PrBackendInterface* interface = prGpuSelectInterface();
+    for (uint32_t i = 1; i < interface->count; ++i) {
+        PrGpuBackend backend = PrGpuBackend(i);
+        PrStringView name = prBackendName(interface, i);
+        CAPTURE(name);
+        PrGpuDevice* devices[2] = {};
+        PrStatus made[2];
+        const PrGpuPreference preferences[] = {PrGpuPreference_HighPerformance, PrGpuPreference_LowPower};
+        for (uint32_t k = 0; k < 2; ++k) {
+            PrGpuDeviceOptions options{.preference = preferences[k]};
+            made[k] = gpuDeviceCreate(backend, &options, &devices[k]);
+        }
+        CHECK(made[0] == made[1]);
+        for (PrGpuDevice* device : devices)
+            prGpuDeviceDestroy(device);
     }
 }
 

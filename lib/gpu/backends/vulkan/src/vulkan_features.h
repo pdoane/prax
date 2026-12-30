@@ -36,7 +36,7 @@ uint32_t vulkanExtensionNames(VulkanExtensionFlags extensions, VulkanExtensionLe
     const char* PR_NULLABLE (&names)[VulkanExtension_Count]);
 
 // Returns the set of the known extensions among `count` names. Unknown names are left out.
-VulkanExtensionFlags vulkanExtensionsNamed(const char* PR_NONNULL const* PR_NULLABLE names, uint32_t count);
+VulkanExtensionFlags vulkanExtensionsNamed(const PrStringView* PR_NULLABLE names, uint32_t count);
 
 // The feature structures that the backend reads and enables, which begin with the VkPhysicalDeviceFeatures2 that Vulkan
 // takes. A structure that is not linked holds no features.

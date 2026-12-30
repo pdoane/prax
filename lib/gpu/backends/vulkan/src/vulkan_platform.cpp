@@ -92,6 +92,32 @@ int32_t vulkanEnvironment(const char* name, int32_t fallback) {
     return end != value && *end == '\0' ? int32_t(parsed) : fallback;
 }
 
+VulkanExtensionFlags vulkanEnvironmentExtensions(const char* name) {
+#if defined(_WIN32)
+    char value[1024];
+    DWORD length = GetEnvironmentVariableA(name, value, sizeof(value));
+    if (length == 0 || length >= sizeof(value))
+        return 0;
+#else
+    const char* value = getenv(name);
+    if (value == nullptr)
+        return 0;
+#endif
+    VulkanExtensionFlags extensions = 0;
+    PrStringView rest(value);
+    while (rest.size != 0) {
+        size_t size = 0;
+        while (size < rest.size && rest.data[size] != ',')
+            ++size;
+        VulkanExtension extension = vulkanExtensionNamed(PrStringView{rest.data, size});
+        if (extension != VulkanExtension_Count)
+            extensions |= vulkanExtensionFlag(extension);
+        size_t next = size < rest.size ? size + 1 : size;
+        rest = PrStringView{rest.data + next, rest.size - next};
+    }
+    return extensions;
+}
+
 void vulkanLog(const char* prefix, const char* text) {
     fprintf(stderr, "%s%s\n", prefix, text);
 }

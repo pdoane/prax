@@ -40,10 +40,14 @@ constexpr bool kHasSpirvLocalRead = false;
 // The PCI vendor id of NVIDIA's adapters.
 constexpr uint32_t kNvidiaVendor = 0x10de;
 
-// The device extensions that the backend needs, and those that it enables where the adapter has them.
-constexpr VulkanExtensionFlags kRequiredExtensions = vulkanExtensionFlag(VulkanExtension_EXT_mutable_descriptor_type) |
+// The device extensions that the backend needs, and those that it enables where the adapter has them. The extensions
+// that an application's device has for the backend, whose bindless set and pipeline layout the backend takes over. A
+// device of the backend's own needs neither: it goes without PrGpuFeatureFlag_Bindless, and binds slots with descriptor
+// sets that it allocates.
+constexpr VulkanExtensionFlags kApplicationExtensions = vulkanExtensionFlag(VulkanExtension_EXT_mutable_descriptor_type) |
     vulkanExtensionFlag(VulkanExtension_KHR_push_descriptor);
-constexpr VulkanExtensionFlags kOptionalExtensions = vulkanExtensionFlag(VulkanExtension_KHR_swapchain);
+constexpr VulkanExtensionFlags kOptionalExtensions = vulkanExtensionFlag(VulkanExtension_KHR_swapchain) |
+    vulkanExtensionFlag(VulkanExtension_KHR_push_descriptor);
 
 // The extension of each codec that a device decodes, and its operation. A device decodes video where it has a codec's
 // extension, with those that it depends on, and a queue family that decodes the codec.
@@ -62,25 +66,17 @@ void require(VulkanFeatures& features) {
     VkPhysicalDeviceFeatures& core = features.features.features;
     core.samplerAnisotropy = VK_TRUE;
     core.independentBlend = VK_TRUE;
-    core.multiDrawIndirect = VK_TRUE;
     core.drawIndirectFirstInstance = VK_TRUE;
     core.depthBiasClamp = VK_TRUE;
     core.fragmentStoresAndAtomics = VK_TRUE;
+    // A shader may read a buffer at an index that a branch guards, and a driver's compiler may make the read before the
+    // branch, as Arm's does. Without this, such a read at an index past the buffer's end can lose the device.
+    core.robustBufferAccess = VK_TRUE;
     core.shaderStorageImageReadWithoutFormat = VK_TRUE;
     core.shaderStorageImageWriteWithoutFormat = VK_TRUE;
     features.vulkan11.shaderDrawParameters = VK_TRUE;
     features.vulkan11.multiview = VK_TRUE;
     VkPhysicalDeviceVulkan12Features& v12 = features.vulkan12;
-    v12.descriptorIndexing = VK_TRUE;
-    v12.runtimeDescriptorArray = VK_TRUE;
-    v12.descriptorBindingPartiallyBound = VK_TRUE;
-    v12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
-    v12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
-    v12.descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
-    v12.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
-    v12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
-    v12.shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
-    v12.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
     v12.timelineSemaphore = VK_TRUE;
     v12.scalarBlockLayout = VK_TRUE;
     features.vulkan13.dynamicRendering = VK_TRUE;
@@ -88,13 +84,13 @@ void require(VulkanFeatures& features) {
     features.vulkan13.maintenance4 = VK_TRUE;
     // A fragment shader that discards its fragment demotes it to a helper invocation in SPIR-V.
     features.vulkan13.shaderDemoteToHelperInvocation = VK_TRUE;
-    features.mutableDescriptors.mutableDescriptorType = VK_TRUE;
 }
 
 // Sets the features that the backend enables each on its own where the adapter has it.
 void optional(VulkanFeatures& features) {
     VkPhysicalDeviceFeatures& core = features.features.features;
     core.fillModeNonSolid = VK_TRUE;
+    core.multiDrawIndirect = VK_TRUE;
     core.dualSrcBlend = VK_TRUE;
     core.textureCompressionBC = VK_TRUE;
     core.textureCompressionETC2 = VK_TRUE;
@@ -136,7 +132,28 @@ constexpr FeatureGroup kRayQuery = {
     .built = true,
 };
 
-constexpr const FeatureGroup* kFeatureGroups[] = {&kTargetReads, &kRayQuery};
+// Shaders reach every resource by its handle, through one set of mutable descriptors that is written while it is bound.
+constexpr FeatureGroup kBindless = {
+    .flag = PrGpuFeatureFlag_Bindless,
+    .extensions = vulkanExtensionFlag(VulkanExtension_EXT_mutable_descriptor_type),
+    .want = [](VulkanFeatures& features) {
+        VkPhysicalDeviceVulkan12Features& v12 = features.vulkan12;
+        v12.descriptorIndexing = VK_TRUE;
+        v12.runtimeDescriptorArray = VK_TRUE;
+        v12.descriptorBindingPartiallyBound = VK_TRUE;
+        v12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
+        v12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+        v12.descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
+        v12.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
+        v12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+        v12.shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
+        v12.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
+        features.mutableDescriptors.mutableDescriptorType = VK_TRUE;
+    },
+    .built = true,
+};
+
+constexpr const FeatureGroup* kFeatureGroups[] = {&kTargetReads, &kRayQuery, &kBindless};
 
 // Returns the features of a group.
 VulkanFeatures featuresOf(const FeatureGroup& group) {
@@ -151,11 +168,21 @@ bool hasGroup(const FeatureGroup& group, VulkanExtensionFlags extensions, const 
         vulkanFeaturesCover(features, featuresOf(group));
 }
 
+// Returns the flags of the groups whose extensions and features are all among those given.
+PrGpuFeatureFlags groupsOf(VulkanExtensionFlags extensions, const VulkanFeatures& features) {
+    PrGpuFeatureFlags groups = 0;
+    for (const FeatureGroup* group : kFeatureGroups) {
+        if (hasGroup(*group, extensions, features))
+            groups |= group->flag;
+    }
+    return groups;
+}
+
 // Returns the extensions among `properties` that the backend knows.
 VulkanExtensionFlags extensionsOf(const RawArray<VkExtensionProperties>& properties) {
     VulkanExtensionFlags extensions = 0;
     for (uint32_t i = 0; i < properties.count; ++i) {
-        const char* name = properties.data[i].extensionName;
+        PrStringView name(properties.data[i].extensionName);
         extensions |= vulkanExtensionsNamed(&name, 1);
     }
     return extensions;
@@ -175,7 +202,7 @@ Adapter adapterOf(VulkanDevice* d, VkPhysicalDevice physical) {
     RawArray<VkExtensionProperties> properties;
     properties.resize(count);
     d->vk.EnumerateDeviceExtensionProperties(physical, nullptr, &count, properties.data);
-    adapter.extensions = d->instanceExtensions | extensionsOf(properties);
+    adapter.extensions = (d->instanceExtensions | extensionsOf(properties)) & ~d->withheldExtensions;
     properties.reset();
     vulkanFeaturesLink(adapter.features, adapter.extensions);
     d->vk.GetPhysicalDeviceFeatures2(physical, &adapter.features.features);
@@ -322,14 +349,16 @@ bool suitable(VulkanDevice* d, VkPhysicalDevice physical) {
     Adapter adapter = adapterOf(d, physical);
     VulkanFeatures required{};
     require(required);
-    return (adapter.extensions & kRequiredExtensions) == kRequiredExtensions &&
-        vulkanFeaturesCover(adapter.features, required) &&
+    return vulkanFeaturesCover(adapter.features, required) &&
         (kHasSpirv || hasGroup(kTargetReads, adapter.extensions, adapter.features));
 }
 
-// Picks the adapter: the one at `index` if it is not negative, and otherwise the first discrete adapter that is
-// suitable, or the first suitable one.
-PrStatus pickAdapter(VulkanDevice* d, int32_t index) {
+// Picks the adapter: the one at `index` if it is not negative, and otherwise the first suitable one of the kind that
+// `preference` asks for, or the first suitable one.
+PrStatus pickAdapter(VulkanDevice* d, int32_t index, PrGpuPreference preference) {
+    VkPhysicalDeviceType preferred = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    if (preference == PrGpuPreference_LowPower)
+        preferred = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     uint32_t count = 0;
     d->vk.EnumeratePhysicalDevices(d->instance, &count, nullptr);
     if (count == 0)
@@ -347,12 +376,10 @@ PrStatus pickAdapter(VulkanDevice* d, int32_t index) {
                 continue;
             VkPhysicalDeviceProperties properties;
             d->vk.GetPhysicalDeviceProperties(adapters.data[i], &properties);
-            if (chosen == VK_NULL_HANDLE || properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
-                bool discrete = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+            if (chosen == VK_NULL_HANDLE || properties.deviceType == preferred)
                 chosen = adapters.data[i];
-                if (discrete)
-                    break;
-            }
+            if (properties.deviceType == preferred)
+                break;
         }
     }
     adapters.reset();
@@ -415,15 +442,16 @@ VideoDecodeQueue videoDecodeQueueOf(VulkanDevice* d, VulkanExtensionFlags availa
 PrStatus createDevice(VulkanDevice* d) {
     d->queueFamily = queueFamilyOf(d, d->physical);
     Adapter adapter = adapterOf(d, d->physical);
-    VulkanExtensionFlags wanted = kRequiredExtensions | kOptionalExtensions | vulkanSharedMemoryExtensions();
+    VulkanExtensionFlags wanted = kOptionalExtensions | vulkanSharedMemoryExtensions();
     VulkanFeatures& enabled = d->enabled;
     optional(enabled);
     vulkanFeaturesKeep(enabled, adapter.features);
     VulkanFeatures required{};
     require(required);
     vulkanFeaturesAdd(enabled, required);
+    PrGpuFeatureFlags groups = gpuSharedFeatures(groupsOf(adapter.extensions, adapter.features), d->withheld);
     for (const FeatureGroup* group : kFeatureGroups) {
-        if (hasGroup(*group, adapter.extensions, adapter.features)) {
+        if ((groups & group->flag) != 0) {
             wanted |= group->extensions;
             vulkanFeaturesAdd(enabled, featuresOf(*group));
         }
@@ -495,11 +523,7 @@ PrGpuFeatureFlags featureFlagsOf(const VulkanDevice* d) {
         features |= PrGpuFeatureFlag_TextureCompressionAstc;
     if (d->enabled.vulkan13.textureCompressionASTC_HDR)
         features |= PrGpuFeatureFlag_TextureCompressionAstcHdr;
-    for (const FeatureGroup* group : kFeatureGroups) {
-        if (hasGroup(*group, d->extensions, d->enabled))
-            features |= group->flag;
-    }
-    return features;
+    return features | groupsOf(d->extensions, d->enabled);
 }
 
 // Creates a descriptor set layout of `bindings`, extended as `next` says.
@@ -514,20 +538,8 @@ bool createSetLayout(VulkanDevice* d, const VkDescriptorSetLayoutBinding* PR_NUL
     return vulkanCheck(d, d->vk.CreateDescriptorSetLayout(d->device, &info, nullptr, out));
 }
 
-// Creates the device's own bindless set, its push descriptor layout, and the pipeline layout over them.
-PrStatus createDescriptors(VulkanDevice* d, uint32_t resources, uint32_t samplers) {
-    const VkPhysicalDeviceLimits& limits = d->limits;
-    uint32_t resourceLimit = limits.maxPerStageDescriptorSampledImages;
-    if (resources > resourceLimit)
-        resources = resourceLimit;
-    if (samplers > limits.maxPerStageDescriptorSamplers)
-        samplers = limits.maxPerStageDescriptorSamplers;
-    d->ownsDescriptors = true;
-    d->firstResource = 0;
-    d->resourceCount = resources;
-    d->firstSampler = 0;
-    d->samplerCount = samplers;
-
+// Creates the device's own bindless set, with room for `resources` and `samplers`, and its layout.
+PrStatus createBindlessSet(VulkanDevice* d, uint32_t resources, uint32_t samplers) {
     const VkDescriptorType mutableTypes[] = {
         VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
@@ -549,40 +561,21 @@ PrStatus createDescriptors(VulkanDevice* d, uint32_t resources, uint32_t sampler
     flagsInfo.pNext = &mutableInfo;
     flagsInfo.bindingCount = 2;
     flagsInfo.pBindingFlags = bindingFlags;
-    const VkDescriptorSetLayoutBinding bindless[2] = {
+    const VkDescriptorSetLayoutBinding bindings[2] = {
         {VulkanBinding_Samplers, VK_DESCRIPTOR_TYPE_SAMPLER, samplers, VK_SHADER_STAGE_ALL, nullptr},
         {VulkanBinding_Resources, VK_DESCRIPTOR_TYPE_MUTABLE_EXT, resources, VK_SHADER_STAGE_ALL, nullptr},
     };
-    VkDescriptorSetLayoutBinding pushed[VulkanPushBinding_Count] = {
-        {VulkanPushBinding_Uniforms, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr},
-        {VulkanPushBinding_Target, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-    };
-    for (uint32_t i = VulkanPushBinding_Buffers; i < VulkanPushBinding_Textures; ++i)
-        pushed[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr};
-    for (uint32_t i = VulkanPushBinding_Textures; i < VulkanPushBinding_RwTextures; i += 2) {
-        pushed[i] = {i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_ALL, nullptr};
-        pushed[i + 1] = {i + 1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_ALL, nullptr};
-    }
-    for (uint32_t i = VulkanPushBinding_RwTextures; i < VulkanPushBinding_Count; ++i)
-        pushed[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_ALL, nullptr};
-    if (!createSetLayout(d, bindless, 2, VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT, &flagsInfo,
-            &d->setLayout) || !createSetLayout(d, pushed, VulkanPushBinding_Count,
-                VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, nullptr, &d->pushLayout) ||
-            !createSetLayout(d, nullptr, 0, 0, nullptr, &d->emptyLayout))
+    if (!createSetLayout(d, bindings, 2, VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT, &flagsInfo,
+            &d->setLayout))
         return PrStatus_NotSupported;
 
     VkDescriptorPoolSize sizes[2] = {
         {VK_DESCRIPTOR_TYPE_SAMPLER, samplers},
         {VK_DESCRIPTOR_TYPE_MUTABLE_EXT, resources},
     };
-    VkMutableDescriptorTypeListEXT poolLists[2] = {VkMutableDescriptorTypeListEXT{}, lists[1]};
-    VkMutableDescriptorTypeCreateInfoEXT poolMutable{};
-    poolMutable.sType = VK_STRUCTURE_TYPE_MUTABLE_DESCRIPTOR_TYPE_CREATE_INFO_EXT;
-    poolMutable.mutableDescriptorTypeListCount = 2;
-    poolMutable.pMutableDescriptorTypeLists = poolLists;
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    poolInfo.pNext = &poolMutable;
+    poolInfo.pNext = &mutableInfo;
     poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     poolInfo.maxSets = 1;
     poolInfo.poolSizeCount = 2;
@@ -596,8 +589,46 @@ PrStatus createDescriptors(VulkanDevice* d, uint32_t resources, uint32_t sampler
     allocateInfo.pSetLayouts = &d->setLayout;
     if (!vulkanCheck(d, d->vk.AllocateDescriptorSets(d->device, &allocateInfo, &d->set)))
         return PrStatus_NotSupported;
+    return PrStatus_Ok;
+}
 
-    VkDescriptorSetLayout layouts[VulkanSet_Count] = {d->emptyLayout, d->pushLayout, d->setLayout};
+// Creates the device's own bindless set, if it has PrGpuFeatureFlag_Bindless, the layout of the slots' set, and the
+// pipeline layout over them. Without the bindless set, its place in the pipeline layout is empty.
+PrStatus createDescriptors(VulkanDevice* d, uint32_t resources, uint32_t samplers) {
+    d->ownsDescriptors = true;
+    if (d->bindless) {
+        resources = min(resources, d->limits.maxPerStageDescriptorSampledImages);
+        samplers = min(samplers, d->limits.maxPerStageDescriptorSamplers);
+        PrStatus status = createBindlessSet(d, resources, samplers);
+        if (status != PrStatus_Ok)
+            return status;
+    }
+    d->firstResource = 0;
+    d->resourceCount = resources;
+    d->firstSampler = 0;
+    d->samplerCount = samplers;
+
+    VkDescriptorSetLayoutBinding slots[VulkanPushBinding_Count] = {
+        {VulkanPushBinding_Uniforms, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr},
+        {VulkanPushBinding_Target, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+    };
+    for (uint32_t i = VulkanPushBinding_Buffers; i < VulkanPushBinding_Textures; ++i)
+        slots[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr};
+    for (uint32_t i = VulkanPushBinding_Textures; i < VulkanPushBinding_RwTextures; i += 2) {
+        slots[i] = {i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_ALL, nullptr};
+        slots[i + 1] = {i + 1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_ALL, nullptr};
+    }
+    for (uint32_t i = VulkanPushBinding_RwTextures; i < VulkanPushBinding_Count; ++i)
+        slots[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_ALL, nullptr};
+    bool pushes = (d->extensions & vulkanExtensionFlag(VulkanExtension_KHR_push_descriptor)) != 0;
+    if (!createSetLayout(d, slots, VulkanPushBinding_Count,
+            pushes ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0, nullptr, &d->pushLayout) ||
+            !createSetLayout(d, nullptr, 0, 0, nullptr, &d->emptyLayout))
+        return PrStatus_NotSupported;
+
+    VkDescriptorSetLayout layouts[VulkanSet_Count] = {
+        d->emptyLayout, d->pushLayout, d->bindless ? d->setLayout : d->emptyLayout,
+    };
     VkPushConstantRange push{VK_SHADER_STAGE_ALL, 0, kPrGpuMaxPushBytes};
     VkPipelineLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -720,7 +751,7 @@ PrStatus initialize(GpuSharedDevice* device) {
     if (status == PrStatus_Ok && o.physicalDevice != nullptr)
         d->physical = static_cast<VkPhysicalDevice>(o.physicalDevice);
     else if (status == PrStatus_Ok)
-        status = pickAdapter(d, o.adapter);
+        status = pickAdapter(d, o.adapter, o.preference);
     if (status == PrStatus_Ok) {
         // The adapter's LUID, where the driver gives one, as on Windows.
         VkPhysicalDeviceIDProperties ids{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
@@ -746,6 +777,9 @@ PrStatus initialize(GpuSharedDevice* device) {
     } else if (status == PrStatus_Ok) {
         status = createDevice(d);
     }
+    PrGpuFeatureFlags features = gpuSharedFeatures(featureFlagsOf(d), d->withheld);
+    d->bindless = (features & PrGpuFeatureFlag_Bindless) != 0;
+    d->rayQuery = (features & PrGpuFeatureFlag_RayQuery) != 0;
     if (status == PrStatus_Ok && o.descriptors != nullptr) {
         const PrGpuVulkanDescriptors& given = *o.descriptors;
         d->set = reinterpret_cast<VkDescriptorSet>(given.set);
@@ -777,10 +811,8 @@ PrStatus initialize(GpuSharedDevice* device) {
         ++d->info.adapter.size;
     if (d->limits.timestampComputeAndGraphics)
         d->info.features |= PrGpuFeatureFlag_Timestamps | PrGpuFeatureFlag_SpanTimestamps;
-    d->bindless = !o.slotsOnly;
-    PrGpuFeatureFlags features = featureFlagsOf(d);
     d->localRead = (features & PrGpuFeatureFlag_TargetReads) != 0;
-    if ((features & PrGpuFeatureFlag_RayQuery) != 0) {
+    if (d->rayQuery) {
         VkPhysicalDeviceAccelerationStructurePropertiesKHR structures{};
         structures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR;
         VkPhysicalDeviceProperties2 properties{};
@@ -789,8 +821,7 @@ PrStatus initialize(GpuSharedDevice* device) {
         d->vk.GetPhysicalDeviceProperties2(d->physical, &properties);
         d->scratchAlignment = structures.minAccelerationStructureScratchOffsetAlignment;
     }
-    d->info.features |= features | (d->bindless ? PrGpuFeatureFlag_Bindless : 0) | PrGpuFeatureFlag_Indirect |
-        PrGpuFeatureFlag_BorderAddress;
+    d->info.features |= features | PrGpuFeatureFlag_Indirect | PrGpuFeatureFlag_BorderAddress;
     d->info.maxTextureSize = d->limits.maxImageDimension2D;
     // Vulkan's flags for sample counts are the counts themselves. A float color format has the counts of the color
     // limit, and a depth format those of the depth limit.
@@ -848,6 +879,10 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
     d->options = options != nullptr ? *options : prGpuVulkanOptionsDefault();
     PR_ASSERT((d->options.device == nullptr) == (d->options.descriptors == nullptr));
     PR_ASSERT((d->options.allocate == nullptr) == (d->options.free == nullptr));
+    d->withheldExtensions = vulkanExtensionsNamed(d->options.withheldExtensions, d->options.withheldExtensionCount) |
+        vulkanEnvironmentExtensions("PR_VULKAN_WITHHELD_EXTENSIONS");
+    d->options.withheldExtensions = nullptr;
+    d->options.withheldExtensionCount = 0;
     if (d->options.descriptors != nullptr) {
         d->descriptors = *d->options.descriptors;
         d->options.descriptors = &d->descriptors;
@@ -856,7 +891,7 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
     if (d->options.device != nullptr) {
         PR_ASSERT(d->options.features != nullptr);
         d->extensions = vulkanExtensionsNamed(d->options.extensions, d->options.extensionCount);
-        PR_ASSERT((d->extensions & kRequiredExtensions) == kRequiredExtensions);
+        PR_ASSERT((d->extensions & kApplicationExtensions) == kApplicationExtensions);
         vulkanFeaturesLink(d->enabled, d->extensions);
         vulkanFeaturesRead(d->enabled, d->options.features);
         d->options.extensions = nullptr;
@@ -888,7 +923,7 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
     d->info.maxRwBufferSlots = kVulkanRwBufferSlots;
     d->info.maxTextureSlots = kVulkanTextureSlots;
     d->info.maxRwTextureSlots = kVulkanRwTextureSlots;
-    gpuSharedDeviceStart(d, d->options.pool, d->options.ready, d->options.readyContext);
+    gpuSharedDeviceStart(d, d->options.withheldFeatures, d->options.pool, d->options.ready, d->options.readyContext);
     return d;
 }
 
@@ -900,10 +935,16 @@ PrGpuVulkanMemoryInfo prGpuVulkanMemoryInfo(const PrGpuDevice* device) {
     return info;
 }
 
-uint32_t prGpuVulkanDeviceExtensions(const char* const* PR_NULLABLE* PR_NONNULL out) {
-    static const char* names[VulkanExtension_Count];
-    static const uint32_t count = vulkanExtensionNames(
-        vulkanExtensionsEnabled(kRequiredExtensions, ~VulkanExtensionFlags(0)), VulkanExtensionLevel_Device, names);
+uint32_t prGpuVulkanDeviceExtensions(const PrStringView* PR_NULLABLE* PR_NONNULL out) {
+    static PrStringView names[VulkanExtension_Count];
+    static const uint32_t count = [] {
+        const char* terminated[VulkanExtension_Count];
+        uint32_t found = vulkanExtensionNames(vulkanExtensionsEnabled(kApplicationExtensions, ~VulkanExtensionFlags(0)),
+            VulkanExtensionLevel_Device, terminated);
+        for (uint32_t i = 0; i < found; ++i)
+            names[i] = PrStringView(terminated[i]);
+        return found;
+    }();
     *out = names;
     return count;
 }
@@ -912,7 +953,8 @@ const void* prGpuVulkanDeviceFeatures(void) {
     static VulkanFeatures features = [] {
         VulkanFeatures f{};
         require(f);
-        vulkanFeaturesLink(f, kRequiredExtensions);
+        kBindless.want(f);
+        vulkanFeaturesLink(f, kApplicationExtensions);
         return f;
     }();
     return &features.features;

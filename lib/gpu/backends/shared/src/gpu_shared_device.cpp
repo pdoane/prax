@@ -213,9 +213,10 @@ PrGpuDeviceLimits gpuSharedDeviceLimits(PrGpuDeviceLimits asked) {
     };
 }
 
-void gpuSharedDeviceStart(GpuSharedDevice* device, PrTaskPool* PR_NULLABLE pool, PrGpuDeviceReadyFn PR_NULLABLE ready,
-        void* PR_NULLABLE readyContext) {
+void gpuSharedDeviceStart(GpuSharedDevice* device, PrGpuFeatureFlags withheld, PrTaskPool* PR_NULLABLE pool,
+        PrGpuDeviceReadyFn PR_NULLABLE ready, void* PR_NULLABLE readyContext) {
     PR_ASSERT(device->initialize != nullptr && device->removed != nullptr && device->destroy != nullptr);
+    device->withheld = withheld;
     device->ready = ready;
     device->readyContext = readyContext;
     if (pool != nullptr)
@@ -224,14 +225,27 @@ void gpuSharedDeviceStart(GpuSharedDevice* device, PrTaskPool* PR_NULLABLE pool,
         deviceInitialize(device);
 }
 
-void gpuSharedDeviceStartLater(GpuSharedDevice* device, PrGpuDeviceReadyFn PR_NULLABLE ready,
+void gpuSharedDeviceStartLater(GpuSharedDevice* device, PrGpuFeatureFlags withheld, PrGpuDeviceReadyFn PR_NULLABLE ready,
         void* PR_NULLABLE readyContext) {
     PR_ASSERT(device->removed != nullptr && device->destroy != nullptr);
+    device->withheld = withheld;
     device->ready = ready;
     device->readyContext = readyContext;
 }
 
+PrGpuFeatureFlags gpuSharedFeatures(PrGpuFeatureFlags features, PrGpuFeatureFlags withheld) {
+    PrGpuFeatureFlags missing = ~features | withheld;
+    if ((missing & PrGpuFeatureFlag_Timestamps) != 0)
+        missing |= PrGpuFeatureFlag_SpanTimestamps;
+    if ((missing & PrGpuFeatureFlag_TargetReads) != 0)
+        missing |= PrGpuFeatureFlag_OrderedTargetReads;
+    if ((missing & PrGpuFeatureFlag_Bindless) != 0)
+        missing |= PrGpuFeatureFlag_RayQuery;
+    return ~missing;
+}
+
 void gpuSharedDeviceFinish(GpuSharedDevice* device, PrStatus status) {
+    device->info.features = gpuSharedFeatures(device->info.features, device->withheld);
     device->failure = status;
     device->stage.store(status == PrStatus_Ok ? PrGpuDeviceStage_Ready : PrGpuDeviceStage_Failed);
     if (device->abandoned) {

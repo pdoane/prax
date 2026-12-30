@@ -59,9 +59,9 @@ DXGI_FORMAT gpuDxgiStorageFormat(PrGpuFormat format);
 // ---------------------------------------------------------------------------------------------------------------------
 // Adapters
 
-// Returns the first hardware adapter, in order of performance, at `*index` or after it, and sets `*index` past it.
+// Returns the first hardware adapter, in the order of `preference`, at `*index` or after it, and sets `*index` past it.
 // Returns null once there is none.
-IDXGIAdapter1* PR_NULLABLE gpuDxgiNextAdapter(IDXGIFactory6* factory, UINT* index);
+IDXGIAdapter1* PR_NULLABLE gpuDxgiNextAdapter(IDXGIFactory6* factory, PrGpuPreference preference, UINT* index);
 
 // Writes the name of the adapter of `luid`, in UTF-8 with a terminating zero, into the `size` bytes at `name`, or
 // `fallback` if the factory is null, has no such adapter, or its name does not fit.

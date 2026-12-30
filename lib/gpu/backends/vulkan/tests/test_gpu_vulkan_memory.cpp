@@ -156,11 +156,11 @@ struct AppMemory {
 using namespace pr_impl;
 
 TEST_CASE("vulkan places many buffers and textures in few allocations, and keeps their contents") {
-    const bool slotModes[] = {false, true};
-    for (bool slotsOnly : slotModes) {
-        CAPTURE(slotsOnly);
+    const bool modes[] = {false, true};
+    for (bool withoutBindless : modes) {
+        CAPTURE(withoutBindless);
         PrGpuVulkanOptions options = prGpuVulkanOptionsDefault();
-        options.slotsOnly = slotsOnly;
+        options.withheldFeatures = withoutBindless ? PrGpuFeatureFlag_Bindless : 0u;
         MemoryFixture f(options);
         if (f.device == nullptr)
             return;

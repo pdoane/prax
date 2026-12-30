@@ -10,7 +10,7 @@ each backend runs it on one graphics API.
 | `metal4` | Metal 4, kept for experiments | macOS (`PR_GPU_METAL4`) |
 | `d3d12` | Direct3D 12, shader model 6.6, resource binding tier 3, enhanced barriers | Windows (`PR_GPU_D3D12`) |
 | `d3d11` | Direct3D 11.1 on feature level 11_0, with slots and no bindless | Windows (`PR_GPU_D3D11`) |
-| `vulkan` | Vulkan 1.3, with mutable descriptors and push descriptors | Linux and Android (`PR_GPU_VULKAN`) |
+| `vulkan` | Vulkan 1.3, with bindless where it has mutable descriptors | Linux and Android (`PR_GPU_VULKAN`) |
 | `webgpu` | the page's WebGPU, with slots and no bindless | the web (`PR_GPU_WEBGPU`) |
 | `memory` | memory, with no shaders, for renderers that draw on the CPU | every platform (`PR_GPU_MEMORY`) |
 | `canvas2d` | memory and a web page's canvases, with no shaders | the web (`PR_GPU_CANVAS2D`) |
@@ -198,12 +198,12 @@ SPIR-V hold every entry point in one module. Direct3D 12 takes DXIL for each ent
 takes DXBC of shader model 5.0. An entry point that reaches a resource by handle has no DXBC, so a Direct3D 11 device
 refuses a pipeline of it, as a WebGPU device does.
 
-A device without bindless runs only the entry points that reach their resources through slots. A renderer that
-reaches resources by handle where it can compiles its source a second time for such devices, with a macro of its own
-(`DEFINES` of `pr_slang`) that turns its handles into slots, as `lib/draw`'s fragment renderer does.
-`PrGpuDeviceOptions::slotsOnly` creates such a device on a system that has bindless, on Metal, Metal 4 and Vulkan, so
-that a renderer's slot path runs and is tested on any of them. The device refuses a pipeline whose entry point reaches
-a resource by handle, as a device that lacks bindless does.
+A device without bindless runs only the entry points that reach their resources through slots. A renderer that reaches
+resources by handle where it can compiles its source a second time for such devices, with a macro of its own (`DEFINES`
+of `pr_slang`) that turns its handles into slots, as `lib/draw`'s fragment renderer does.
+`PrGpuDeviceOptions::withheldFeatures` creates such a device on a system that has bindless, on Metal, Metal 4 and
+Vulkan, so that a renderer's slot path runs and is tested on any of them, and withholds any other feature the same way.
+The device refuses a pipeline whose entry point reaches a resource by handle, as a device that lacks bindless does.
 
 `pr/gpu.slang` is the shaders' side of the interface. The source compiles once per backend with `PR_GPU_METAL`,
 `PR_GPU_VULKAN`, `PR_GPU_D3D12`, `PR_GPU_D3D11` or `PR_GPU_WEBGPU`, and the header hides what differs:
