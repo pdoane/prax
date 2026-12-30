@@ -103,8 +103,8 @@ enum {
 };
 typedef uint8_t PrKitSizeKind;
 
-// One size along an axis. A widget's style is the recipe of its records, so a style has no padding, and equal styles
-// are equal bytes.
+// One size along an axis, which includes the widget's padding and border. A widget's style is the recipe of its
+// records, so a style has no padding, and equal styles are equal bytes.
 PR_NO_PADDING_BEGIN
 typedef struct PrKitSize {
     float value;
