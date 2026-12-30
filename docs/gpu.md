@@ -192,11 +192,12 @@ a file to learn what its texture is.
 ## Shaders
 
 Shaders are Slang. `cmake/shader_library.cmake` compiles each source at build time into one library per backend that the
-platform builds, which a header embeds (`pr_slang` in `cmake/build.cmake`). The library names each entry point, its stage
-and, for compute, its group size, which the reflection gives, so a dispatch and its shader cannot disagree. Metal and
-SPIR-V hold every entry point in one module. Direct3D 12 takes DXIL for each entry point on its own, and Direct3D 11
-takes DXBC of shader model 5.0. An entry point that reaches a resource by handle has no DXBC, so a Direct3D 11 device
-refuses a pipeline of it, as a WebGPU device does.
+platform builds, which a header embeds (`pr_slang` in `cmake/slang.cmake`, which a project that consumes Prax calls for
+its own shaders too). The library names each entry point, its stage and, for compute, its group size, which the
+reflection gives, so a dispatch and its shader cannot disagree. Metal and SPIR-V hold every entry point in one module.
+Direct3D 12 takes DXIL for each entry point on its own, and Direct3D 11 takes DXBC of shader model 5.0. An entry point
+that reaches a resource by handle has no DXBC, so a Direct3D 11 device refuses a pipeline of it, as a WebGPU device
+does.
 
 A device without bindless runs only the entry points that reach their resources through slots. A renderer that reaches
 resources by handle where it can compiles its source a second time for such devices, with a macro of its own (`DEFINES`

@@ -126,7 +126,11 @@ cmake --install build --prefix /opt/prax
 find_package(prax 0.1 REQUIRED COMPONENTS app draw text)
 ```
 
-The libraries are static. On Apple platforms, the linker warns when a link line repeats a static library;
+The libraries are static, and compiled without link-time optimization. To have it, set
+`CMAKE_INTERPROCEDURAL_OPTIMIZATION` in the project that adds the source tree, or as the package is built, and link the
+program with the same compiler.
+
+On Apple platforms, the linker warns when a link line repeats a static library;
 `set(CMAKE_LINK_LIBRARIES_STRATEGY REORDER_FREELY)` in the program's project avoids it. Link the program with
 `-Wl,-dead_strip_dylibs` there too, so that it loads only the system libraries of the platform codecs that it
 creates, such as Apple's Compression library. On Windows, link the program
@@ -251,7 +255,8 @@ the generated public headers, linting, and checking the package the way a consum
 commands. `./dev.sh run <name>` builds an example or an app and runs it under `prax run`. It and its tools are
 written in Python 3, which development also needs. Its builds use Ninja and enable
 `PR_EXAMPLES`, `PR_APPS` and `PR_DEVELOP`, which builds the tests with warnings as errors, and with `PR_TOOLS`, on by
-default, the tools. Prax beside other implementations is a separate project, `./dev.sh compare` (`compare/README.md`).
+default, the tools. Prax beside other implementations is a separate project, `./dev.sh compare` (`compare/README.md`),
+and so are the applications of other toolkits that embed Prax, `./dev.sh embed` (`embed/README.md`).
 They cache downloads in `third_party/downloads`. The suites' test corpora are fetched into `third_party` at pinned
 revisions.
 
@@ -260,8 +265,8 @@ revisions.
 Prax needs CMake 3.28 or newer, to build it on its own or as a dependency: `FetchContent_Declare` needs 3.28 for
 `EXCLUDE_FROM_ALL`, without which older versions build and install third-party libraries with Prax. Ubuntu 24.04 LTS
 ships 3.28. Raise the minimum only for a feature that Prax needs. `CMakeLists.txt`, `cmake/shader_library.cmake`,
-`tools/package/CMakeLists.txt` and `compare/CMakeLists.txt` each state it. Test a change on the minimum version,
-because a newer CMake accepts what an older one rejects.
+`tools/package/CMakeLists.txt`, `compare/CMakeLists.txt` and `embed/CMakeLists.txt` each state it. Test a change on the
+minimum version, because a newer CMake accepts what an older one rejects.
 
 ## License
 

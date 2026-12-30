@@ -1,7 +1,8 @@
 // A program over the libraries' public headers, as an application includes them: it makes and frees what it calls in
 // the C API, on the backends that the package's build has, and keeps a function of the HTML engine's script layer, so
 // that the link resolves that layer and everything that it links. It reads back the resource that its build staged
-// (resource.txt), as an application reads the files that it is packaged with.
+// (resource.txt), as an application reads the files that it is packaged with, and holds the shader library that its
+// build compiled (shaders/consumer.slang).
 
 #include "pr/draw_list.h"
 #include "pr/font_hinter.h"
@@ -11,6 +12,8 @@
 #include "pr/resource_select.h"
 #include "pr/text.h"
 #include "pr/text_select.h"
+
+#include "shaders/kConsumerShaders.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -30,11 +33,20 @@ int main() {
         memcmp(prBlobBytes(resource).data, kResource, sizeof kResource - 1) == 0;
     prBlobRelease(resource);
     prResourcesDestroy(resources);
-    bool ok = shaper != nullptr && create != nullptr && read;
+    bool compiled = memcmp(kConsumerShaders, "PRSL", 4) == 0;
+    bool ok = shaper != nullptr && create != nullptr && read && compiled;
     prFontHinterDestroy(hinter);
     prTextShaperDestroy(shaper);
     prDrawListRelease(list);
-    printf("consumer: %s\n", ok                  ? "ok" : shaper == nullptr ? "no shaper" : create == nullptr ? "no HTML engine" :
-        "its resource does not read back");
+    const char* result = "ok";
+    if (shaper == nullptr)
+        result = "no shaper";
+    else if (create == nullptr)
+        result = "no HTML engine";
+    else if (!read)
+        result = "its resource does not read back";
+    else if (!compiled)
+        result = "its shaders are not a library";
+    printf("consumer: %s\n", result);
     return ok ? 0 : 1;
 }

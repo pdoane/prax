@@ -20,6 +20,7 @@ COMMANDS = {
     "bench": "tools.bench.commands",
     "profile": "tools.bench.commands",
     "compare": "compare.commands",
+    "embed": "embed.commands",
     "disasm": "tools.bench.commands",
     "probe": "tools.browsers.commands",
     "author": "tools.suite.prax.commands",

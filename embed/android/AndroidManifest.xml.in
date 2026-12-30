@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An application's own manifest, whose activity is the application's own. The view keeps its count through a change of
+     configuration because the activity does. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.prax.@PR_ANDROID_PROGRAM@"
+    android:versionCode="1"
+    android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="@PR_ANDROID_MIN_SDK@" android:targetSdkVersion="@PR_ANDROID_TARGET_SDK@"/>
+    <application
+        android:label="@PR_ANDROID_PROGRAM@"
+        android:debuggable="@PR_ANDROID_DEBUGGABLE@"
+        android:allowBackup="false"
+        android:extractNativeLibs="false">
+        <activity
+            android:name="org.prax.embed.EmbedActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight"
+            android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -32,6 +32,8 @@ tools/style/                      the form of C, C++ and Objective-C source, whi
                                   the generators write. It imports nothing else of tools
 compare/                          competitive analysis: Prax beside other implementations, a project of its own that
                                   consumes the installed package (compare/README.md)
+embed/                            applications of other toolkits that embed Prax, a project of its own that takes its
+                                  source (embed/README.md)
 ```
 
 - The C API is the foundation. Each language sits on top of it in a layer with its own library,

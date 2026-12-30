@@ -552,14 +552,18 @@ C_LIBRARY = {"acos", "acosf", "asin", "atan", "atan2", "atan2f", "atanf", "cbrt"
              "tanf"}
 
 
+# The headers outside the public ones that another language reads as C: Swift, for what embed/'s SwiftUI host calls.
+C_HEADERS = ("embed/embed_view.h", "embed/swiftui/immersive.h")
+
+
 def check_linkage(report, path, text):
-    """Only the public headers give C linkage. A definition takes it from the declaration that it implements, so
-    internal code opens no extern "C" block and defines nothing with it. Internal code declares with C linkage only
-    what C defines: a compiler intrinsic, whose name starts with an underscore, a function of the C library that
-    C_LIBRARY names, a tree-sitter grammar's function (tree_sitter_<grammar>), which its generated parser defines, a
-    function of dav1d that its public headers do not declare (dav1d_), or a test's C translation unit, whose functions
-    take the library's prefix because they reach the linker by their names alone. Such a declaration is at global
-    scope, where the name it declares lives."""
+    """Only the public headers give C linkage, and a header that another language reads as C (C_HEADERS). A definition
+    takes it from the declaration that it implements, so internal code opens no extern "C" block and defines nothing
+    with it. Internal code declares with C linkage only what C defines: a compiler intrinsic, whose name starts with an
+    underscore, a function of the C library that C_LIBRARY names, a tree-sitter grammar's function
+    (tree_sitter_<grammar>), which its generated parser defines, a function of dav1d that its public headers do not
+    declare (dav1d_), or a test's C translation unit, whose functions take the library's prefix because they reach the
+    linker by their names alone. Such a declaration is at global scope, where the name it declares lives."""
     code = mask_non_code(text)
     for match in re.finditer(r'^([ \t]*)extern "C" [^;{(]*?\b(\w+)\s*\(', text, re.M):
         if code[match.start(2)] == " ":
@@ -575,7 +579,7 @@ def check_linkage(report, path, text):
     for match in re.finditer(r'\bextern\s+"C"\s*([^;{]*)([;{])', text):
         if code[match.start()] == " ":
             continue
-        if match.group(2) == "{":
+        if match.group(2) == "{" and posix(os.path.relpath(path, ROOT)) not in C_HEADERS:
             what = "block" if not match.group(1).strip() else "definition"
             report.add(path, line_of(text, match.start()), "linkage",
                        'extern "C" %s outside a public header' % what)
@@ -3206,14 +3210,16 @@ def main():
     every_source = code_files("lib/**/*.[ch]", "lib/**/*.cpp", "lib/**/*.mm", "examples/**/*.[ch]",
                               "examples/**/*.cpp", "examples/**/*.mm", "apps/**/*.[ch]", "apps/**/*.cpp",
                               "apps/**/*.mm", "tools/**/*.[ch]", "tools/**/*.cpp", "tools/**/*.mm",
-                              "compare/**/*.[ch]", "compare/**/*.cpp", "compare/**/*.mm")
+                              "compare/**/*.[ch]", "compare/**/*.cpp", "compare/**/*.mm",
+                              "embed/**/*.[ch]", "embed/**/*.cpp")
     # Shaders define names too, such as the macros of pr/gpu.slang that the C headers cite, and so do the JavaScript
     # libraries that the web's backends link, whose names the C++ and the headers cite.
     defined = defined_names(every_source + code_files("lib/**/*.slang", "lib/**/*.js"))
     shared.defined = defined
     check_each(report, check_any_source, every_source)
     for path in sorted(glob.glob(os.path.join(ROOT, "tools", "**", "*.py"), recursive=True)
-                       + glob.glob(os.path.join(ROOT, "compare", "**", "*.py"), recursive=True)):
+                       + glob.glob(os.path.join(ROOT, "compare", "**", "*.py"), recursive=True)
+                       + glob.glob(os.path.join(ROOT, "embed", "**", "*.py"), recursive=True)):
         with open(path, encoding="utf-8") as f:
             text = f.read()
         check_line_length(report, path, text, python_literals(text))
@@ -3242,6 +3248,9 @@ def main():
              + glob.glob(os.path.join(ROOT, "compare", "**", "CMakeLists.txt"), recursive=True)
              + glob.glob(os.path.join(ROOT, "compare", "**", "*.cmake"), recursive=True)
              + glob.glob(os.path.join(ROOT, "compare", "*.md"))
+             + glob.glob(os.path.join(ROOT, "embed", "**", "CMakeLists.txt"), recursive=True)
+             + glob.glob(os.path.join(ROOT, "embed", "**", "*.swift"), recursive=True)
+             + glob.glob(os.path.join(ROOT, "embed", "*.md"))
              + glob.glob(os.path.join(ROOT, "examples", "CMakeLists.txt"))
              + glob.glob(os.path.join(ROOT, "apps", "**", "CMakeLists.txt"), recursive=True))
     for path in sorted(prose):
