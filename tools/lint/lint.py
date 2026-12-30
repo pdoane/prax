@@ -826,6 +826,7 @@ WRAPPERS = {
     # The tests that check a backend against the facility that it wraps, which they reach directly.
     "lib/file/backends/posix/tests/test_file_posix.cpp": {"stdio.h", "sys/stat.h"},
     "lib/file/backends/windows/tests/test_file_windows.cpp": {"windows.h"},
+    "lib/gpu/backends/d3d11/tests/test_gpu_d3d11.cpp": {"d3d11_4.h", "windows.h"},
     "lib/gpu/backends/d3d12/tests/test_gpu_d3d12.cpp": {"d3d12.h", "windows.h"},
     "lib/gpu/backends/shared/tests/test_gpu_shared_win32_handle.cpp": {"d3d11_1.h", "dxgi1_4.h", "windows.h"},
     "lib/gpu/backends/vulkan/tests/test_gpu_vulkan.cpp": {"vulkan/vulkan_core.h", "windows.h"},

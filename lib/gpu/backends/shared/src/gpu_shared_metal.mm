@@ -365,6 +365,37 @@ void* bufferMap(const PrGpuDevice* device, PrGpuBuffer buffer) {
     return gpuMetalBuffer(gpuMetalDeviceFrom(device), buffer.id).contents;
 }
 
+// A buffer's native object is its id<MTLBuffer>. An acceleration structure has none.
+bool bufferNative(PrGpuDevice* device, PrGpuBuffer buffer, PrGpuNativeBufferKind, PrGpuNativeBuffer* out) {
+    if ((bufferDesc(device, buffer).usage & PrGpuBufferUsageFlag_AccelerationStructure) != 0)
+        return false;
+    out->metal = gpuMetalBuffer(gpuMetalDeviceFrom(device), buffer.id);
+    return true;
+}
+
+// Adopts an id<MTLBuffer>, which the device retains until the buffer is freed.
+PrStatus bufferAdopt(PrGpuDevice* device, const PrGpuNativeBuffer* native, const PrGpuBufferDesc* desc,
+        PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuBuffer* out) {
+    GpuMetalDevice* d = gpuMetalDeviceFrom(device);
+    id<MTLBuffer> buffer = static_cast<id<MTLBuffer>>(native->metal);
+    if (buffer.length < desc->size)
+        return PrStatus_NotSupported;
+    uint32_t slot = gpuMetalResourceAdd(d, GpuMetalSlot_Buffer, buffer, buffer.gpuAddress);
+    if (slot == 0)
+        return PrStatus_Limit;
+    d->resources[slot].buffer = *desc;
+    d->resources[slot].buffer.name = PrStringView{};
+    d->resources[slot].adoption = gpuSharedAdoptionCreate(release, context);
+    out->id = slot;
+    return PrStatus_Ok;
+}
+
+// A texture's native object is its id<MTLTexture>. A planar texture has none, only the views of its planes.
+bool textureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTextureKind, PrGpuNativeTexture* out) {
+    out->metal = gpuMetalTexture(gpuMetalDeviceFrom(device), texture.id);
+    return out->metal != nullptr;
+}
+
 // Returns where a texture of `format` places its channels when a shader samples it.
 MTLTextureSwizzleChannels textureSwizzle(PrGpuFormat format) {
     constexpr MTLTextureSwizzle kZero = MTLTextureSwizzleZero;
@@ -1802,7 +1833,13 @@ void gpuMetalDeviceInstall(GpuMetalDevice* d, PrGpuDeviceLimits limits) {
     d->bottomLevelSizesFn = bottomLevelSizes;
     d->topLevelSizesFn = topLevelSizes;
     d->shaderTarget = PrGpuShaderTarget_Metal;
+    d->textureNativeFn = textureNative;
     d->textureAdoptFn = gpuMetalTextureAdopt;
+    d->bufferNativeFn = bufferNative;
+    d->bufferAdoptFn = bufferAdopt;
+    d->nativeTextures = 1u << PrGpuNativeTextureKind_Metal;
+    d->adoptedTextures = 1u << PrGpuNativeTextureKind_Metal | 1u << PrGpuNativeTextureKind_IoSurface;
+    d->nativeBuffers = 1u << PrGpuNativeBufferKind_Metal;
     d->info.maxTextureSize = 16384;
     d->info.maxBufferSlots = kGpuMetalBufferSlots;
     d->info.maxRwBufferSlots = kGpuMetalRwBufferSlots;

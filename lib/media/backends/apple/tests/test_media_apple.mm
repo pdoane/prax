@@ -461,10 +461,7 @@ TEST_CASE("the AVFoundation codec makes a frame planes of Y'CbCr over its pixel 
     CHECK(chroma.extent.width == uint32_t(kWidth) / 2);
     // Each plane is a texture over the IOSurface of the decoder's frame buffer.
     PrGpuNativeTexture native{};
-    PrGpuNativeTextureKind textureKind = PrGpuNativeTextureKind_Metal;
-    if (kind == PrGpuNativeDeviceKind_Metal4)
-        textureKind = PrGpuNativeTextureKind_Metal4;
-    REQUIRE(prGpuTextureNative(device, prGpuTexturePlane(device, picture.texture, 0), textureKind, &native));
+    REQUIRE(prGpuTextureNative(device, prGpuTexturePlane(device, picture.texture, 0), PrGpuNativeTextureKind_Metal, &native));
     id<MTLTexture> made = (__bridge id<MTLTexture>)native.metal;
     CHECK(made.iosurface != nullptr);
     prGpuTextureRelease(device, picture.texture);

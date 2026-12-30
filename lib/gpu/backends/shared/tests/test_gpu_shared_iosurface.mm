@@ -28,13 +28,6 @@ CVPixelBufferRef surfaceBuffer(PrUVec2 extent, OSType format) {
     return buffer;
 }
 
-// Returns the kind of texture object that the fixture's device hands out.
-PrGpuNativeTextureKind metalKind(const Fixture& f) {
-    if (f.backend == PrGpuBackend_Metal4)
-        return PrGpuNativeTextureKind_Metal4;
-    return PrGpuNativeTextureKind_Metal;
-}
-
 } // namespace
 
 } // namespace pr_impl
@@ -75,7 +68,7 @@ TEST_CASE("a device adopts an IOSurface of biplanar Y'CbCr, and reads each plane
         // The device holds the surface, and the planar texture has no object of its own.
         CVPixelBufferRelease(buffer);
         PrGpuNativeTexture none{};
-        CHECK_FALSE(prGpuTextureNative(f.device, texture, metalKind(f), &none));
+        CHECK_FALSE(prGpuTextureNative(f.device, texture, PrGpuNativeTextureKind_Metal, &none));
 
         const PrGpuTexture planes[2] = {prGpuTexturePlane(f.device, texture, 0), prGpuTexturePlane(f.device, texture, 1)};
         PrGpuTextureDesc lumaDesc = prGpuTextureDesc(f.device, planes[0]);

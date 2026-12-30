@@ -146,12 +146,12 @@ DXGI_COLOR_SPACE_TYPE colorSpaceOf(PrColorSpace space) {
 // Makes the swap chain's buffers `info`'s format at `width` by `height`, and presents them in its color space. Every
 // reference to the buffers is released first, as resizing them needs. Returns false if DXGI refuses the format.
 bool takeInfo(GpuDxgiSwapChain* sc, PrGpuSwapChainInfo info, UINT width, UINT height) {
-    if (sc->resizeMutex != nullptr)
-        prMutexLock(sc->resizeMutex);
+    if (sc->functions->lockContextFn != nullptr)
+        sc->functions->lockContextFn(sc);
     bool resized = SUCCEEDED(sc->swapChain->ResizeBuffers(kGpuDxgiSwapChainBuffers, width, height,
         gpuDxgiFormat(info.format), swapChainFlagsOf(sc->sync)));
-    if (sc->resizeMutex != nullptr)
-        prMutexUnlock(sc->resizeMutex);
+    if (sc->functions->unlockContextFn != nullptr)
+        sc->functions->unlockContextFn(sc);
     if (!resized)
         return false;
     sc->swapChain->SetColorSpace1(colorSpaceOf(info.space));
