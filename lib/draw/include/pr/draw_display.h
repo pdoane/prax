@@ -9,9 +9,9 @@
 // noticeable difference of the CPU's search.
 //
 // A frame renders lib/draw's colors directly into the swap chain's texture if that texture holds 8-bit sRGB that the
-// format does not encode. Otherwise it renders into a half-float texture that belongs to the swap chain's presenter,
-// and the shader then maps that texture onto the swap chain's texture (prDrawDisplayRender). An application can also
-// record the shader into a pass of its own, over a target of its own (prDrawDisplayDraw).
+// format does not encode. Otherwise it renders into a half-float texture that belongs to the presenter, and the shader
+// then maps that texture onto the swap chain's texture (prDrawDisplayRender). An application can also record the shader
+// into a pass of its own, over a target of its own (prDrawDisplayDraw).
 
 #pragma once
 
@@ -94,34 +94,21 @@ PrStatus prDrawDisplayRender(PrDrawDisplay* display, PrDrawFrame* frame, PrGpuTe
 // ---------------------------------------------------------------------------------------------------------------------
 // Presenters
 
-// Renders draw lists into a surface and presents them: a swap chain, a frame of the renderer, and the half-float
-// texture that frames render into if the swap chain needs mapping. A presenter is used from one thread at a time.
+// Renders draw lists into swap chains and presents them: a frame of the renderer, and the half-float texture that
+// frames render into if a swap chain needs mapping. The application keeps the swap chain, and makes it present to its
+// window's surface before each frame (prGpuSwapChainEnsure). A presenter is used from one thread at a time.
 typedef struct PrDrawPresenter PrDrawPresenter;
 
-// The objects that a presenter renders with, the surface that it presents to, and how its swap chain presents. The
-// renderer and the display must be on the same device, and they and the surface must outlive the presenter.
-typedef struct PrDrawPresenterDesc {
-    PrDrawRenderer* renderer;
-    PrDrawDisplay* display;
-    PrSurface surface;
-    PrGpuSwapChainDesc swapChain;
-} PrDrawPresenterDesc;
+// Creates a presenter. The renderer and the display must be on the same device, and they must outlive the presenter.
+PrDrawPresenter* prDrawPresenterCreate(PrDrawRenderer* renderer, PrDrawDisplay* display);
 
-// Creates a presenter, and its swap chain on the renderer's device. Returns what prGpuSwapChainCreate returns. On
-// failure, `*out` is null.
-PrStatus prDrawPresenterCreate(const PrDrawPresenterDesc* desc, PrDrawPresenter* PR_NULLABLE* PR_NONNULL out);
-
-// Waits for the frames in flight, then frees the presenter and its swap chain.
+// Frees the presenter. The swap chains that it presented must have been destroyed first, which waits for their frames.
 void prDrawPresenterDestroy(PrDrawPresenter* PR_NULLABLE presenter);
 
-// Waits until the swap chain can take another frame (prGpuSwapChainWait). An application that calls this before it
-// reads input and builds a frame builds the frame from the latest input.
-void prDrawPresenterWait(PrDrawPresenter* presenter);
-
-// Acquires the swap chain's next frame, renders the frame that `desc` describes into it (prDrawDisplayRender), and
-// presents and submits it. Returns what prGpuSwapChainAcquire or prDrawDisplayRender returns, and InvalidState if the
-// device cannot begin a command buffer. Nothing is presented on failure.
-PrStatus prDrawPresenterPresent(PrDrawPresenter* presenter, const PrDrawPresentDesc* desc);
+// Renders the frame that `desc` describes (prDrawDisplayRender) into the next frame of `swapChain`, which is on the
+// presenter's device, and presents it. Returns what prGpuSwapChainAcquire or prDrawDisplayRender returns, and
+// InvalidState if the device cannot begin a command buffer. Nothing is presented on failure.
+PrStatus prDrawPresenterPresent(PrDrawPresenter* presenter, PrGpuSwapChain* swapChain, const PrDrawPresentDesc* desc);
 
 // Returns the counts of the work that preparing the last presented frame produced (prDrawFrameStats).
 PrDrawStats prDrawPresenterStats(const PrDrawPresenter* presenter);
@@ -136,9 +123,9 @@ typedef void (*PrDrawCaptureFn)(void* PR_NULLABLE context, PrPixelView rgba);
 // converted. A presenter captures through it, and so does a program that presents into a swap chain of its own.
 void prDrawCaptureConvert(PrPixelView texels, PrGpuSwapChainInfo info, PrDrawCaptureFn capture, void* PR_NULLABLE context);
 
-// Captures the next frame that the presenter presents (prGpuSwapChainRequestCapture). That frame renders into a texture
-// that the swap chain owns and is not shown. A second request before that frame replaces the first. The presenter must
-// outlive the call to `capture`.
+// Captures the next frame that the presenter presents (prGpuSwapChainRequestCapture), to whichever swap chain, so that
+// a request outlives a swap chain that is replaced. That frame renders into a texture that the swap chain owns and is
+// not shown. A second request before that frame replaces the first. The presenter must outlive the call to `capture`.
 void prDrawPresenterRequestCapture(PrDrawPresenter* presenter, PrDrawCaptureFn capture, void* PR_NULLABLE context);
 
 #if defined(__cplusplus)

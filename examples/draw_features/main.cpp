@@ -71,6 +71,7 @@ struct Window {
     PrAppWindow* window = nullptr;
     PrGpuDevice* device = nullptr;
     PrDrawRenderer* renderer = nullptr;
+    PrGpuSwapChain* PR_NULLABLE swapChain = nullptr;
     PrDrawPresenter* presenter = nullptr;
 
     // The codecs and the decoder of SVG and bitmap glyphs, which outlive every renderer created on a device.
@@ -92,6 +93,7 @@ void announce(const Window& w) {
 
 // Destroys the device and every object created on it.
 void closeDevice(Window& w) {
+    prGpuSwapChainDestroy(w.swapChain);
     prDrawPresenterDestroy(w.presenter);
     prDrawDisplayDestroy(w.display);
     prDrawRendererDestroy(w.renderer);
@@ -100,6 +102,7 @@ void closeDevice(Window& w) {
     prTextureCacheDestroy(w.textures);
     w.textures = nullptr;
     prGpuDeviceDestroy(w.device);
+    w.swapChain = nullptr;
     w.presenter = nullptr;
     w.display = nullptr;
     w.renderer = nullptr;
@@ -115,14 +118,15 @@ void requestDevice(Window& w) {
     w.device = prGpuDeviceCreate(PrGpuBackend_Default, &options);
 }
 
-// Returns true while the device is being created.
-bool creatingDevice(const Window& w) {
-    return w.device != nullptr && !prGpuDeviceIsReady(w.device);
+// Returns true while the window waits for a device: one that is being created, or a lost one that the next frame
+// replaces.
+bool awaitingDevice(const Window& w) {
+    return w.device != nullptr && (!prGpuDeviceIsReady(w.device) || prGpuDeviceIsLost(w.device));
 }
 
 // Returns true if the window can render. Frees a lost device with everything created on it, and creates another. Once
-// the device is ready, creates the renderer and a presenter for HDR. A device whose creation failed, or that cannot
-// render to the window, stops the application.
+// the device is ready, creates the renderer and the presenter, and makes the swap chain, for HDR, present to the
+// window's surface. A device whose creation failed, or that cannot render to the window, stops the application.
 bool openDevice(Window& w) {
     if (w.device != nullptr && prGpuDeviceIsLost(w.device)) {
         if (w.presenter == nullptr) {
@@ -136,30 +140,32 @@ bool openDevice(Window& w) {
     requestDevice(w);
     if (w.device == nullptr || !prGpuDeviceIsReady(w.device) || prGpuDeviceIsLost(w.device))
         return false;
-    if (w.presenter != nullptr)
-        return true;
-    // The window's images, and its glyphs' images, realize on its pool, in a cache on its device.
-    PrTextureCacheDesc textures = prTextureCacheDescDefault(w.device);
-    textures.tasks = w.pool;
-    w.textures = prTextureCacheCreate(&textures);
-    w.glyphDecoder = prSvgGlyphDecoderCreate(w.imageCodec, w.compressCodec, w.textures);
-    PrDrawRendererOptions options = prDrawRendererOptionsDefault();
-    options.glyphDecoder = w.glyphDecoder;
-    if (prDrawRendererCreate(PrDrawRendererBackend_Fragment, w.device, &options, &w.renderer) == PrStatus_Ok) {
-        w.display = prDrawDisplayCreate(w.device);
-        PrDrawPresenterDesc desc{
-            .renderer = w.renderer,
-            .display = w.display,
-            .surface = prAppWindowSurface(w.window),
-            .swapChain = {.intent = PrGpuSwapChainIntent_Hdr},
-        };
-        if (prDrawPresenterCreate(&desc, &w.presenter) == PrStatus_Ok)
-            return true;
+    PrStatus status = PrStatus_Ok;
+    if (w.presenter == nullptr) {
+        // The window's images, and its glyphs' images, realize on its pool, in a cache on its device.
+        PrTextureCacheDesc textures = prTextureCacheDescDefault(w.device);
+        textures.tasks = w.pool;
+        w.textures = prTextureCacheCreate(&textures);
+        w.glyphDecoder = prSvgGlyphDecoderCreate(w.imageCodec, w.compressCodec, w.textures);
+        PrDrawRendererOptions options = prDrawRendererOptionsDefault();
+        options.glyphDecoder = w.glyphDecoder;
+        status = prDrawRendererCreate(PrDrawRendererBackend_Fragment, w.device, &options, &w.renderer);
+        if (status == PrStatus_Ok) {
+            w.display = prDrawDisplayCreate(w.device);
+            w.presenter = prDrawPresenterCreate(w.renderer, w.display);
+        }
     }
-    printError("draw_features: the device cannot render to the window\n");
-    closeDevice(w);
-    prAppExit(w.app, 1);
-    return false;
+    if (status == PrStatus_Ok) {
+        PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Hdr};
+        status = prGpuSwapChainEnsure(w.device, prAppWindowSurface(w.window), &desc, &w.swapChain);
+    }
+    if (w.presenter == nullptr || status == PrStatus_NotSupported) {
+        printError("draw_features: the device cannot render to the window\n");
+        closeDevice(w);
+        prAppExit(w.app, 1);
+        return false;
+    }
+    return status == PrStatus_Ok;
 }
 
 // Renders the list over the drawing's canvas into the window at `extent` target pixels and presents it.
@@ -170,7 +176,7 @@ void render(Window& w, PrUVec2 extent, const PrAppDisplay& display) {
         .clear = drawingCanvas(w.drawings[w.drawing]),
         .display = display.color,
     };
-    prDrawPresenterPresent(w.presenter, &present);
+    prDrawPresenterPresent(w.presenter, w.swapChain, &present);
     prTextureCacheTrim(w.textures);
 }
 
@@ -180,10 +186,10 @@ bool open(void*, PrAppWindow*, const PrAppFrame*) {
 
 PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     Window& w = *static_cast<Window*>(context);
-    // Frames continue while the device is being created.
+    // Frames continue while the window waits for a device.
     if (!openDevice(w))
-        return PrAppOutput{.wantsFrame = creatingDevice(w)};
-    prDrawPresenterWait(w.presenter);
+        return PrAppOutput{.wantsFrame = awaitingDevice(w)};
+    prGpuSwapChainWait(w.swapChain);
     if (!w.paused)
         w.clock += f->delta / 1000;
 

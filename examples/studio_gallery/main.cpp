@@ -50,6 +50,7 @@ struct Gpu {
     PrGpuDevice* PR_NULLABLE device = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
     PrDrawDisplay* PR_NULLABLE display = nullptr;
+    PrGpuSwapChain* PR_NULLABLE swapChain = nullptr;
     PrDrawPresenter* PR_NULLABLE presenter = nullptr;
 };
 
@@ -91,6 +92,7 @@ void fail(Gallery& g, PrStringView message) {
 // Detaches the texture cache from the device, then destroys the device and every object created on it.
 void closeGpu(Gallery& g) {
     prTextureCacheSetDevice(g.textures, nullptr);
+    prGpuSwapChainDestroy(g.gpu.swapChain);
     prDrawPresenterDestroy(g.gpu.presenter);
     prDrawDisplayDestroy(g.gpu.display);
     prDrawRendererDestroy(g.gpu.renderer);
@@ -101,7 +103,8 @@ void closeGpu(Gallery& g) {
 // Returns true if the window can render. Creates the device on the pool if there is none, or replaces a lost one. Once
 // the device is ready, creates the renderer, the display shader and the presenter, and attaches the texture cache. The
 // device's ready callback wakes the application, whose Wake event requests a frame. A device that fails before the
-// window rendered with it, or that cannot render to the window, stops the application.
+// window rendered with it, or that cannot render to the window, stops the application. Each call makes the swap chain
+// present to the window's surface.
 bool openGpu(Gallery& g) {
     Gpu& gpu = g.gpu;
     if (gpu.device != nullptr && prGpuDeviceIsReady(gpu.device) && prGpuDeviceIsLost(gpu.device)) {
@@ -124,8 +127,6 @@ bool openGpu(Gallery& g) {
     }
     if (!prGpuDeviceIsReady(gpu.device) || prGpuDeviceIsLost(gpu.device))
         return false;
-    if (gpu.presenter != nullptr)
-        return true;
     if (gpu.renderer == nullptr) {
         if (prDrawRendererCreate(PrDrawRendererBackend_Default, gpu.device, nullptr, &gpu.renderer) != PrStatus_Ok) {
             fail(g, "the GPU device has no renderer");
@@ -133,14 +134,10 @@ bool openGpu(Gallery& g) {
         }
         gpu.display = prDrawDisplayCreate(gpu.device);
         prTextureCacheSetDevice(g.textures, gpu.device);
+        gpu.presenter = prDrawPresenterCreate(gpu.renderer, gpu.display);
     }
-    PrDrawPresenterDesc desc{
-        .renderer = gpu.renderer,
-        .display = gpu.display,
-        .surface = prAppWindowSurface(g.window),
-        .swapChain = {.intent = PrGpuSwapChainIntent_Hdr},
-    };
-    PrStatus status = prDrawPresenterCreate(&desc, &gpu.presenter);
+    PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Hdr};
+    PrStatus status = prGpuSwapChainEnsure(gpu.device, prAppWindowSurface(g.window), &desc, &gpu.swapChain);
     if (status == PrStatus_NotSupported)
         fail(g, "the GPU device cannot render to the window");
     return status == PrStatus_Ok;
@@ -171,7 +168,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     if (!openGpu(g))
         return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
-    prDrawPresenterWait(g.gpu.presenter);
+    prGpuSwapChainWait(g.gpu.swapChain);
     prTextureCacheSetTime(g.textures, f->time);
     setPalette(g, f->preferences.colorScheme);
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
@@ -185,7 +182,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
         .clear = canvas,
         .display = f->display.color,
     };
-    prDrawPresenterPresent(g.gpu.presenter, &present);
+    prDrawPresenterPresent(g.gpu.presenter, g.gpu.swapChain, &present);
     // Ends the cache's frame. The trim may evict a texture that no frame drew since the previous trim and that nothing
     // else holds.
     prTextureCacheTrim(g.textures);

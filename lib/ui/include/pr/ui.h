@@ -427,9 +427,9 @@ PrUiViewport prUiNodeViewport(const PrUi* ui, PrLayoutNode node);
 
 // Sets the renderer and the display shader that the portals' windows present with, both on one device, or neither.
 // Without them, the windows present nothing, and each draws again at the first frame after they are set. Setting them
-// destroys the presenters of the previous ones, so an application that loses its device sets neither before it destroys
-// them. The renderer and the display must stay valid until they are replaced or the context is destroyed. Call between
-// frames.
+// destroys the swap chains and presenters of the previous ones, so an application that loses its device sets neither
+// before it destroys them. The renderer and the display must stay valid until they are replaced or the context is
+// destroyed. Call between frames.
 //
 // A context whose window (prUiSetWindow) belongs to a Desktop application shows each of its portals in a viewport of
 // its own, laid out in the work area of the window's display. The context opens a Popup or Dialog window for the

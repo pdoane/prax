@@ -332,6 +332,8 @@ TEST_CASE("a memory device presents to no surface") {
     PrSurface window{.kind = PrSurfaceKind_Hwnd};
     PrGpuSwapChainDesc desc{};
     PrGpuSwapChain* swapChain = nullptr;
+    CHECK(prGpuSwapChainCreate(d.device, window, &desc, &swapChain) == PrStatus_InvalidState);
+    window.handle = &window;
     CHECK(prGpuSwapChainCreate(d.device, window, &desc, &swapChain) == PrStatus_NotSupported);
 }
 
