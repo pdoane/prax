@@ -250,6 +250,12 @@ using namespace pr_impl;
     CGFloat _scale;                     // the scale of the pinch that is under way, as last reported
     CGFloat _rotation;                  // the rotation of the rotation that is under way, as last reported, in radians
     UIView* _noKeyboard;                // the empty input view that keeps the keyboard down
+#if TARGET_OS_IOS
+    // The system's shortcuts, such as undo and paste, on the bar that an iPad shows over its keyboard, or alone at the
+    // screen's foot while a hardware keyboard is attached.
+    NSArray<UIBarButtonItemGroup*>* _leadingShortcuts;
+    NSArray<UIBarButtonItemGroup*>* _trailingShortcuts;
+#endif
 #if !TARGET_OS_TV
     UIPointerInteraction* _pointer;
 #endif
@@ -282,6 +288,11 @@ using namespace pr_impl;
         self.autocapitalizationType = UITextAutocapitalizationTypeNone;
         self.spellCheckingType = UITextSpellCheckingTypeNo;
         self.caret = CGRectNull;
+#if TARGET_OS_IOS
+        _leadingShortcuts = self.inputAssistantItem.leadingBarButtonGroups;
+        _trailingShortcuts = self.inputAssistantItem.trailingBarButtonGroups;
+        [self showShortcuts:NO];
+#endif
 #if !TARGET_OS_TV
         UIHoverGestureRecognizer* hover =
             [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(hovered:)];
@@ -366,11 +377,22 @@ using namespace pr_impl;
     self.returnKeyType = kind == PrAppTextInputKind_Search ? UIReturnKeySearch : UIReturnKeyDefault;
     self.secureTextEntry = kind == PrAppTextInputKind_Password;
     self.textContentType = kind == PrAppTextInputKind_OneTimeCode ? UITextContentTypeOneTimeCode : nil;
+#if TARGET_OS_IOS
+    [self showShortcuts:editing];
+#endif
     if (self.isFirstResponder)
         [self reloadInputViews];
     else if (self.window != nil)
         [self becomeFirstResponder];
 }
+#if TARGET_OS_IOS
+// Shows the system's shortcuts, or none, without which there is no bar. The view is the first responder even while the
+// window edits no text, to take the hardware keyboard's keys, and then the bar would cover the window for nothing.
+- (void)showShortcuts:(BOOL)show {
+    self.inputAssistantItem.leadingBarButtonGroups = show ? _leadingShortcuts : @[];
+    self.inputAssistantItem.trailingBarButtonGroups = show ? _trailingShortcuts : @[];
+}
+#endif
 - (void)deliver:(const PrAppEvent&)event {
     [self.owner deliver:event];
 }
