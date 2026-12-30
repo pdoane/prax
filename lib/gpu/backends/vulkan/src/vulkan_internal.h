@@ -104,6 +104,7 @@ namespace pr_impl {
     X(CreateGraphicsPipelines) \
     X(CreateImage) \
     X(CreateImageView) \
+    X(CreatePipelineCache) \
     X(CreatePipelineLayout) \
     X(CreateQueryPool) \
     X(CreateSampler) \
@@ -117,6 +118,7 @@ namespace pr_impl {
     X(DestroyImage) \
     X(DestroyImageView) \
     X(DestroyPipeline) \
+    X(DestroyPipelineCache) \
     X(DestroyPipelineLayout) \
     X(DestroyQueryPool) \
     X(DestroySampler) \
@@ -129,6 +131,7 @@ namespace pr_impl {
     X(GetBufferMemoryRequirements2) \
     X(GetDeviceQueue) \
     X(GetImageMemoryRequirements2) \
+    X(GetPipelineCacheData) \
     X(GetQueryPoolResults) \
     X(GetSemaphoreCounterValue) \
     X(MapMemory) \
@@ -524,6 +527,22 @@ struct VulkanSwapChain : GpuSharedSwapChain {
     bool waited;
 };
 
+// The pipelines that the driver compiled, which a file keeps from one run to the next (vulkan_pipeline_cache.h).
+struct VulkanPipelineCache {
+    PrRawString path;               // of the file, or empty for no cache
+    VkPipelineCache cache;
+    uint64_t written;               // the hash of the data that the file holds
+
+    // `mutex` guards what follows: the thread that writes the file, started with the first pipeline, whether a pipeline
+    // came since it last looked, and `signal`, which wakes it for one or to stop.
+    PrMutex mutex;
+    PrCondition signal;
+    PrThread writer;
+    bool running;
+    bool changed;
+    bool stopping;
+};
+
 // A device: its Vulkan objects, its tables of resources and pipelines, and its timelines.
 struct VulkanDevice : GpuSharedDevice {
     // The options that the initialization reads, and the copy of the application's descriptors that they point to.
@@ -591,6 +610,7 @@ struct VulkanDevice : GpuSharedDevice {
     VkDescriptorSetLayout setLayout;
     VkDescriptorSet set;
     VkPipelineLayout layout;
+    VulkanPipelineCache pipelineCache;
     uint32_t firstResource;
     uint32_t resourceCount;
     uint32_t firstSampler;

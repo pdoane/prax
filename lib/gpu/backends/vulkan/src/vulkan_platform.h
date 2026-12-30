@@ -19,7 +19,18 @@ int32_t vulkanEnvironment(const char* name, int32_t fallback);
 // are left out.
 VulkanExtensionFlags vulkanEnvironmentExtensions(const char* name);
 
-// Writes a line to the standard error.
+// Returns the path of the file that a device keeps its pipelines in, or an empty string for none, for the
+// `pipelineCache` of its options (PrGpuVulkanOptions).
+PrRawString vulkanPipelineCachePath(PrStringView given);
+
+// Reads the file at `path` into `out`, which is empty. Returns false if it cannot be read.
+bool vulkanFileRead(PrStringView path, RawArray<uint8_t>* out);
+
+// Replaces the file at `path` with one of `data`, whole or not at all, and creates its directory if that is missing.
+// Returns false if it cannot be written.
+bool vulkanFileReplace(PrStringView path, PrByteView data);
+
+// Writes a line to the standard error, or to the log on Android.
 void vulkanLog(const char* prefix, const char* text);
 
 // Writes that the device's timeline is at `reached` and has not reached `fence` after `seconds`.

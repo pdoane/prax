@@ -136,6 +136,13 @@ typedef struct PrGpuVulkanOptions {
     const PrStringView* PR_NULLABLE withheldExtensions;
     uint32_t withheldExtensionCount;
 
+    // The path of the file in which the device keeps the pipelines that the driver compiled, so that a later run
+    // creates them quickly, or an empty string for none. A file that another driver wrote, or that is damaged, is
+    // replaced. The null view is the default: none where drivers keep their pipelines themselves, as those of desktop
+    // systems do, and a file in the user's cache directory where they do not, as on Android. The environment variable
+    // PR_VULKAN_PIPELINE_CACHE overrides it. It is read before prGpuVulkanCreate returns.
+    PrStringView pipelineCache;
+
     // The device's creation runs on `pool`, or during the call if it is null. `ready` is called once the creation is
     // done (PrGpuDeviceOptions).
     PrTaskPool* PR_NULLABLE pool;

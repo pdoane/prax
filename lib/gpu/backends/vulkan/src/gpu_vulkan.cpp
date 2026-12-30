@@ -12,6 +12,7 @@
 #include "gpu/backends/vulkan/src/vulkan_commands.h"
 #include "gpu/backends/vulkan/src/vulkan_memory.h"
 #include "gpu/backends/vulkan/src/vulkan_pipeline.h"
+#include "gpu/backends/vulkan/src/vulkan_pipeline_cache.h"
 #include "gpu/backends/vulkan/src/vulkan_platform.h"
 #include "gpu/backends/vulkan/src/vulkan_resources.h"
 #include "gpu/backends/vulkan/src/vulkan_swap_chain.h"
@@ -694,6 +695,7 @@ void destroy(GpuSharedDevice* device) {
         vulkanResourcesReset(d);
         prMutexUnlock(&d->mutex);
         vulkanMemoryReset(d);
+        vulkanPipelineCacheReset(d);
         d->vk.DestroySemaphore(d->device, d->timeline, nullptr);
         if (d->decodeTimeline != VK_NULL_HANDLE)
             d->vk.DestroySemaphore(d->device, d->decodeTimeline, nullptr);
@@ -717,6 +719,9 @@ void destroy(GpuSharedDevice* device) {
     d->pipelines.reset();
     d->openSerials.reset();
     d->pending.reset();
+    prRawStringReset(&d->pipelineCache.path);
+    prConditionReset(&d->pipelineCache.signal);
+    prMutexReset(&d->pipelineCache.mutex);
     prConditionReset(&d->pendingSignal);
     prConditionReset(&d->reachedSignal);
     prMutexReset(&d->doneMutex);
@@ -839,6 +844,7 @@ PrStatus initialize(GpuSharedDevice* device) {
     };
     d->shaderTarget = d->localRead ? PrGpuShaderTarget_SpirvLocalRead : PrGpuShaderTarget_Spirv;
 
+    vulkanPipelineCacheStart(d);
     prThreadStart(&d->completion, vulkanCompletionRun, d);
     d->running = true;
     return PrStatus_Ok;
@@ -898,6 +904,10 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
         d->options.extensionCount = 0;
         d->options.features = nullptr;
     }
+    d->pipelineCache.path = vulkanPipelineCachePath(d->options.pipelineCache);
+    d->options.pipelineCache = {};
+    prMutexInit(&d->pipelineCache.mutex);
+    prConditionInit(&d->pipelineCache.signal);
     prMutexInit(&d->mutex);
     prMutexInit(&d->decodeLock);
     prMutexInit(&d->memoryMutex);
