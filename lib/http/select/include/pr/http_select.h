@@ -18,6 +18,7 @@ extern "C" {
 enum {
     PrHttpBackend_Default,
     PrHttpBackend_Builtin,
+    PrHttpBackend_Android,      // the system's HttpsURLConnection, in Java
     PrHttpBackend_Count,
 };
 typedef uint8_t PrHttpBackend;
@@ -26,7 +27,8 @@ typedef uint8_t PrHttpBackend;
 const PrBackendInterface* prHttpSelectInterface(void);
 
 // Creates an HTTP client with `backend`, as `desc` describes. Each backend's header documents how it connects. Returns
-// null if the build does not include the backend. The network and TLS provider in `desc` must outlive the client.
+// null if the build does not include the backend, or if it cannot run in this process or connect as `desc` describes.
+// The network and TLS provider in `desc` must outlive the client.
 PrHttp* PR_NULLABLE prHttpCreate(PrHttpBackend backend, const PrHttpDesc* desc);
 
 #if defined(__cplusplus)

@@ -13,6 +13,8 @@
 #include "pr/text_buffer.h"
 #include "pr/url.h"
 
+#include "http/backends/shared/src/http_shared_request.h"
+
 namespace pr_impl {
 
 namespace {
@@ -174,24 +176,6 @@ constexpr PrStringView kProtocols[] = {"http/1.1"};
 
 PrStringView bytesView(const RawArray<uint8_t>& bytes, uint32_t start) {
     return PrStringView{reinterpret_cast<const char*>(bytes.data) + start, bytes.count - start};
-}
-
-bool isToken(PrStringView text) {
-    if (text.size == 0)
-        return false;
-    for (size_t i = 0; i < text.size; ++i) {
-        if (!prAsciiIsHttpToken(text.data[i]))
-            return false;
-    }
-    return true;
-}
-
-bool isFieldValue(PrStringView text) {
-    for (size_t i = 0; i < text.size; ++i) {
-        if (text.data[i] == '\r' || text.data[i] == '\n' || text.data[i] == 0)
-            return false;
-    }
-    return true;
 }
 
 // Returns true if the comma-separated list `value` has `token`, without regard to ASCII case.
@@ -429,7 +413,7 @@ bool parseHead(Connection* connection, Exchange* exchange) {
             cursor = next;
             size_t colon = prStringFindByte(line, ':');
             PrStringView name = prStringSlice(line, 0, colon);
-            if (colon == line.size || !isToken(name)) {
+            if (colon == line.size || !httpSharedIsToken(name)) {
                 // A line that folds the field before it, or is not a field, is malformed (rfc 9112 section 5.2).
                 failExchange(exchange, PrNetError_Protocol);
                 return false;
@@ -925,10 +909,8 @@ void pump(void* PR_NULLABLE context) {
 }
 
 // Writes the request's bytes: its request line, Host, the client's fields, the framing fields and the content.
-PrStatus serializeRequest(const PrHttpRequestDesc* desc, const PrUrl* url, PrTextBuffer* out) {
-    PrStringView method = desc->method.data != nullptr ? desc->method : PrStringView{"GET"};
-    if (!isToken(method))
-        return PrStatus_InvalidData;
+void serializeRequest(const PrHttpRequestDesc* desc, const PrUrl* url, PrTextBuffer* out) {
+    PrStringView method = httpSharedRequestMethod(desc);
     prTextBufferAppend(out, method);
     prTextBufferAppendChar(out, ' ');
     PrStringView path = prUrlPath(url);
@@ -947,10 +929,7 @@ PrStatus serializeRequest(const PrHttpRequestDesc* desc, const PrUrl* url, PrTex
     prTextBufferAppend(out, "\r\n");
     for (uint32_t i = 0; i < desc->headerCount; ++i) {
         const PrHttpHeader& field = desc->headers[i];
-        if (!isToken(field.name) || !isFieldValue(field.value))
-            return PrStatus_InvalidData;
-        if (prAsciiEqualsFold(field.name, "host") || prAsciiEqualsFold(field.name, "content-length") ||
-                prAsciiEqualsFold(field.name, "transfer-encoding") || prAsciiEqualsFold(field.name, "connection"))
+        if (httpSharedFieldIsFraming(field.name))
             continue;
         prTextBufferAppend(out, field.name);
         prTextBufferAppend(out, ": ");
@@ -964,7 +943,6 @@ PrStatus serializeRequest(const PrHttpRequestDesc* desc, const PrUrl* url, PrTex
     }
     prTextBufferAppend(out, "\r\n");
     prTextBufferAppend(out, PrStringView{reinterpret_cast<const char*>(desc->body.data), uint32_t(desc->body.size)});
-    return PrStatus_Ok;
 }
 
 // Source functions
@@ -1052,22 +1030,10 @@ PrStringView exchangeProtocol(const PrHttpExchange*) {
 PrStatus createExchange(PrHttp* base, const PrHttpRequestDesc* desc, PrHttpExchange* PR_NULLABLE* PR_NONNULL out) {
     BuiltinHttp* http = static_cast<BuiltinHttp*>(base);
     PrUrl* url = nullptr;
-    if (prUrlCreate(desc->url, nullptr, PrCharset_Utf8, &url) != PrStatus_Ok)
-        return PrStatus_InvalidData;
-    PrStringView scheme = prUrlScheme(url);
-    bool secure = scheme == "https";
-    if (!secure && scheme != "http") {
-        prUrlDestroy(url);
-        return PrStatus_NotSupported;
-    }
-    PrTextBuffer request{};
-    PrStatus status = serializeRequest(desc, url, &request);
+    PrStatus status = httpSharedRequestCheck(desc, &url);
+    if (url == nullptr)
+        return status;
     PrStringView host = prUrlHost(url);
-    if (status != PrStatus_Ok || host.size == 0) {
-        prTextBufferReset(&request);
-        prUrlDestroy(url);
-        return PrStatus_InvalidData;
-    }
     Exchange* exchange = allocZeroed<Exchange>();
     exchange->destroyFn = destroyExchange;
     exchange->statusFn = exchangeStatus;
@@ -1079,10 +1045,9 @@ PrStatus createExchange(PrHttp* base, const PrHttpRequestDesc* desc, PrHttpExcha
     exchange->http = http;
     exchange->event = desc->event;
     exchange->context = desc->context;
-    exchange->secure = secure;
+    exchange->secure = prUrlScheme(url) == "https";
     exchange->head = desc->method == "HEAD";
-    int32_t port = prUrlPort(url);
-    exchange->port = uint16_t(port >= 0 ? port : secure ? 443 : 80);
+    exchange->port = httpSharedUrlPort(url);
     // An IPv6 address is serialized in brackets, which a connection does not take.
     if (host.size > 2 && host.data[0] == '[')
         host = prStringSlice(host, 1, host.size - 2);
@@ -1097,14 +1062,9 @@ PrStatus createExchange(PrHttp* base, const PrHttpRequestDesc* desc, PrHttpExcha
             break;
         }
     }
-    PrTextBuffer origin{};
-    prTextBufferAppend(&origin, scheme);
-    prTextBufferAppend(&origin, "://");
-    prTextBufferAppend(&origin, prUrlHost(url));
-    prTextBufferAppendChar(&origin, ':');
-    prTextBufferAppendU64(&origin, exchange->port, 10);
-    exchange->origin = prTextBufferCopy(&origin);
-    prTextBufferReset(&origin);
+    exchange->origin = prUrlOrigin(url);
+    PrTextBuffer request{};
+    serializeRequest(desc, url, &request);
     exchange->request = prTextBufferCopy(&request);
     prTextBufferReset(&request);
     prUrlDestroy(url);

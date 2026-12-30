@@ -7,12 +7,18 @@ target_link_libraries(pr_dns PUBLIC prax::core PRIVATE prax::core_cpp)
 # Code shared by resolvers that exchange DNS messages: building queries and parsing answer records.
 pr_backend_shared(dns message SOURCES backends/shared/src/dns_shared_message.cpp LINK prax::dns)
 
+# Code shared by resolvers whose system call blocks until the answer: the threads that make the calls.
+pr_backend_shared(dns blocking SOURCES backends/shared/src/dns_shared_blocking.cpp
+    LINK prax::dns prax::dns_message prax::net)
+
+pr_backend(dns android SHARED message blocking INCLUDE backends/android/include
+    SOURCES backends/android/src/dns_android.cpp LINK PUBLIC prax::net PRIVATE android)
 pr_backend(dns apple SHARED message INCLUDE backends/apple/include SOURCES backends/apple/src/dns_apple.cpp
     LINK PUBLIC prax::net)
 pr_backend(dns windows SHARED message INCLUDE backends/windows/include SOURCES backends/windows/src/dns_windows.cpp
     LINK PUBLIC prax::net PRIVATE dnsapi)
-pr_backend(dns posix SHARED message INCLUDE backends/posix/include SOURCES backends/posix/src/dns_posix.cpp
-    LINK PUBLIC prax::net)
+pr_backend(dns posix SHARED message blocking INCLUDE backends/posix/include
+    SOURCES backends/posix/src/dns_posix.cpp LINK PUBLIC prax::net)
 if (TARGET pr_dns_posix AND PR_POSIX_RESOLVER_LIBRARY)
     target_link_libraries(pr_dns_posix PRIVATE ${PR_POSIX_RESOLVER_LIBRARY})
 endif()
