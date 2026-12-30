@@ -207,3 +207,16 @@ TEST_CASE("a media rule matches only in a document") {
     CssTestSheet sheet("@media all {}");
     CHECK(!prCssMediaRuleMatches(prCssMediaRuleQuery((sheet.object(0)))));
 }
+
+TEST_CASE("the interaction features follow the device's pointers, and any-pointer has every kind") {
+    TestEnvironment environment;
+    CHECK(environment.matches("(pointer: fine) and (hover) and (not (any-pointer: coarse))"));
+    CHECK(cssMediaEnvironmentSetPointers(&environment.media, PrAppPointers{.touchPoints = 5, .mouse = false}));
+    CHECK(environment.matches("(pointer: coarse) and (any-pointer: coarse) and (hover: none) and (any-hover: none)"));
+    CHECK_FALSE(environment.matches("(any-pointer: fine)"));
+    CHECK(cssMediaEnvironmentSetPointers(&environment.media, PrAppPointers{.touchPoints = 5, .mouse = true}));
+    CHECK(environment.matches("(pointer: fine) and (any-pointer: fine) and (any-pointer: coarse) and (hover)"));
+    CHECK_FALSE(cssMediaEnvironmentSetPointers(&environment.media, PrAppPointers{.touchPoints = 2, .mouse = true}));
+    CHECK(cssMediaEnvironmentSetPointers(&environment.media, PrAppPointers{.touchPoints = 0, .mouse = false}));
+    CHECK(environment.matches("(pointer: none) and (not (any-pointer)) and (hover: none)"));
+}

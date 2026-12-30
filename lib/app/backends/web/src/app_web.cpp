@@ -320,8 +320,8 @@ PrAppFrame frameNow(WebWindow* window) {
     PrAppDisplay display = prAppDisplayDefault();
     display.pixelRatio = float(emscripten_get_device_pixel_ratio());
     PrClockTime time = now();
-    // The page reports the user's preferences through its media queries.
-    double read[8] = {};
+    // The page reports the user's preferences, and the device's pointers, through its media queries.
+    double read[10] = {};
     prAppWebPreferences(read);
     PrAppUserPreferences preferences = prAppUserPreferencesDefault();
     preferences.colorScheme = PrAppColorScheme(read[0] != 0 ? PrAppColorScheme_Dark : PrAppColorScheme_Light);
@@ -335,6 +335,7 @@ PrAppFrame frameNow(WebWindow* window) {
         .extent = PrVec2{float(width), float(height)},
         .display = display,
         .preferences = preferences,
+        .pointers = {.touchPoints = uint8_t(read[8] < 255 ? read[8] : 255), .mouse = read[9] != 0},
         .titleBar = titleBarOf(window),
         .backdrop = window->backdrop,
     };

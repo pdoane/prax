@@ -124,6 +124,39 @@ PrAppEvent pointerEvent(AppLinuxWindow* window, PrAppEventKind kind, PrVec2 posi
     return event;
 }
 
+// The id that the program knows the first finger by.
+constexpr uint32_t kFirstFinger = kPrAppPointerMouse + 1;
+
+// Returns the event of `kind` of `finger`, whose button is down until it lifts.
+PrAppEvent fingerEvent(const AppLinuxFinger& finger, PrAppEventKind kind, PrClockTime time) {
+    bool down = kind == PrAppEventKind_PointerDown || kind == PrAppEventKind_PointerMove;
+    PrAppEvent event{};
+    event.kind = kind;
+    event.time = time;
+    event.modifiers = appLinuxKeyboardModifiers(finger.window->app->keyboard);
+    event.pointer.position = finger.position;
+    event.pointer.type = PrAppPointerType_Touch;
+    event.pointer.primary = finger.primary;
+    event.pointer.id = finger.id;
+    event.pointer.pressure = down ? 0.5f : 0.0f;
+    event.pointer.contactSize = finger.contactSize;
+    return event;
+}
+
+// Counts a press of `button` at `position`, which continues a multi-click if it is near the one before in time and
+// place. Returns the number of presses.
+uint32_t countPress(AppLinuxWindow* window, PrVec2 position, uint8_t button, PrClockTime time) {
+    PrVec2 offset = position - window->clickPoint;
+    bool near = offset.x * offset.x + offset.y * offset.y <= kLinuxDoubleClickDistance * kLinuxDoubleClickDistance;
+    bool continues = window->clicks != 0 && button == window->clickButton && near &&
+        !prClockTimeIsNone(window->clickTime) && time - window->clickTime <= kLinuxDoubleClickMilliseconds;
+    window->clicks = continues ? window->clicks + 1 : 1;
+    window->clickTime = time;
+    window->clickPoint = position;
+    window->clickButton = button;
+    return window->clicks;
+}
+
 // Returns true if the lock modifier `name` is on.
 bool lockOn(const AppLinuxKeyboard& keyboard, const char* name) {
     return keyboard.state != nullptr && xkb_state_mod_name_is_active(keyboard.state, name, XKB_STATE_MODS_LOCKED) > 0;
@@ -267,6 +300,7 @@ void appLinuxAppInit(AppLinux* app, const PrAppOptions* options, AppWindowFrameS
     app->windowModel = options->windowModel;
     app->lifecycle = PrAppLifecycle_Background;
     app->preferences = prAppUserPreferencesDefault();
+    app->pointers = prAppPointersDefault();
     app->frameState = frameState;
     appLinuxKeyboardInit(app->keyboard);
 }
@@ -284,6 +318,7 @@ void appLinuxAppReset(AppLinux* app) {
     appDataSourcesReset(app->sources);
     appLinuxKeyboardReset(app->keyboard);
     app->windows.reset();
+    app->fingers.reset();
     app->timers.reset();
     if (app->wakeFd >= 0)
         close(app->wakeFd);
@@ -719,16 +754,7 @@ void appLinuxPointer(AppLinuxWindow* window, PrAppEventKind kind, PrVec2 positio
             return;
     }
     if (kind == PrAppEventKind_PointerDown) {
-        PrVec2 offset = position - window->clickPoint;
-        bool near = offset.x * offset.x + offset.y * offset.y <= kLinuxDoubleClickDistance * kLinuxDoubleClickDistance;
-        if (window->clicks != 0 && button == window->clickButton && near && !prClockTimeIsNone(window->clickTime) &&
-                time - window->clickTime <= kLinuxDoubleClickMilliseconds)
-            ++window->clicks;
-        else
-            window->clicks = 1;
-        window->clickTime = time;
-        window->clickPoint = position;
-        window->clickButton = button;
+        countPress(window, position, button, time);
         if (button < kLinuxPointerButtons)
             window->buttons |= uint8_t(1u << button);
     } else if (kind == PrAppEventKind_PointerUp) {
@@ -770,6 +796,79 @@ void appLinuxPointerLeave(AppLinuxWindow* window, PrClockTime time) {
     window->pointerInside = false;
     window->leavePending = false;
     appLinuxDeliver(window, pointerEvent(window, PrAppEventKind_PointerLeave, window->pointer, 0, time));
+}
+
+void appLinuxSetPointers(AppLinux* app, PrAppPointers pointers) {
+    if (app->pointers == pointers)
+        return;
+    app->pointers = pointers;
+    for (AppLinuxWindow* window : app->windows)
+        window->requestFrameFn(window);
+}
+
+void appLinuxFingerDown(AppLinuxWindow* window, uint32_t number, PrVec2 position, bool titleBar, PrClockTime time) {
+    AppLinux* app = window->app;
+    bool primary = true;
+    for (const AppLinuxFinger& other : app->fingers)
+        primary = primary && !other.primary;
+    if (app->lastFinger < kFirstFinger - 1 || app->lastFinger == UINT32_MAX)
+        app->lastFinger = kFirstFinger - 1;
+    app->fingers.push(AppLinuxFinger{
+        .number = number,
+        .id = ++app->lastFinger,
+        .window = window,
+        .serial = window->serial,
+        .position = position,
+        .primary = primary,
+        .titleBar = titleBar,
+    });
+    if (titleBar)
+        return;
+    AppLinuxFinger finger = app->fingers.last();
+    if (!deliverChecked(window, fingerEvent(finger, PrAppEventKind_PointerEnter, time)))
+        return;
+    PrAppEvent event = fingerEvent(finger, PrAppEventKind_PointerDown, time);
+    event.pointer.clicks = countPress(window, position, 0, time);
+    appLinuxDeliver(window, event);
+}
+
+AppLinuxFinger* PR_NULLABLE appLinuxFingerOf(AppLinux* app, uint32_t number) {
+    for (uint32_t i = 0; i < app->fingers.count; ++i) {
+        AppLinuxFinger& finger = app->fingers.data[i];
+        if (finger.number != number)
+            continue;
+        if (isOpen(app, finger.window, finger.serial))
+            return &finger;
+        app->fingers.erase(i);
+        return nullptr;
+    }
+    return nullptr;
+}
+
+void appLinuxFingerMove(AppLinux* app, uint32_t number, PrVec2 position, PrClockTime time) {
+    AppLinuxFinger* finger = appLinuxFingerOf(app, number);
+    if (finger == nullptr)
+        return;
+    PrVec2 movement = position - finger->position;
+    finger->position = position;
+    if (finger->titleBar)
+        return;
+    PrAppEvent event = fingerEvent(*finger, PrAppEventKind_PointerMove, time);
+    event.pointer.movement = movement;
+    appLinuxDeliver(finger->window, event);
+}
+
+void appLinuxFingerUp(AppLinux* app, uint32_t number, bool canceled, PrClockTime time) {
+    AppLinuxFinger* found = appLinuxFingerOf(app, number);
+    if (found == nullptr)
+        return;
+    AppLinuxFinger finger = *found;
+    app->fingers.erase(uint32_t(found - app->fingers.data));
+    if (finger.titleBar)
+        return;
+    PrAppEventKind kind = canceled ? PrAppEventKind_PointerCancel : PrAppEventKind_PointerUp;
+    if (deliverChecked(finger.window, fingerEvent(finger, kind, time)))
+        appLinuxDeliver(finger.window, fingerEvent(finger, PrAppEventKind_PointerLeave, time));
 }
 
 void appLinuxScroll(AppLinuxWindow* window, PrVec2 delta, PrAppScrollUnit unit, PrClockTime time) {

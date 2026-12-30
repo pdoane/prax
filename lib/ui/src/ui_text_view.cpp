@@ -40,12 +40,17 @@ void select(PrTextView* view, uint32_t anchor, uint32_t caret, PrTextAffinity af
     prTextViewReveal(view);
 }
 
+// Follows a press, a drag or a release of the pointer. A finger places the caret as it lifts, since until then it may
+// scroll, and it selects by its taps alone.
 void pointerEvent(PrUi* ui, PrTextView* view, TextViewState& state, const PrAppEvent& e) {
-    if (e.kind == PrAppEventKind_PointerUp) {
+    bool finger = e.pointer.type == PrAppPointerType_Touch;
+    if (finger && e.kind != PrAppEventKind_PointerUp)
+        return;
+    if (e.kind == PrAppEventKind_PointerCancel || (e.kind == PrAppEventKind_PointerUp && !finger)) {
         state.dragging = false;
         return;
     }
-    bool press = e.kind == PrAppEventKind_PointerDown;
+    bool press = finger || e.kind == PrAppEventKind_PointerDown;
     if ((press && e.pointer.button != 0) || (!press && !state.dragging))
         return;
     uint32_t at = 0;
@@ -67,7 +72,7 @@ void pointerEvent(PrUi* ui, PrTextView* view, TextViewState& state, const PrAppE
         prTextViewAddCaret(view, at, side);
         return;
     }
-    state.dragging = true;
+    state.dragging = !finger;
     if ((e.modifiers & PrAppModifierFlag_Shift) != 0) {
         uint32_t anchor = prTextEditViewPrimary(prTextViewEdit(view)).anchor;
         state.unit = PrTextUnit_Character;
@@ -130,7 +135,8 @@ void prUiTextView(PrUi* ui, const PrUiTextViewDesc* desc) {
         switch (e.kind) {
             case PrAppEventKind_PointerDown:
             case PrAppEventKind_PointerMove:
-            case PrAppEventKind_PointerUp: pointerEvent(ui, view, state, e); break;
+            case PrAppEventKind_PointerUp:
+            case PrAppEventKind_PointerCancel: pointerEvent(ui, view, state, e); break;
             case PrAppEventKind_Text:
                 if (!focused)
                     break;

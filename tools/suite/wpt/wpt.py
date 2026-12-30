@@ -108,8 +108,8 @@ CSS = os.path.join(WPT, "css")
 AREAS = {
     "accessibility": ("accname", "html-aam", "wai-aria", "core-aam"),
     "css": ("css", "web-animations", "scroll-animations", "compat", "resize-observer"),
-    "dom": ("dom", "domparsing", "selection", "shadow-dom", "uievents", "pointerevents", "input-events", "webidl",
-            "intersection-observer"),
+    "dom": ("dom", "domparsing", "selection", "shadow-dom", "uievents", "pointerevents", "touch-events",
+            "input-events", "webidl", "intersection-observer"),
     "encoding": ("encoding",),
     "html": ("html", "custom-elements", "focus", "inert", "quirks", "html-ruby-extensions", "png", "apng", "gif",
              "webstorage", "workers", "webmessaging", "requestidlecallback", "secure-contexts"),

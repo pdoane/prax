@@ -618,10 +618,14 @@ bool navigatorSendBeacon(void* PR_NULLABLE context, PrJsCall* call) {
     return prJsCallReturn(call, prJsBool(queued));
 }
 
-// maxTouchPoints (pointerevents4/#dom-navigator-maxtouchpoints): zero, since the window takes no touches.
+// maxTouchPoints (pointerevents4/#dom-navigator-maxtouchpoints).
 bool navigatorMaxTouchPoints(void* PR_NULLABLE context, PrJsCall* call) {
     (void)context;
-    return thisViewWindow(call, &kNavigatorClass) != nullptr && prJsCallReturn(call, prJsNumber(0));
+    PrHtmlWindow* window = thisViewWindow(call, &kNavigatorClass);
+    if (window == nullptr)
+        return false;
+    PrHtmlPage* page = prHtmlWindowPage(window);
+    return prJsCallReturn(call, prJsNumber(page != nullptr ? double(prHtmlPagePointers(page).touchPoints) : 0));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

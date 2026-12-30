@@ -5,6 +5,7 @@
 #pragma once
 
 #include "pr/app_display.h"
+#include "pr/app_pointers.h"
 #include "pr/app_user_preferences.h"
 #include "pr/audio_mixer.h"
 #include "pr/byte_view.h"
@@ -470,6 +471,13 @@ void prHtmlPageSetDisplay(PrHtmlPage* page, const PrAppDisplay* display);
 // them, below any override that script makes. The page's frames take the same preferences, except the preferred color
 // scheme, which is the scheme that a frame's iframe element uses (css-color-adjust-1/#color-scheme-page).
 void prHtmlPageSetUserPreferences(PrHtmlPage* page, const PrAppUserPreferences* preferences);
+
+// Sets the pointers that the device has, which are prAppPointersDefault until a host sets them. The interaction media
+// features and navigator.maxTouchPoints follow them. The page's frames take the same.
+void prHtmlPageSetPointers(PrHtmlPage* page, PrAppPointers pointers);
+
+// Returns the pointers that the host set.
+PrAppPointers prHtmlPagePointers(const PrHtmlPage* page);
 
 // Sets the user's preferred languages: canonical locale identifiers, most preferred first, joined by commas, as
 // prLocaleIdListCanonicalize gives them. The page keeps a copy, and its frames take the same languages. Until a host

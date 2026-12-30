@@ -659,7 +659,8 @@ struct Area {
 Area area(PrKit& kit, PrLayoutNode parent, Part partId) {
     Area a{};
     a.node = part(kit, parent, 0, partId);
-    bool disabled = kitSetFlags(kit, a.node, PrUiFlag_Pressable);
+    PrUiFlags drags = partId == Part_Strip ? PrUiFlag_TouchDragX : PrUiFlag_TouchDrag;
+    bool disabled = kitSetFlags(kit, a.node, PrUiFlag_Pressable | drags);
     a.fill = prLayoutTreeFrameReplaced(kit.tree, a.node, 0, kitStyle(kit, FillBox{}));
     if (disabled)
         return a;

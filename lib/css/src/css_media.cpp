@@ -244,7 +244,8 @@ CssTruth compare(CssMediaValue held, CssMediaValue given, Order order) {
     if (held.keyword == PrCssKeyword_Unknown && prF64IsNan(held.number))
         return CssTruth_Unknown;
     if (held.keyword != PrCssKeyword_Unknown || given.keyword != PrCssKeyword_Unknown)
-        return cssTruthOf((order & Order_Equal) != 0 && held.keyword == given.keyword);
+        return cssTruthOf((order & Order_Equal) != 0 && (held.keyword == given.keyword ||
+            (held.also != PrCssKeyword_Unknown && held.also == given.keyword)));
     Order found = 0;
     if (held.number < given.number)
         found = Order_Less;
@@ -655,6 +656,26 @@ bool cssMediaEnvironmentSetUserPreferences(CssMediaEnvironment* environment, con
         changed = true;
     }
     return changed;
+}
+
+bool cssMediaEnvironmentSetPointers(CssMediaEnvironment* environment, PrAppPointers pointers) {
+    bool touch = pointers.touchPoints != 0;
+    PrCssKeyword pointer = PrCssKeyword_None;
+    if (pointers.mouse)
+        pointer = PrCssKeyword_Fine;
+    else if (touch)
+        pointer = PrCssKeyword_Coarse;
+    PrCssKeyword also = pointers.mouse && touch ? PrCssKeyword_Coarse : PrCssKeyword_Unknown;
+    PrCssKeyword hover = pointers.mouse ? PrCssKeyword_Hover : PrCssKeyword_None;
+    CssMediaValue* any = valueOf(environment, PrCssDescriptor_MediaAnyPointer);
+    if (any->keyword == pointer && any->also == also)
+        return false;
+    *any = mediaKeyword(pointer);
+    any->also = also;
+    *valueOf(environment, PrCssDescriptor_MediaPointer) = mediaKeyword(pointer);
+    *valueOf(environment, PrCssDescriptor_MediaHover) = mediaKeyword(hover);
+    *valueOf(environment, PrCssDescriptor_MediaAnyHover) = mediaKeyword(hover);
+    return true;
 }
 
 void cssMediaEnvironmentSetType(CssMediaEnvironment* environment, PrCssMediaType type) {

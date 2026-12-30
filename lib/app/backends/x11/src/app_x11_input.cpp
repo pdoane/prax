@@ -3,6 +3,8 @@
 
 #include "app/backends/x11/src/app_x11_input.h"
 
+#include "pr/string_ops.h"
+
 #include "app/backends/x11/src/app_x11_data.h"
 #include "app/backends/x11/src/app_x11_display.h"
 #include "app/backends/x11/src/app_x11_window.h"
@@ -264,7 +266,9 @@ void applyPointerMode(X11Window* window) {
 
 // Handles a press of the primary button in a custom title bar's region, and returns true if the region takes it: a drag
 // moves the window, and a double click of it maximizes or restores the window, and a button acts on its release.
-bool titleBarPress(X11Window* window, PrVec2 point, const xcb_button_press_event_t* event) {
+// `touch` is the finger that pressed, or null for the pointer.
+bool titleBarPress(X11Window* window, PrVec2 point, PrVec2 root, uint8_t button,
+        const xcb_input_touch_begin_event_t* PR_NULLABLE touch) {
     X11App* app = appOf(window);
     if (window->decoration != PrAppWindowDecoration_Custom || window->fullscreen)
         return false;
@@ -284,10 +288,15 @@ bool titleBarPress(X11Window* window, PrVec2 point, const xcb_button_press_event
         x11SetState(window, window->maximized ? PrAppWindowState_Normal : PrAppWindowState_Maximized);
         return true;
     }
-    // The window manager moves the window once the press's implicit grab ends.
-    xcb_ungrab_pointer(app->connection, XCB_CURRENT_TIME);
-    x11SendRootMessage(app, window->window, app->atoms[X11Atom_NetWmMoveResize], uint32_t(event->root_x),
-        uint32_t(event->root_y), kMoveResizeMove, event->detail, kSourceApplication);
+    // The window manager moves the window by the pointer, once the press's implicit grab ends. A finger moves the
+    // pointer once this window refuses its touch.
+    if (touch != nullptr)
+        xcb_input_xi_allow_events(app->connection, XCB_CURRENT_TIME, touch->deviceid, XCB_INPUT_EVENT_MODE_REJECT_TOUCH,
+            touch->detail, touch->event);
+    else
+        xcb_ungrab_pointer(app->connection, XCB_CURRENT_TIME);
+    x11SendRootMessage(app, window->window, app->atoms[X11Atom_NetWmMoveResize], uint32_t(root.x),
+        uint32_t(root.y), kMoveResizeMove, button, kSourceApplication);
     xcb_flush(app->connection);
     return true;
 }
@@ -319,6 +328,20 @@ bool titleBarRelease(X11Window* window, PrVec2 point) {
     }
     return true;
 }
+
+// Brings the modal dialog that blocks `window` forward, as a press on the window does.
+void showBlockingDialog(X11App* app, X11Window* window) {
+    for (uint32_t i = 0; i < app->windows.count; ++i) {
+        X11Window* dialog = static_cast<X11Window*>(app->windows.data[i]);
+        if (dialog->modal && dialog->shown && dialog->parent == window) {
+            prAppWindowFocus(dialog);
+            break;
+        }
+    }
+}
+
+// The fingers that a touch screen is taken to track where it does not say.
+constexpr uint8_t kTouchPoints = 10;
 
 double valueOf(xcb_input_fp3232_t value) {
     return double(value.integral) + double(value.frac) / 4294967296.0;
@@ -353,6 +376,82 @@ void readScrollAxes(X11App* app) {
         }
     }
     free(reply);
+}
+
+// Reads the pointers that the device has from its slave devices, whose classes say what each reports: a direct touch
+// class is a touch screen's, and a touchpad's is dependent. The server's own test device is no mouse.
+void readPointers(X11App* app) {
+    xcb_input_xi_query_device_reply_t* reply = xcb_input_xi_query_device_reply(app->connection,
+        xcb_input_xi_query_device(app->connection, XCB_INPUT_DEVICE_ALL), nullptr);
+    if (reply == nullptr)
+        return;
+    PrAppPointers pointers{};
+    xcb_input_xi_device_info_iterator_t devices = xcb_input_xi_query_device_infos_iterator(reply);
+    for (; devices.rem != 0; xcb_input_xi_device_info_next(&devices)) {
+        const xcb_input_xi_device_info_t* device = devices.data;
+        if (device->type != XCB_INPUT_DEVICE_TYPE_SLAVE_POINTER)
+            continue;
+        uint8_t direct = 0;
+        xcb_input_device_class_iterator_t classes = xcb_input_xi_device_info_classes_iterator(device);
+        for (; classes.rem != 0; xcb_input_device_class_next(&classes)) {
+            const xcb_input_touch_class_t* touch = reinterpret_cast<const xcb_input_touch_class_t*>(classes.data);
+            // No limit is a zero.
+            if (classes.data->type == XCB_INPUT_DEVICE_CLASS_TYPE_TOUCH && touch->mode == XCB_INPUT_TOUCH_MODE_DIRECT)
+                direct = touch->num_touches != 0 ? touch->num_touches : kTouchPoints;
+        }
+        if (direct > pointers.touchPoints)
+            pointers.touchPoints = direct;
+        PrStringView name{
+            xcb_input_xi_device_info_name(device),
+            uint32_t(xcb_input_xi_device_info_name_length(device)),
+        };
+        if (direct == 0 && !prStringEndsWith(name, "XTEST pointer"))
+            pointers.mouse = true;
+    }
+    free(reply);
+    appLinuxSetPointers(app, pointers);
+}
+
+// Handles a finger's event. The server gives the program the fingers of a window that selects them, and presses no
+// button for them there.
+void touchEvent(X11App* app, const xcb_input_touch_begin_event_t* event) {
+    PrClockTime now = appLinuxNow();
+    PrVec2 point{
+        float(double(event->event_x) / 65536) / app->scale,
+        float(double(event->event_y) / 65536) / app->scale,
+    };
+    if (event->event_type == XCB_INPUT_TOUCH_UPDATE) {
+        appLinuxFingerMove(app, event->detail, point, now);
+        return;
+    }
+    if (event->event_type == XCB_INPUT_TOUCH_END) {
+        AppLinuxFinger* finger = appLinuxFingerOf(app, event->detail);
+        if (finger == nullptr)
+            return;
+        X11Window* window = static_cast<X11Window*>(finger->window);
+        bool titleBar = finger->titleBar;
+        if (!titleBar)
+            finger->position = point;
+        appLinuxFingerUp(app, event->detail, false, now);
+        if (titleBar)
+            titleBarRelease(window, point);
+        return;
+    }
+    X11Window* window = x11WindowOf(app, event->event);
+    if (window == nullptr)
+        return;
+    if (window->blocked) {
+        showBlockingDialog(app, window);
+        return;
+    }
+    uint64_t serial = window->serial;
+    closePopups(app, window);
+    if (!appLinuxWindowIsOpen(app, window, serial))
+        return;
+    PrVec2 root{float(event->root_x >> 16), float(event->root_y >> 16)};
+    bool titleBar = titleBarPress(window, point, root, 1, event);
+    if (appLinuxWindowIsOpen(app, window, serial))
+        appLinuxFingerDown(window, event->detail, point, titleBar, now);
 }
 
 // The core event of an XInput2 button or motion event, which the core events' handling takes.
@@ -412,7 +511,7 @@ void x11PointerStart(X11App* app) {
         return;
     xcb_input_xi_query_version_reply_t* version = xcb_input_xi_query_version_reply(app->connection,
         xcb_input_xi_query_version(app->connection, 2, 2), nullptr);
-    // Smooth scrolling came with XInput 2.2.
+    // Smooth scrolling came with XInput 2.1, and touch with 2.2.
     app->xinput = version != nullptr &&
         (version->major_version > 2 || (version->major_version == 2 && version->minor_version >= 2));
     free(version);
@@ -420,6 +519,15 @@ void x11PointerStart(X11App* app) {
         return;
     app->xinputOpcode = extension->major_opcode;
     readScrollAxes(app);
+    // The root reports the devices that come and go.
+    struct {
+        xcb_input_event_mask_t head;
+        uint32_t mask;
+    } selection{
+        .head = {.deviceid = XCB_INPUT_DEVICE_ALL, .mask_len = 1}, .mask = XCB_INPUT_XI_EVENT_MASK_HIERARCHY,
+    };
+    xcb_input_xi_select_events(app->connection, app->screen->root, 1, &selection.head);
+    readPointers(app);
 }
 
 void x11SelectPointer(X11App* app, xcb_window_t window) {
@@ -431,7 +539,9 @@ void x11SelectPointer(X11App* app, xcb_window_t window) {
     } selection{
         .head = {.deviceid = XCB_INPUT_DEVICE_ALL_MASTER, .mask_len = 1},
             .mask = XCB_INPUT_XI_EVENT_MASK_BUTTON_PRESS | XCB_INPUT_XI_EVENT_MASK_BUTTON_RELEASE |
-            XCB_INPUT_XI_EVENT_MASK_MOTION | XCB_INPUT_XI_EVENT_MASK_DEVICE_CHANGED,
+            XCB_INPUT_XI_EVENT_MASK_MOTION | XCB_INPUT_XI_EVENT_MASK_DEVICE_CHANGED |
+            XCB_INPUT_XI_EVENT_MASK_TOUCH_BEGIN | XCB_INPUT_XI_EVENT_MASK_TOUCH_UPDATE |
+            XCB_INPUT_XI_EVENT_MASK_TOUCH_END,
     };
     xcb_input_xi_select_events(app->connection, window, 1, &selection.head);
 }
@@ -456,6 +566,14 @@ void x11InputEvent(X11App* app, const xcb_ge_generic_event_t* event) {
             x11MotionEvent(app, reinterpret_cast<const xcb_motion_notify_event_t*>(&core));
             break;
         }
+        case XCB_INPUT_TOUCH_BEGIN:
+        case XCB_INPUT_TOUCH_UPDATE:
+        case XCB_INPUT_TOUCH_END:
+            touchEvent(app, reinterpret_cast<const xcb_input_touch_begin_event_t*>(event));
+            break;
+        case XCB_INPUT_HIERARCHY:
+            readPointers(app);
+            break;
         case XCB_INPUT_DEVICE_CHANGED:
             readScrollAxes(app);
             break;
@@ -534,14 +652,8 @@ void x11ButtonEvent(X11App* app, const xcb_button_press_event_t* event, bool pre
     if (window == nullptr)
         return;
     if (window->blocked) {
-        // A press on a window that a modal dialog blocks brings the dialog forward.
-        for (uint32_t i = 0; pressed && i < app->windows.count; ++i) {
-            X11Window* dialog = static_cast<X11Window*>(app->windows.data[i]);
-            if (dialog->modal && dialog->shown && dialog->parent == window) {
-                prAppWindowFocus(dialog);
-                break;
-            }
-        }
+        if (pressed)
+            showBlockingDialog(app, window);
         return;
     }
     PrClockTime now = appLinuxNow();
@@ -577,7 +689,8 @@ void x11ButtonEvent(X11App* app, const xcb_button_press_event_t* event, bool pre
         case 9: button = 4; break;
         default: return;
     }
-    if (button == 0 && pressed && titleBarPress(window, point, event))
+    if (button == 0 && pressed &&
+            titleBarPress(window, point, PrVec2{float(event->root_x), float(event->root_y)}, event->detail, nullptr))
         return;
     if (button == 0 && !pressed && titleBarRelease(window, point))
         return;

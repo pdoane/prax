@@ -439,6 +439,76 @@ TEST_CASE("a wheel event is a mouse event with deltas") {
     prDomEventRelease(prDomWheelEventAsEvent(event));
 }
 
+TEST_CASE("createEvent makes a TouchEvent whose lists are empty") {
+    PrDomEventKind kind = PrDomEventKind_Event;
+    REQUIRE(prDomEventKindFromInterface("TOUCHEVENT", &kind));
+    CHECK(kind == PrDomEventKind_Touch);
+    PrDomEvent* event = nullptr;
+    REQUIRE(prDomEventCreateUninitialized(kind, manualTime(0), &event) == PrStatus_Ok);
+    PrDomTouchEvent* touch = prDomTouchEventQuery(event);
+    REQUIRE(touch != nullptr);
+    CHECK(prDomUiEventQuery(event) != nullptr);
+    CHECK(prDomTouchListLength(prDomTouchEventTouches(touch)) == 0);
+    CHECK(prDomTouchListLength(prDomTouchEventTargetTouches(touch)) == 0);
+    CHECK(prDomTouchListLength(prDomTouchEventChangedTouches(touch)) == 0);
+    CHECK(prDomTouchListItem(prDomTouchEventTouches(touch), 0) == nullptr);
+    prDomEventRelease(event);
+}
+
+TEST_CASE("a touch's target is retargeted against each target that a dispatch gives its event") {
+    PrDomDocument* document = domDocumentCreate(DomDocumentKind_Html);
+    PrDomElement* host = domElementCreate(document, PrDomNamespace_Html, PrDomTag_Div, PrStringView{});
+    domInsert(document, host, nullptr);
+    PrDomShadowRootInit shadowInit = prDomShadowRootInitDefault(PrDomShadowRootMode_Closed);
+    PrDomShadowRoot* shadow = nullptr;
+    REQUIRE(domAttachShadow(host, &shadowInit, &shadow) == PrStatus_Ok);
+    PrDomElement* inner = domElementCreate(document, PrDomNamespace_Html, PrDomTag_Span, PrStringView{});
+    domInsert(shadow, inner, nullptr);
+
+    PrDomTouchInit touchInit = prDomTouchInitDefault(targetOf(inner), 7);
+    touchInit.clientX = 12;
+    PrDomTouch* touch = prDomTouchCreate(&touchInit);
+    PrDomTouchList* list = prDomTouchListCreate(&touch, 1);
+    prDomTouchRelease(touch);
+    PrDomTouchEventInit init = prDomTouchEventInitDefault();
+    init.ui.event = {true, true, true};
+    init.ui.event.timeStamp = manualTime(0);
+    init.modifiers = PrDomModifier_Shift;
+    init.touches = list;
+    init.changedTouches = list;
+    PrDomTouchEvent* event = prDomTouchEventCreate("touchstart", &init);
+    prDomTouchListRelease(list);
+    CHECK(prDomTouchEventModifiers(event) == PrDomModifier_Shift);
+    CHECK(prDomTouchListLength(prDomTouchEventTargetTouches(event)) == 0);
+    PrDomTouch* held = prDomTouchListItem(prDomTouchEventTouches(event), 0);
+    REQUIRE(held == touch);
+    CHECK(prDomTouchMembers(held).identifier == 7);
+    CHECK(prDomTouchMembers(held).clientX == 12);
+
+    // What each listener sees of the touch's target.
+    struct Seen {
+        PrDomTouch* touch;
+        PrDomEventTarget* target = nullptr;
+    } atInner{held}, atDocument{held};
+    auto record = [](void* context, PrDomEvent*) {
+        Seen* seen = static_cast<Seen*>(context);
+        seen->target = prDomTouchMembers(seen->touch).target;
+    };
+    PrDomEventListener innerListener = {record, &atInner, 1, nullptr, nullptr};
+    PrDomEventListener documentListener = {record, &atDocument, 2, nullptr, nullptr};
+    prDomEventTargetAddEventListener(targetOf(inner), "touchstart", &innerListener, nullptr);
+    prDomEventTargetAddEventListener(targetOf(document), "touchstart", &documentListener, nullptr);
+    prDomEventTargetDispatchEvent(targetOf(inner), prDomTouchEventAsEvent(event), nullptr);
+    CHECK(atInner.target == targetOf(inner));
+    CHECK(atDocument.target == targetOf(host));
+    // The dispatch leaves the touch as the outermost tree sees it.
+    CHECK(prDomTouchMembers(held).target == targetOf(host));
+    CHECK(prDomEventTarget(prDomTouchEventAsEvent(event)) == targetOf(host));
+
+    prDomEventRelease(prDomTouchEventAsEvent(event));
+    domNodeRelease(document);
+}
+
 TEST_CASE("an event in a shadow tree reaches the host retargeted, and past it only where composed") {
     PrDomDocument* document = domDocumentCreate(DomDocumentKind_Html);
     PrDomElement* host = domElementCreate(document, PrDomNamespace_Html, PrDomTag_Div, PrStringView{});

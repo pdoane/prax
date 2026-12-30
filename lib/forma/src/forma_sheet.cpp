@@ -59,6 +59,7 @@ PrLayoutNode prFormaSheet(PrUiBuilder* builder, PrLayoutNode parent, PrFormaShee
         PrVec2 extent{};
         prUiExtent(context, e.node(), PrUiAxisFlag_Y, &extent);
         PrUiDrag drag{};
+        e.touchDrags(PrUiFlag_TouchDragY);
         bool dragging = e.dragged(&drag) && drag.moved && !drag.cancelled;
         float reach = dragging && drag.position.y > drag.origin.y ? drag.position.y - drag.origin.y : 0;
         bool holding = dragging && !drag.released;

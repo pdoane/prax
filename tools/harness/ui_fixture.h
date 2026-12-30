@@ -184,6 +184,33 @@ struct UiFixture {
         });
         up(x, y, button);
     }
+    // Queues an event of the finger `id`, the first of which is primary.
+    void finger(PrAppEventKind kind, float x, float y, uint32_t id = 0) {
+        push(PrAppEvent{
+            .kind = kind,
+            .pointer = {
+                .position = PrVec2{x, y},
+                .type = PrAppPointerType_Touch,
+                .primary = id == 0,
+                .clicks = kind == PrAppEventKind_PointerDown ? 1u : 0u,
+                .id = id,
+            },
+        });
+    }
+    void tap(float x, float y) {
+        finger(PrAppEventKind_PointerDown, x, y);
+        finger(PrAppEventKind_PointerUp, x, y);
+    }
+    // Moves a finger from `from` to `to` in `steps` frames of `delta` ms, with the finger down at the end of it.
+    void swipe(PrVec2 from, PrVec2 to, int steps = 10, double delta = 10) {
+        finger(PrAppEventKind_PointerDown, from.x, from.y);
+        frame(delta);
+        for (int i = 1; i <= steps; ++i) {
+            float t = float(i) / float(steps);
+            finger(PrAppEventKind_PointerMove, from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+            frame(delta);
+        }
+    }
     void key(PrAppKey key, PrAppModifierFlags modifiers = 0) {
         push(PrAppEvent{.kind = PrAppEventKind_KeyDown, .modifiers = modifiers, .keyboard = {.key = key}});
         push(PrAppEvent{.kind = PrAppEventKind_KeyUp, .modifiers = modifiers, .keyboard = {.key = key}});

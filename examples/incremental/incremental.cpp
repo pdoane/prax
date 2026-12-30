@@ -546,6 +546,7 @@ struct Stream {
     PrDrawList* recorded = nullptr; // the page as the last frame recorded it, frozen
     PrAppDisplay display = prAppDisplayDefault();
     PrAppUserPreferences preferences = prAppUserPreferencesDefault();
+    PrAppPointers pointers = prAppPointersDefault();
 };
 
 // Returns the rate at which `bytes` arrive in kImageSeconds.
@@ -1010,6 +1011,7 @@ void advance(Stream& s, double delta) {
     }
     prHtmlViewSetDisplay(s.view, &s.display);
     prHtmlViewSetUserPreferences(s.view, &s.preferences);
+    prHtmlViewSetPointers(s.view, s.pointers);
     prHtmlViewSetViewport(s.view, PrVec2{s.pane.right - s.pane.left, s.pane.bottom - s.pane.top});
     PrHtmlWindow* window = prHtmlPageWindow(s.page);
     if (s.scrollBy != 0) {
@@ -1314,6 +1316,7 @@ bool openGpu(Example& e) {
 void beginFrame(Example& e, const PrAppFrame* f) {
     e.stream.display = f->display;
     e.stream.preferences = f->preferences;
+    e.stream.pointers = f->pointers;
     advance(e.stream, f->delta);
 }
 

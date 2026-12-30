@@ -190,6 +190,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
         prHtmlViewSetViewport(e.pageView, extent);
     prHtmlViewSetDisplay(e.pageView, &f->display);
     prHtmlViewSetUserPreferences(e.pageView, &f->preferences);
+    prHtmlViewSetPointers(e.pageView, f->pointers);
     prDomAgentRun(e.agent, kPageBudget);
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(e.ui, &desc, build, &e);

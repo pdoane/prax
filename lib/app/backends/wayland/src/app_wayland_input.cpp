@@ -297,6 +297,85 @@ constexpr wl_pointer_listener kPointerListener = {
     .axis_relative_direction = pointerAxisRelativeDirection,
 };
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Touch
+
+// The fingers that a touch screen is taken to track, since the protocol does not say.
+constexpr uint8_t kTouchPoints = 10;
+
+void touchDown(void* data, wl_touch*, uint32_t serial, uint32_t, wl_surface* surface, int32_t id, wl_fixed_t x,
+        wl_fixed_t y) {
+    WaylandApp* app = static_cast<WaylandApp*>(data);
+    app->inputSerial = serial;
+    app->pressSerial = serial;
+    app->pressTime = appLinuxNow();
+    WaylandWindow* window = waylandWindowOf(app, surface);
+    if (window == nullptr || window->blocked)
+        return;
+    uint64_t serialOfWindow = window->serial;
+    waylandClosePopups(app, window);
+    if (!appLinuxWindowIsOpen(app, window, serialOfWindow))
+        return;
+    PrVec2 point = pointOf(x, y);
+    bool titleBar = titleBarPress(app, window, point, serial);
+    if (appLinuxWindowIsOpen(app, window, serialOfWindow))
+        appLinuxFingerDown(window, uint32_t(id), point, titleBar, appLinuxNow());
+}
+
+void touchUp(void* data, wl_touch*, uint32_t serial, uint32_t, int32_t id) {
+    WaylandApp* app = static_cast<WaylandApp*>(data);
+    app->inputSerial = serial;
+    AppLinuxFinger* finger = appLinuxFingerOf(app, uint32_t(id));
+    if (finger == nullptr)
+        return;
+    WaylandWindow* window = static_cast<WaylandWindow*>(finger->window);
+    PrVec2 point = finger->position;
+    bool titleBar = finger->titleBar;
+    appLinuxFingerUp(app, uint32_t(id), false, appLinuxNow());
+    if (titleBar)
+        titleBarRelease(window, point);
+}
+
+void touchMotion(void* data, wl_touch*, uint32_t, int32_t id, wl_fixed_t x, wl_fixed_t y) {
+    appLinuxFingerMove(static_cast<WaylandApp*>(data), uint32_t(id), pointOf(x, y), appLinuxNow());
+}
+
+void touchFrame(void*, wl_touch*) {
+}
+
+// Cancels the fingers that are down, whose touches the compositor or a touch screen that is gone no longer reports.
+void cancelFingers(WaylandApp* app) {
+    while (app->fingers.count != 0) {
+        AppLinuxFinger finger = app->fingers.last();
+        if (finger.titleBar && appLinuxWindowIsOpen(app, finger.window, finger.serial))
+            static_cast<WaylandWindow*>(finger.window)->pressedRegion = PrAppTitleBarRegionKind_Client;
+        appLinuxFingerUp(app, finger.number, true, appLinuxNow());
+    }
+}
+
+void touchCancel(void* data, wl_touch*) {
+    cancelFingers(static_cast<WaylandApp*>(data));
+}
+
+void touchShape(void* data, wl_touch*, int32_t id, wl_fixed_t major, wl_fixed_t minor) {
+    AppLinuxFinger* finger = appLinuxFingerOf(static_cast<WaylandApp*>(data), uint32_t(id));
+    if (finger != nullptr)
+        finger->contactSize = pointOf(minor, major);
+}
+
+void touchOrientation(void*, wl_touch*, int32_t, wl_fixed_t) {
+}
+
+constexpr wl_touch_listener kTouchListener = {
+    .down = touchDown,
+    .up = touchUp,
+    .motion = touchMotion,
+    .frame = touchFrame,
+    .cancel = touchCancel,
+    .shape = touchShape,
+    .orientation = touchOrientation,
+};
+
 void relativeMotion(void* data, zwp_relative_pointer_v1*, uint32_t, uint32_t, wl_fixed_t dx, wl_fixed_t dy,
         wl_fixed_t rawDx, wl_fixed_t rawDy) {
     WaylandWindow* window = static_cast<WaylandWindow*>(data);
@@ -451,6 +530,16 @@ void waylandSeatCapabilities(WaylandApp* app, uint32_t capabilities) {
         app->seatPointer = nullptr;
         app->pointerWindow = nullptr;
     }
+    bool touch = (capabilities & WL_SEAT_CAPABILITY_TOUCH) != 0;
+    if (touch && app->seatTouch == nullptr) {
+        app->seatTouch = wl_seat_get_touch(app->seat);
+        wl_touch_add_listener(app->seatTouch, &kTouchListener, app);
+    } else if (!touch && app->seatTouch != nullptr) {
+        wl_touch_release(app->seatTouch);
+        app->seatTouch = nullptr;
+        cancelFingers(app);
+    }
+    appLinuxSetPointers(app, PrAppPointers{.touchPoints = touch ? kTouchPoints : uint8_t(0), .mouse = pointer});
     if (keyboard && app->seatKeyboard == nullptr) {
         app->seatKeyboard = wl_seat_get_keyboard(app->seat);
         wl_keyboard_add_listener(app->seatKeyboard, &kKeyboardListener, app);
@@ -466,6 +555,9 @@ void waylandInputReset(WaylandApp* app) {
     if (app->seatPointer != nullptr)
         wl_pointer_release(app->seatPointer);
     app->seatPointer = nullptr;
+    if (app->seatTouch != nullptr)
+        wl_touch_release(app->seatTouch);
+    app->seatTouch = nullptr;
     if (app->seatKeyboard != nullptr)
         wl_keyboard_release(app->seatKeyboard);
     app->seatKeyboard = nullptr;

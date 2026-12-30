@@ -954,7 +954,7 @@ PrLayoutNode numberField(PrKit& kit, PrLayoutNode parent, const PrKitNumber& num
     PR_ASSERT(number.value.at != nullptr);
     bool inRow = isRow(kit, parent);
     bool disabled = false;
-    PrUiFlags interest = editFlags(PrUiFlag_Pressable | PrUiFlag_Focusable, number.disabled);
+    PrUiFlags interest = editFlags(PrUiFlag_Pressable | PrUiFlag_Focusable | PrUiFlag_TouchDragX, number.disabled);
     PrLayoutNode node = control(kit, parent, number.key, interest, &disabled);
     PrSemanticNodeDesc spin = prSemanticNodeDescDefault(PrSemanticRole_SpinButton);
     spin.name = number.axis;
@@ -1213,7 +1213,7 @@ PrLayoutNode sliderControl(PrKit& kit, PrLayoutNode parent, const PrKitSlider& c
     bool inRow = isRow(kit, parent);
     bool disabled = false;
     PrLayoutNode node = control(kit, parent, content.key,
-        editFlags(PrUiFlag_Pressable | PrUiFlag_Focusable, content.disabled), &disabled);
+        editFlags(PrUiFlag_Pressable | PrUiFlag_Focusable | PrUiFlag_TouchDragX, content.disabled), &disabled);
     PrLayoutNode track = part(kit, node, 0, PartRecipe{.part = Part_SliderTrack});
     SliderState* state = static_cast<SliderState*>(prUiState(kit.ui, node, &kKitOwner, StateKey_Slider,
         sizeof(SliderState)));

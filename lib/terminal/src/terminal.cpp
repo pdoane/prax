@@ -1558,7 +1558,8 @@ void handleEvents(Terminal* terminal) {
         PrAppEvent event = events.events[i];
         PrAppModifierFlags modifiers = event.modifiers & PrAppModifierFlags(~PrAppModifierFlag_CapsLock);
         bool pointer = event.kind == PrAppEventKind_PointerDown || event.kind == PrAppEventKind_PointerUp ||
-            event.kind == PrAppEventKind_PointerMove || event.kind == PrAppEventKind_Scroll;
+            event.kind == PrAppEventKind_PointerCancel || event.kind == PrAppEventKind_PointerMove ||
+            event.kind == PrAppEventKind_Scroll;
         // Pointer positions are relative to the screen's first cell. Over the gutter, x is negative.
         PrVec2 position{};
         if (pointer && prAppEventPosition(&event, &position)) {
@@ -1654,7 +1655,9 @@ void handleEvents(Terminal* terminal) {
                 scrollToBottom(terminal);
                 continue;
             case PrAppEventKind_PointerDown:
-                prUiSetFocus(ui, node);
+                // A finger may be about to scroll, so it focuses the terminal once it lifts.
+                if (event.pointer.type != PrAppPointerType_Touch)
+                    prUiSetFocus(ui, node);
                 // The view handles clicks in the gutter. A click there selects the output of the command on that line.
                 if (event.pointer.position.x < 0) {
                     uint64_t line = cellAt(terminal, event.pointer.position).line;
@@ -1694,7 +1697,19 @@ void handleEvents(Terminal* terminal) {
                 terminal->hasPointer = !prVtermInputEvent(vterm, &event, &desc);
                 continue;
             }
+            case PrAppEventKind_PointerCancel:
+                // The program hears that the button is up, since it knows no cancellation.
+                if (terminal->selecting) {
+                    terminal->selecting = false;
+                    terminal->hasSelection = false;
+                    continue;
+                }
+                event.kind = PrAppEventKind_PointerUp;
+                prVtermInputEvent(vterm, &event, &desc);
+                continue;
             case PrAppEventKind_PointerUp:
+                if (event.pointer.type == PrAppPointerType_Touch)
+                    prUiSetFocus(ui, node);
                 if (terminal->selecting && event.pointer.button == 0) {
                     terminal->selecting = false;
                     // A click that did not move and did not select a word or line selects nothing. With the link

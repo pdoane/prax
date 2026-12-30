@@ -481,7 +481,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prGpuSwapChainWait(h.gpu.swapChain);
     prKitSetStudioPalette(h.kit, f->preferences.colorScheme);
-    h.conversation.setDisplay(f->display, f->preferences);
+    h.conversation.setDisplay(f->display, f->preferences, f->pointers);
     h.conversation.runTasks();
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(h.ui, &desc, build, &h);

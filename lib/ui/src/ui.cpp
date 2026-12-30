@@ -7,6 +7,7 @@
 #include "pr/alloc.h"
 #include "pr/app_data.h"
 #include "pr/app_keymap.h"
+#include "pr/app_pan.h"
 #include "pr/assert.h"
 #include "pr/count_of.h"
 #include "pr/hash.h"
@@ -396,6 +397,9 @@ struct UiButton {
     float reach;                    // the squared distance of the farthest the pointer has been from the origin
     PrAppModifierFlags modifiers;   // modifiers held at the press
     uint32_t presses;               // the presses of the sequence that the press ends, counting it
+    uint32_t clicks;                // those that the system counts, wherever they were
+    PrLayoutNode focus;             // the node that a finger's press focuses once it lifts, if `focuses`
+    bool focuses;
     bool dragging;
     bool released;                  // true if the current round ended the drag with a release
     bool cancelled;
@@ -700,6 +704,12 @@ struct Ui {
     PrLayoutScroller* scroller;
     RawArray<PrLayoutScrollLink> chain;
     const PrAppEvent* PR_NULLABLE wheelEvent;
+
+    // The fingers' pan (pr/app_pan.h), the links of its scrolls, from the node that the first finger touched outward,
+    // and where it touched, in px of the node's viewport.
+    PrAppPan* pan;
+    RawArray<PrLayoutScrollLink> panChain;
+    PrVec2 panPoint;
 
     // The compositor that each frame commits the tree to, which shows the scrollbars as their containers are active,
     // and the portals whose roots the last frame committed, by their viewports. Scratch: the scenes of a commit, their
@@ -1317,6 +1327,12 @@ bool isTransition(PrAppEventKind kind) {
         kind == PrAppEventKind_PointerCancel || kind == PrAppEventKind_KeyDown || kind == PrAppEventKind_Drop;
 }
 
+// Returns true if an event of `kind` is part of a pointer's press, or a move.
+bool isPress(PrAppEventKind kind) {
+    return kind == PrAppEventKind_PointerDown || kind == PrAppEventKind_PointerMove ||
+        kind == PrAppEventKind_PointerUp || kind == PrAppEventKind_PointerCancel;
+}
+
 // Keeps the point that the pointer of `b`'s drag passed at `time`, unless the event that moved it there has no time.
 void sampleDrag(UiButton& b, PrClockTime time, PrVec2 position) {
     if (prClockTimeIsNone(time))
@@ -1522,17 +1538,18 @@ void chainFrom(Ui* ui, PrLayoutNode node) {
     }
 }
 
-// Gives the wheel deltas, in px, to the scroll containers and wheel nodes from `node` outward, as the scroller does
+// Gives the wheel deltas, in px, to the scroll containers and wheel nodes of `chain`, as the scroller does
 // (prLayoutScrollerWheel). A wheel that turns by notches scrolls smoothly, from where the container is heading, so that
-// notches in quick succession add up. A trackpad's, which the system smooths itself, moves at once.
-void scroll(Ui* ui, PrLayoutNode node, PrVec2 delta, const PrAppEvent& event) {
-    chainFrom(ui, node);
+// notches in quick succession add up. A trackpad's, which the system smooths itself, moves at once. Returns true if any
+// moved.
+bool scroll(Ui* ui, const RawArray<PrLayoutScrollLink>& chain, PrVec2 delta, const PrAppEvent& event) {
     bool smooth = event.scroll.unit == PrAppScrollUnit_Line && !ui->preferences.reducedMotion;
     ui->wheelEvent = &event;
-    prLayoutScrollerWheel(ui->scroller, ui->chain.data, ui->chain.count, prLayoutVecFromPx(event.scroll.position),
-        prLayoutVecFromPx(delta), wheelPhaseOf(event.scroll.phase), smooth ? PrLayoutScrollerFlag_Smooth : 0,
-        event.time);
+    PrLayoutScrolled scrolled = prLayoutScrollerWheel(ui->scroller, chain.data, chain.count,
+        prLayoutVecFromPx(event.scroll.position), prLayoutVecFromPx(delta), wheelPhaseOf(event.scroll.phase),
+        smooth ? PrLayoutScrollerFlag_Smooth : 0, event.time);
     ui->wheelEvent = nullptr;
+    return scrolled.moved;
 }
 
 // Returns the node after `node` in the preorder of the committed tree, within the subtree of `scope`, wrapping to
@@ -1684,8 +1701,9 @@ bool rightToLeft(const Ui* ui, PrLayoutNode node) {
     return prLayoutFontStyleRecord(ui->tree, font).direction == PrTextDirection_Rtl;
 }
 
-// Scrolls `node` to `offset` as `behavior` says (prUiScrollTo).
+// Scrolls `node` to `offset` as `behavior` says (prUiScrollTo), which stops a coast.
 void scrollTo(Ui* ui, PrLayoutNode node, PrLayoutScrollVec offset, PrUiScrollBehavior behavior) {
+    prAppPanStop(ui->pan);
     bool smooth = behavior == PrUiScrollBehavior_Smooth && !ui->preferences.reducedMotion;
     prLayoutScrollerScrollTo(ui->scroller, PrLayoutScrollLink{.node = node}, offset, smooth, ui->time);
     ui->frameRequested = ui->frameRequested || smooth;
@@ -1835,6 +1853,7 @@ bool scrollByKey(Ui* ui, const PrAppEvent& e) {
     }
     if (!scrolls)
         return false;
+    prAppPanStop(ui->pan);
     chainFrom(ui, ui->focus != kPrLayoutNodeNone ? ui->focus : ui->hovered);
     bool smooth = !ui->preferences.reducedMotion;
     bool moved = prLayoutScrollerKey(ui->scroller, ui->chain.data, ui->chain.count, way, direction,
@@ -2459,8 +2478,130 @@ bool wheelHeld(const Ui* ui, PrLayoutNode node) {
     return held;
 }
 
+// Returns the ways that a finger on `node` may pan: along each axis that a node from it outward scrolls or takes the
+// wheel along, unless a node within that one drags along it (PrUiFlag_TouchDrag).
+PrAppPanFlags panFlagsAt(Ui* ui, PrLayoutNode node) {
+    if (wheelHeld(ui, node))
+        return 0;
+    PrAppPanFlags pans = 0;
+    PrAppPanFlags drags = 0;
+    for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = parentOf(ui, at)) {
+        if (takes(ui, at, PrUiFlag_TouchDragX))
+            drags |= PrAppPanFlag_X;
+        if (takes(ui, at, PrUiFlag_TouchDragY))
+            drags |= PrAppPanFlag_Y;
+        bool x = takes(ui, at, PrUiFlag_WheelX);
+        bool y = takes(ui, at, PrUiFlag_WheelY);
+        PrLayoutScrollInfo info{};
+        if (takes(ui, at, PrUiFlag_Scrollable) && prLayoutNodeScrollInfo(ui->tree, at, &info) && info.scrollContainer) {
+            x = x || ((info.userAxes & PrLayoutScrollFlag_X) != 0 && info.range.left < info.range.right);
+            y = y || ((info.userAxes & PrLayoutScrollFlag_Y) != 0 && info.range.top < info.range.bottom);
+        }
+        pans |= PrAppPanFlags((x ? PrAppPanFlag_X : 0) | (y ? PrAppPanFlag_Y : 0)) & PrAppPanFlags(~drags);
+    }
+    return pans;
+}
+
+// Scrolls by an event that the pan wrote, from the node that its first finger touched. Returns true if it moves nothing
+// though it has a distance to go, as at the end of what it scrolls.
+bool scrollByPan(Ui* ui, PrAppEvent event) {
+    event.scroll.position = ui->panPoint;
+    bool moved = scroll(ui, ui->panChain, event.scroll.delta, event);
+    PrLayoutVec delta = prLayoutVecFromPx(event.scroll.delta);
+    return !moved && (delta.x.raw != 0 || delta.y.raw != 0);
+}
+
+// Scrolls as far as the content coasts by the frame's time.
+void coast(Ui* ui, PrClockTime time) {
+    PrAppEvent event{};
+    if (prAppPanCoasts(ui->pan) && prAppPanCoast(ui->pan, time, &event) && scrollByPan(ui, event))
+        prAppPanStop(ui->pan);
+}
+
+// Takes the pointer from every node that holds it, without a release.
+void cancelPresses(Ui* ui, const PrAppEvent& e) {
+    ui->selection.dragging = false;
+    for (UiButton& button : ui->buttons) {
+        if (button.capture != kPrLayoutNodeNone)
+            deliver(ui, button.capture, e);
+        endDrag(button, false);
+        button.capture = kPrLayoutNodeNone;
+        button.focuses = false;
+    }
+    if (!ui->payload.external)
+        ui->payload = UiCarry{};
+}
+
+// Gives a pointer's event to the pan: a press once the hover shows what it is on, and any other before it moves the
+// hover. Returns true if the pan has it, so that nothing else does.
+bool panBy(Ui* ui, const PrAppEvent& raw) {
+    bool down = raw.kind == PrAppEventKind_PointerDown;
+    bool coasted = prAppPanCoasts(ui->pan);
+    // A finger on a scrollbar drags its thumb.
+    bool pans = down && !ui->scrollbar.over && !ui->scrollbar.dragging;
+    PrAppEvent scrolled{};
+    PrAppPanResult result = prAppPanEvent(ui->pan, &raw, pans ? panFlagsAt(ui, ui->hovered) : 0, &scrolled);
+    // A press that is not a finger's stops a coast too, and goes on to what it is on.
+    if (coasted && down)
+        prAppPanStop(ui->pan);
+    if (down && raw.pointer.type == PrAppPointerType_Touch) {
+        chainFrom(ui, ui->hovered);
+        ui->panChain.clear();
+        ui->panChain.append(ui->chain.data, ui->chain.count);
+        ui->panPoint = ui->pointer;
+    }
+    if (result == PrAppPanResult_Begin) {
+        PrAppEvent taken = raw;
+        taken.kind = PrAppEventKind_PointerCancel;
+        cancelPresses(ui, taken);
+        prAppEventSetPosition(&taken, ui->pointer);
+        leave(ui, ui->hovered, kPrLayoutNodeNone, taken);
+    }
+    if (result == PrAppPanResult_Begin || result == PrAppPanResult_Scroll)
+        scrollByPan(ui, scrolled);
+    if (result == PrAppPanResult_Content)
+        return false;
+    // A finger that scrolls hovers nothing.
+    ui->hasPointer = false;
+    ui->hovered = kPrLayoutNodeNone;
+    return true;
+}
+
+// Gives the press of a finger after the first to the pan. Returns true if the pan has it.
+bool joinPan(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
+    PrUiViewport over = viewport;
+    PrVec2 at = raw.pointer.position;
+    bool shown = viewportAt(ui, viewport, raw.pointer.position, &over, &at);
+    PrAppPanFlags flags = shown ? panFlagsAt(ui, hitAt(ui, over, at)) : PrAppPanFlags(0);
+    PrAppEvent scrolled{};
+    return prAppPanEvent(ui->pan, &raw, flags, &scrolled) != PrAppPanResult_Content;
+}
+
+// Delivers the event of a finger after the first to the node beneath it, whose events tell of it (prUiEvents). It
+// presses and hovers nothing.
+void routeFinger(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
+    PrUiViewport over = viewport;
+    PrVec2 at = raw.pointer.position;
+    if (!viewportAt(ui, viewport, raw.pointer.position, &over, &at))
+        return;
+    PrAppEvent e = raw;
+    prAppEventSetPosition(&e, at);
+    if (e.kind == PrAppEventKind_PointerMove)
+        deliverEvents(ui, hitAt(ui, over, at), e);
+    else
+        deliver(ui, hitAt(ui, over, at), e);
+}
+
 void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
     trackModifiers(ui, raw);
+    bool finger = isPress(raw.kind) && raw.pointer.type == PrAppPointerType_Touch;
+    if (isPress(raw.kind) && raw.kind != PrAppEventKind_PointerDown && panBy(ui, raw))
+        return;
+    if (finger && !raw.pointer.primary) {
+        if (raw.kind != PrAppEventKind_PointerDown || !joinPan(ui, viewport, raw))
+            routeFinger(ui, viewport, raw);
+        return;
+    }
     // The event that reaches the node under the pointer has its position in px of the viewport that shows the pointer.
     PrAppEvent e = raw;
     PrVec2 position{};
@@ -2482,6 +2623,8 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
         if (e.kind != PrAppEventKind_PointerLeave)
             leave(ui, left, ui->hovered, e);
     }
+    if (raw.kind == PrAppEventKind_PointerDown && panBy(ui, raw))
+        return;
     switch (e.kind) {
         case PrAppEventKind_PointerMove: {
             if (ui->scrollbar.dragging) {
@@ -2554,6 +2697,7 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
                 .position = ui->pointer,
                 .modifiers = e.modifiers,
                 .presses = presses,
+                .clicks = e.pointer.clicks,
                 .dragging = target != kPrLayoutNodeNone,
             };
             sampleDrag(b, raw.time, b.origin);
@@ -2562,9 +2706,16 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
             PrLayoutNode focus =
                 innermost(ui, ui->hovered, PrUiFlag_Focusable | PrUiFlag_PressFocus | PrUiFlag_KeepsFocus);
             bool keeps = focus != kPrLayoutNodeNone && (builtFlags(ui, focus) & PrUiFlag_KeepsFocus) != 0;
-            if (e.pointer.button == 0 && !keeps && (focus != kPrLayoutNodeNone || !besideModal(ui, ui->hovered)))
+            bool focuses =
+                e.pointer.button == 0 && !keeps && (focus != kPrLayoutNodeNone || !besideModal(ui, ui->hovered));
+            // A finger may be about to scroll, so its press focuses and selects once it lifts.
+            if (finger) {
+                b.focus = focus;
+                b.focuses = focuses;
+            } else if (focuses) {
                 ui->focus = focus;
-            if (e.pointer.button == 0)
+            }
+            if (e.pointer.button == 0 && !finger)
                 pressSelection(ui, target, e);
             deliver(ui, target != kPrLayoutNodeNone ? target : ui->hovered, e);
             break;
@@ -2580,6 +2731,14 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
             UiButton& b = ui->buttons[e.pointer.button];
             if (b.dragging)
                 moveDrag(b, raw.time, pressPosition(ui, b, viewport, raw.pointer.position));
+            if (finger && e.pointer.button == 0) {
+                if (b.focuses && (b.focus == kPrLayoutNodeNone || prLayoutNodeIsValid(ui->tree, b.focus)))
+                    ui->focus = b.focus;
+                b.focuses = false;
+                PrAppEvent press = e;
+                press.pointer.clicks = b.clicks;
+                pressSelection(ui, b.capture, press);
+            }
             if (e.pointer.button == 0)
                 ui->selection.dragging = false;
             bool carried = e.pointer.button == 0 && ui->payload.carried && !ui->payload.external;
@@ -2603,20 +2762,10 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
             leave(ui, released, ui->hovered, atPress(ui, b, viewport, raw));
             break;
         }
-        case PrAppEventKind_PointerCancel: {
+        case PrAppEventKind_PointerCancel:
             // The system took the pointer, as it does when it carries a drag, and no release follows.
-            ui->selection.dragging = false;
-            for (uint32_t b = 0; b < kUiButtons; ++b) {
-                UiButton& button = ui->buttons[b];
-                if (button.capture != kPrLayoutNodeNone)
-                    deliver(ui, button.capture, e);
-                endDrag(button, false);
-                button.capture = kPrLayoutNodeNone;
-            }
-            if (!ui->payload.external)
-                ui->payload = UiCarry{};
+            cancelPresses(ui, e);
             break;
-        }
         case PrAppEventKind_DragEnter:
         case PrAppEventKind_DragOver:
             carryExternal(ui, e.drag);
@@ -2660,8 +2809,12 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
             hoverScrollbar(ui);
             break;
         case PrAppEventKind_Scroll:
-            if (!wheelHeld(ui, ui->hovered))
-                scroll(ui, ui->hovered, prAppEventScrollPixels(&e, kPrAppScrollLineHeight), e);
+            // The user's wheel takes over from a coast.
+            prAppPanStop(ui->pan);
+            if (!wheelHeld(ui, ui->hovered)) {
+                chainFrom(ui, ui->hovered);
+                scroll(ui, ui->chain, prAppEventScrollPixels(&e, kPrAppScrollLineHeight), e);
+            }
             break;
         case PrAppEventKind_KeyDown:
             routeKey(ui, e);
@@ -4151,7 +4304,7 @@ PrAppOutput outputOf(const Ui* ui) {
     return PrAppOutput{
         .cursor = ui->cursor,
         .wantsFrame = ui->frameRequested || ui->laterRound || ui->scrolling || ui->unsettled || ui->tweening ||
-            ui->repeating || ui->nextActivations.count != 0 || ui->queue.count != 0 ||
+            ui->repeating || ui->nextActivations.count != 0 || ui->queue.count != 0 || prAppPanCoasts(ui->pan) ||
             prLayoutCompositorWantsFrame(ui->compositor),
         .settling = ui->laterRound || ui->unsettled || ui->nextActivations.count != 0 || ui->queue.count != 0,
         .hasTextInput = ui->hasTextInput,
@@ -4758,6 +4911,8 @@ PrUi* prUiCreate(const PrUiDesc* desc) {
         .took = tookLink,
     };
     ui->scroller = prLayoutScrollerCreate(&host);
+    PrAppPanOptions pan = prAppPanOptionsDefault();
+    ui->pan = prAppPanCreate(&pan);
     ui->scrollbar.node = kPrLayoutNodeNone;
     return ui;
 }
@@ -4793,6 +4948,8 @@ void prUiDestroy(PrUi* PR_NULLABLE ui) {
     ui->deferred.reset();
     ui->inputSelectionText.reset();
     prLayoutScrollerDestroy(ui->scroller);
+    prAppPanDestroy(ui->pan);
+    ui->panChain.reset();
     ui->chain.reset();
     ui->committedPortals.reset();
     ui->committingPortals.reset();
@@ -4954,6 +5111,8 @@ uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void*
     do {
         ui->roundRequested = false;
         beginRound(ui, rounds, desc);
+        if (rounds == 0)
+            coast(ui, desc->time);
         routeQueue(ui);
         // The hover and focus chains reflect the pointer and focus as the round's input left them.
         stampHover(ui);

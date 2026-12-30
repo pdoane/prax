@@ -62,6 +62,12 @@ void closeBuffer(TextEditState& state) {
     state.buffer = nullptr;
 }
 
+// Returns true if an event places the caret: a press, or the lift of a finger.
+bool isPlacement(const PrAppEvent& e) {
+    return e.kind == PrAppEventKind_PointerDown ||
+        (e.kind == PrAppEventKind_PointerUp && e.pointer.type == PrAppPointerType_Touch);
+}
+
 // Returns true if the buffer holds `value`, apart from the marked text, which stays inside the edit until it commits.
 bool holdsValue(const TextEditState& state, PrStringView value) {
     PrStringView text = prTextEditBufferText(state.buffer);
@@ -373,12 +379,17 @@ struct TextEditor {
         }
     }
 
+    // Follows a press, a drag or a release of the pointer. A finger places the caret as it lifts, since until then it
+    // may scroll, and it selects by its taps alone.
     void pointer(const PrAppEvent& e) {
-        if (e.kind == PrAppEventKind_PointerUp) {
+        bool finger = e.pointer.type == PrAppPointerType_Touch;
+        if (finger && e.kind != PrAppEventKind_PointerUp)
+            return;
+        if (e.kind == PrAppEventKind_PointerCancel || (e.kind == PrAppEventKind_PointerUp && !finger)) {
             state.dragging = false;
             return;
         }
-        bool press = e.kind == PrAppEventKind_PointerDown;
+        bool press = finger || e.kind == PrAppEventKind_PointerDown;
         if ((press && e.pointer.button != 0) || (!press && !state.dragging))
             return;
         uint32_t at = 0;
@@ -400,7 +411,7 @@ struct TextEditor {
             }
             return;
         }
-        state.dragging = true;
+        state.dragging = !finger;
         if ((e.modifiers & PrAppModifierFlag_Shift) != 0) {
             state.unit = PrTextUnit_Character;
             state.unitLow = state.unitHigh = anchor;
@@ -621,7 +632,7 @@ PrLayoutNode prUiTextEdit(PrUi* ui, const PrUiTextEditDesc* desc) {
         PrUiEvents events = prUiEvents(ui, desc->control);
         bool pressed = false;
         for (uint32_t i = 0; i < events.count; ++i)
-            pressed = pressed || events.events[i].kind == PrAppEventKind_PointerDown;
+            pressed = pressed || isPlacement(events.events[i]);
         if (!state.focused) {
             state.activity = time;
             if ((desc->flags & PrUiTextEditFlag_SelectOnFocus) != 0 && !pressed) {
@@ -634,7 +645,8 @@ PrLayoutNode prUiTextEdit(PrUi* ui, const PrUiTextEditDesc* desc) {
             switch (e.kind) {
                 case PrAppEventKind_PointerDown:
                 case PrAppEventKind_PointerMove:
-                case PrAppEventKind_PointerUp: editor.pointer(e); break;
+                case PrAppEventKind_PointerUp:
+                case PrAppEventKind_PointerCancel: editor.pointer(e); break;
                 case PrAppEventKind_KeyDown:
                     // A key that the input method takes edits the composition, not the text.
                     if (!e.keyboard.composing)

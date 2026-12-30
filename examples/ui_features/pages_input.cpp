@@ -117,7 +117,7 @@ void pagePointer(Features& f, UiBuilder& ui, PrLayoutNode page) {
     UiElement column = ui.div(s).flexCol().itemsCenter().gap(10);
     UiElement track = ui.div(column).ltr().relative().w(224).h(8).rounded(4).bg(kSidebar);
     UiElement knob = ui.div(track).absolute().top(-8).left(f.knob).size(24).roundedFull().bg(kAccent).shadowSm()
-        .cursorGrab().focusable();
+        .cursorGrab().focusable().touchDrags(PrUiFlag_TouchDragX);
     PrUiDrag drag{};
     if (knob.dragged(&drag)) {
         if (!drag.moved)

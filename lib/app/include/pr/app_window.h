@@ -7,6 +7,7 @@
 #include "pr/app_display.h"
 #include "pr/app_event.h"
 #include "pr/app_input.h"
+#include "pr/app_pointers.h"
 #include "pr/app_user_preferences.h"
 #include "pr/base.h"
 #include "pr/clock.h"
@@ -198,15 +199,17 @@ typedef struct PrAppTitleBarRegion {
 // The parameters of a frame. A change to any of them requests a frame.
 //
 // `display` is the display that shows the window when the frame begins, and `preferences` are the user's preferences at
-// that time. `backdrop` is the window's backdrop, or Opaque if the platform cannot show the one that the program set.
-// `safeArea` is the part of the content that is clear of the system's interface and of the display's shape, such as a
-// notch or a home indicator. `keyboard` is the part of the content that the on-screen keyboard covers, or empty.
+// that time. `pointers` are those that the device has then. `backdrop` is the window's backdrop, or Opaque if the
+// platform cannot show the one that the program set. `safeArea` is the part of the content that is clear of the
+// system's interface and of the display's shape, such as a notch or a home indicator. `keyboard` is the part of the
+// content that the on-screen keyboard covers, or empty.
 typedef struct PrAppFrame {
     PrClockTime time;           // on the application's clock (prAppClock)
     double delta;               // milliseconds since the window's previous frame, or zero for its first
     PrVec2 extent;              // logical pixels
     PrAppDisplay display;
     PrAppUserPreferences preferences;
+    PrAppPointers pointers;
     PrAppTitleBar titleBar;
     PrAppWindowBackdrop backdrop;
     PrAppInsets safeArea;

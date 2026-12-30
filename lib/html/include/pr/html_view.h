@@ -19,6 +19,7 @@
 #pragma once
 
 #include "pr/app.h"
+#include "pr/app_pointers.h"
 #include "pr/base.h"
 #include "pr/css_presentation.h"
 #include "pr/dom.h"
@@ -92,11 +93,12 @@ void prHtmlViewSetViewport(PrHtmlView* view, PrVec2 extent);
 // committed in its CSS pixels, which the host's frames map to its target (prLayoutCompositorPlay).
 void prHtmlViewSetZoom(PrHtmlView* view, float zoom);
 
-// Sets the display that the view is shown on, and the user's preferences (prHtmlPageSetDisplay,
-// prHtmlPageSetUserPreferences). The document is laid out for the display's pixel ratio, which the host's frames show
-// it at.
+// Sets the display that the view is shown on, the user's preferences and the device's pointers (prHtmlPageSetDisplay,
+// prHtmlPageSetUserPreferences, prHtmlPageSetPointers). The document is laid out for the display's pixel ratio, which
+// the host's frames show it at.
 void prHtmlViewSetDisplay(PrHtmlView* view, const PrAppDisplay* display);
 void prHtmlViewSetUserPreferences(PrHtmlView* view, const PrAppUserPreferences* preferences);
+void prHtmlViewSetPointers(PrHtmlView* view, PrAppPointers pointers);
 
 // Sets the window whose application's clipboard a text control's cut, copy and paste use, which must outlive the view.
 // With none, they do nothing. A paste reads the clipboard, and the view handles the text as a Paste event once the read

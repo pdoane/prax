@@ -96,7 +96,7 @@ PrLayoutNode prFormaCarousel(PrUiBuilder* builder, PrLayoutNode parent, PrFormaC
     prUiExtent(context, viewport.node(), PrUiAxisFlag_Both, &extent);
     float length = across ? extent.x : extent.y;
     float slide = perView > 0 ? length / float(perView) : 0;
-    viewport.pressable().cursor(PrAppCursor_Grab);
+    viewport.pressable().touchDrags(across ? PrUiFlag_TouchDragX : PrUiFlag_TouchDragY).cursor(PrAppCursor_Grab);
     float offset = 0;
     PrUiDrag drag{};
     bool dragging = prUiDrag(context, viewport.node(), 0, 4, &drag) && drag.moved && !drag.cancelled;

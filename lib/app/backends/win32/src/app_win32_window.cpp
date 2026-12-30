@@ -180,6 +180,15 @@ PrAppTitleBar titleBarOf(const Win32Window* window) {
     return titleBar;
 }
 
+// Returns the pointers that the device has.
+PrAppPointers pointersNow() {
+    PrAppPointers pointers{};
+    int touches = GetSystemMetrics(SM_MAXIMUMTOUCHES);
+    pointers.touchPoints = uint8_t(touches < 0 ? 0 : (touches > 255 ? 255 : touches));
+    pointers.mouse = GetSystemMetrics(SM_MOUSEPRESENT) != 0;
+    return pointers;
+}
+
 // The window as a frame at `now` finds it, with the display refreshed.
 PrAppFrame frameAt(Win32Window* window, PrClockTime now) {
     PrAppFrame frame{};
@@ -190,6 +199,7 @@ PrAppFrame frameAt(Win32Window* window, PrClockTime now) {
     frame.display = window->display;
     frame.display.pixelRatio = float(window->dpi) / 96.0f;
     frame.preferences = window->preferences;
+    frame.pointers = pointersNow();
     frame.titleBar = titleBarOf(window);
     frame.backdrop = window->shownBackdrop;
     return frame;
@@ -1090,6 +1100,10 @@ LRESULT CALLBACK win32WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
             releaseDisplayObjects(window);
             win32RequestFrame(window);
             win32NoteDisplaysChanged(app);
+            break;
+        // A device came or went, which may be a pointer.
+        case WM_DEVICECHANGE:
+            win32RequestFrame(window);
             break;
         case WM_SETTINGCHANGE:
             if (wParam == SPI_SETWORKAREA)
