@@ -704,11 +704,26 @@ PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uin
     @autoreleasepool {
         if (entryCount == 0)
             return PrStatus_InvalidData;
-        // Every entry point shares the one metallib, which the library's bytes hold until the library is destroyed.
-        dispatch_data_t data = dispatch_data_create(entries[0].code, entries[0].codeSize, nullptr, ^{});
+        // Every entry point shares the one metallib, which the library's bytes hold until the library is destroyed, or
+        // the one source. The first bytes tell them apart.
+        const uint8_t* code = entries[0].code;
+        size_t size = entries[0].codeSize;
         NSError* error = nil;
-        id<MTLLibrary> library = [d->device newLibraryWithData:data error:&error];
-        dispatch_release(data);
+        id<MTLLibrary> library = nil;
+        if (size >= 4 && prMemEquals(code, "MTLB", 4)) {
+            dispatch_data_t data = dispatch_data_create(code, size, nullptr, ^{});
+            library = [d->device newLibraryWithData:data error:&error];
+            dispatch_release(data);
+        } else {
+            NSString* source = [[NSString alloc] initWithBytes:code length:size encoding:NSUTF8StringEncoding];
+            if (source == nil)
+                return PrStatus_InvalidData;
+            MTLCompileOptions* options = [MTLCompileOptions new];
+            options.languageVersion = MTLLanguageVersion3_1;
+            library = [d->device newLibraryWithSource:source options:options error:&error];
+            [options release];
+            [source release];
+        }
         if (library == nil) {
             NSLog(@"lib/gpu: Metal took no shader library: %@", error);
             return PrStatus_InvalidData;

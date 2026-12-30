@@ -209,7 +209,7 @@ struct GpuMetalDone {
     void* PR_NULLABLE context;
 };
 
-// A shader library, one metallib that holds every entry point.
+// A shader library, one Metal library that holds every entry point.
 struct GpuMetalLibrary : GpuSharedLibrary {
     id<MTLLibrary> library;             // retained
 };

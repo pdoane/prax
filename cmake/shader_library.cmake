@@ -4,9 +4,9 @@
 # A library holds every entry point of the source, each named by its function, with its stage and, for a compute shader,
 # its group size, and every slot that the source declares (pr/gpu.slang's PR_GPU_BUFFER and the others), named by its
 # variable, with its kind and its number, which the reflection of the compiled code gives. It holds code for each
-# target named, for the backend that runs it: a metallib for Metal, SPIR-V for Vulkan, DXIL for Direct3D 12, DXBC for
-# Direct3D 11, and WGSL for WebGPU. The source is compiled once per target with PR_GPU_METAL, PR_GPU_VULKAN,
-# PR_GPU_D3D12, PR_GPU_D3D11 or PR_GPU_WEBGPU defined to 1.
+# target named, for the backend that runs it: a metallib or Metal's source for Metal, SPIR-V for Vulkan, DXIL for
+# Direct3D 12, DXBC for Direct3D 11, and WGSL for WebGPU. The source is compiled once per target with PR_GPU_METAL,
+# PR_GPU_VULKAN, PR_GPU_D3D12, PR_GPU_D3D11 or PR_GPU_WEBGPU defined to 1.
 #
 # Vulkan has two targets. `spirv` is the baseline, which does not read a pipeline's target. `spirv_local_read` is for
 # devices with dynamic rendering local read, and reads the target as an input attachment. It is compiled with
@@ -26,17 +26,16 @@
 # device that lacks what one needs still runs the others.
 #
 #   cmake -DSLANGC=<path> -DTARGETS=<target>[|<target>...] -DVARIABLE=<name> [-DINCLUDES=<directory>[|...]]
-#         [-DDEFINES=<macro>[|...]] [-DMETAL_SDK=<sdk>] [-DPRECISE=ON] -DSOURCE=<path> -DHEADER=<path>
-#         -DSCRATCH=<directory> -DROOT=<directory> [-DDEPFILE=<path>] [-DSTAMP=<path>] -P shader_library.cmake
+#         [-DDEFINES=<macro>[|...]] [-DMETAL_SDK=<sdk>] [-DMETAL_SOURCE=ON] -DSOURCE=<path>
+#         -DHEADER=<path> -DSCRATCH=<directory> -DROOT=<directory> [-DDEPFILE=<path>] [-DSTAMP=<path>] -P shader_library.cmake
 #
 # DEFINES names macros that every target compiles the source with, each defined to 1, beside the target's own.
 #
-# PRECISE compiles the floating-point arithmetic as it is written: Slang's precise mode, and Metal's compiler without
-# fast math. By default a compiler may fuse a multiply into an add, and reassociate, where its code allows, so two
-# libraries that compile the same arithmetic beside different code, as the binding tiers' do, may round it apart.
-#
 # ROOT is the directory that the header names the source relative to. METAL_SDK is the SDK that the metallib runs on:
 # macosx, the default, or the devices' or the simulator's SDK of a UIKit platform, as iphoneos or xrsimulator.
+#
+# METAL_SOURCE makes the Metal target's code the Metal source that Slang generates, which the device's own compiler takes
+# as the library is created, so that no Metal compiler runs here.
 
 cmake_minimum_required(VERSION 3.28)
 
@@ -99,9 +98,6 @@ function(slang target directory output name)
     endforeach()
     list(APPEND command -warnings-as-errors all -O2 -matrix-layout-row-major -reflection-json "${reflection}"
         -depfile "${depfile}" ${SLANG_UNPARSED_ARGUMENTS})
-    if (PRECISE)
-        list(APPEND command -fp-mode precise)
-    endif()
     if (output)
         list(APPEND command -o "${output}")
     endif()
@@ -262,8 +258,8 @@ function(slot_records target reflected)
     set(SLOTS ${records} PARENT_SCOPE)
 endfunction()
 
-# The Metal target: one metallib that holds every entry point. Its first wave compiles the source to Metal, and its
-# second compiles that into the metallib.
+# The Metal target: one metallib, or one Metal source, that holds every entry point. Its first wave compiles the Slang
+# source to Metal, and its second compiles that into the metallib.
 function(metal_reflect target directory)
     slang(metal "${directory}" "${directory}/library.metal" metal -target metal)
 endfunction()
@@ -322,29 +318,30 @@ function(metal_compile target directory)
                text "${text}")
     endif()
     file(WRITE "${source}" "${text}")
-    if (NOT METAL_SDK)
-        set(METAL_SDK macosx)
+    set(code "${source}")
+    if (NOT METAL_SOURCE)
+        if (NOT METAL_SDK)
+            set(METAL_SDK macosx)
+        endif()
+        set(minimum_macosx -mmacosx-version-min=14.0)
+        set(minimum_iphoneos -mios-version-min=17.0)
+        set(minimum_iphonesimulator -mios-simulator-version-min=17.0)
+        set(minimum_appletvos -mtvos-version-min=17.0)
+        set(minimum_appletvsimulator -mtvos-simulator-version-min=17.0)
+        # The compiler takes visionOS's minimum in its target alone.
+        set(minimum_xros -target air64-apple-xros2.0)
+        set(minimum_xrsimulator -target air64-apple-xros2.0-simulator)
+        # The language's version is the one that gpu_shared_metal.mm compiles source as.
+        run(xcrun -sdk ${METAL_SDK} metal -std=metal3.1 ${minimum_${METAL_SDK}} -c "${source}"
+            -o "${directory}/library.air")
+        set(code "${directory}/library.metallib")
+        run(xcrun -sdk ${METAL_SDK} metallib "${directory}/library.air" -o "${code}")
     endif()
-    set(minimum_macosx -mmacosx-version-min=14.0)
-    set(minimum_iphoneos -mios-version-min=17.0)
-    set(minimum_iphonesimulator -mios-simulator-version-min=17.0)
-    set(minimum_appletvos -mtvos-version-min=17.0)
-    set(minimum_appletvsimulator -mtvos-simulator-version-min=17.0)
-    # The compiler takes visionOS's minimum in its target alone.
-    set(minimum_xros -target air64-apple-xros2.0)
-    set(minimum_xrsimulator -target air64-apple-xros2.0-simulator)
-    set(math "")
-    if (PRECISE)
-        set(math -fno-fast-math)
-    endif()
-    run(xcrun -sdk ${METAL_SDK} metal -std=metal3.1 ${math} ${minimum_${METAL_SDK}} -c "${source}"
-        -o "${directory}/library.air")
-    run(xcrun -sdk ${METAL_SDK} metallib "${directory}/library.air" -o "${directory}/library.metallib")
     entry_records("${REFLECTED}")
     slot_records(metal "${REFLECTED}")
     set(RECORDS ${RECORDS} PARENT_SCOPE)
     set(SLOTS ${SLOTS} PARENT_SCOPE)
-    set(CODES "${directory}/library.metallib" PARENT_SCOPE)
+    set(CODES "${code}" PARENT_SCOPE)
 endfunction()
 
 function(metal_finish target directory)

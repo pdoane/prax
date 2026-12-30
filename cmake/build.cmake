@@ -228,9 +228,16 @@ endfunction()
 # times (MSBuild), not only one that restats outputs (Ninja), sees the command as done once it has run, so a no-op
 # rebuild compiles no shader.
 #
-#   pr_slang(<target> <source> VARIABLE <name> [INCLUDE <directory>...] [DEPENDS <file>...] [DEFINES <macro>...])
+# METAL_SOURCE keeps the library's Metal code as source, as PR_GPU_METAL_SHADER_SOURCE does for every library.
+#
+#   pr_slang(<target> <source> VARIABLE <name> [METAL_SOURCE] [INCLUDE <directory>...] [DEPENDS <file>...]
+#            [DEFINES <macro>...])
 function(pr_slang target source)
-    cmake_parse_arguments(PARSE_ARGV 2 SLANG "" "VARIABLE" "INCLUDE;DEPENDS;DEFINES")
+    cmake_parse_arguments(PARSE_ARGV 2 SLANG "METAL_SOURCE" "VARIABLE" "INCLUDE;DEPENDS;DEFINES")
+    set(metal_source OFF)
+    if (SLANG_METAL_SOURCE OR PR_GPU_METAL_SHADER_SOURCE)
+        set(metal_source ON)
+    endif()
     cmake_path(ABSOLUTE_PATH source NORMALIZE)
     cmake_path(RELATIVE_PATH source BASE_DIRECTORY ${PROJECT_SOURCE_DIR} OUTPUT_VARIABLE relative)
     cmake_path(GET relative PARENT_PATH directory)
@@ -244,7 +251,8 @@ function(pr_slang target source)
     add_custom_command(OUTPUT ${stamp}
         BYPRODUCTS ${header}
         COMMAND ${CMAKE_COMMAND} -DSLANGC=${PR_SLANGC} -DTARGETS=${targets} -DVARIABLE=${SLANG_VARIABLE}
-            -DMETAL_SDK=${PR_METAL_SDK} -DINCLUDES=${includes} -DDEFINES=${defines} -DSOURCE=${source}
+            -DMETAL_SDK=${PR_METAL_SDK} -DMETAL_SOURCE=${metal_source} -DINCLUDES=${includes} -DDEFINES=${defines}
+            -DSOURCE=${source}
             -DHEADER=${header} -DSTAMP=${stamp}
             -DDEPFILE=${stamp}.d
             -DSCRATCH=${PROJECT_BINARY_DIR}/slang/${directory}/${SLANG_VARIABLE} -DROOT=${PROJECT_SOURCE_DIR}
