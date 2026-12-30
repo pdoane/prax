@@ -15,5 +15,5 @@ if (PR_DEVELOP)
         tests/test_tex_c.c
     )
     target_link_libraries(tex_tests PRIVATE test_files)
-    target_compile_definitions(tex_tests PRIVATE TEX_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    pr_test_directories(tex_tests TEX_TESTS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests)
 endif()

@@ -36,15 +36,26 @@ enum {
     // is destroyed. The swap chain looks up the ID when it is created.
     PrSurfaceKind_HtmlElement,
 
-    PrSurfaceKind_Xcb,          // `handle` points to a PrSurfaceXcb
-    PrSurfaceKind_Wayland,      // `handle` points to a PrSurfaceWayland
+    PrSurfaceKind_Xcb,           // `handle` points to a PrSurfaceXcb
+    PrSurfaceKind_Wayland,       // `handle` points to a PrSurfaceWayland
+
+    // `handle` is an ANativeWindow. A swap chain keeps it alive, so while one presents to it, no new window has its
+    // address.
+    PrSurfaceKind_AndroidWindow,
 };
 typedef uint8_t PrSurfaceKind;
 
-// A native surface. `kind` says which native object `handle` is.
+// A native surface. `kind` says which native object `handle` is. The handle is null for a window that has no surface
+// yet, or none for now.
 typedef struct PrSurface {
     PrSurfaceKind kind;
     void* handle;
+
+    // For an AndroidWindow, true if its layer says the brightness of colors in extended range
+    // (SurfaceControl.Transaction's setExtendedRangeBrightness), on a display that shows more than sRGB. The window's
+    // owner knows it, and Android lists the formats of extended range for every window. A swap chain presents HDR and
+    // wide gamut to such a window alone.
+    bool extendedRange;
 } PrSurface;
 
 // An X11 window, by the xcb connection that made it. The window's owner keeps the description as long as the window.

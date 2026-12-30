@@ -25,6 +25,7 @@ enum {
     PrFontSystemBackend_CoreText,
     PrFontSystemBackend_DirectWrite,
     PrFontSystemBackend_Fontconfig,
+    PrFontSystemBackend_Android,
     PrFontSystemBackend_Count,
 };
 typedef uint8_t PrFontSystemBackend;
@@ -34,8 +35,9 @@ typedef uint8_t PrFontSystemBackend;
 const PrBackendInterface* prFontSystemSelectInterface(void);
 
 // Creates a font system with `backend`, whose fonts' files the sets read through `fs`, which must outlive it. Returns
-// null if the build does not include the backend, or, for Default, if PR_BACKEND_FONT_SYSTEM names a backend that is
-// unknown or not built (prBackendFromEnvironment). prFontSystemDestroy frees the system.
+// null if the build does not include the backend, if the backend fails to start, or, for Default, if
+// PR_BACKEND_FONT_SYSTEM names a backend that is unknown or not built (prBackendFromEnvironment). prFontSystemDestroy
+// frees the system.
 PrFontSystem* PR_NULLABLE prFontSystemCreate(PrFontSystemBackend backend, PrFileSystem* fs);
 
 // ---------------------------------------------------------------------------------------------------------------------

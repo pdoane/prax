@@ -20,9 +20,8 @@ if (PR_DEVELOP)
                                                     prax::command prax::components_kit prax::syntax prax::process)
     target_link_libraries(text_editor_tests PRIVATE prax::process_select)
     target_link_libraries(text_editor_tests PRIVATE prax::file harness_files test_files)
-    target_compile_definitions(text_editor_tests PRIVATE
-        TEXT_EDITOR_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests"
-        TEXT_EDITOR_TESTS_PYTHON="${Python3_EXECUTABLE}")
+    pr_test_directories(text_editor_tests TEXT_EDITOR_TESTS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_definitions(text_editor_tests PRIVATE TEXT_EDITOR_TESTS_PYTHON="${Python3_EXECUTABLE}")
     if (TARGET pr_syntax_treesitter)
         target_compile_definitions(text_editor_tests PRIVATE TEXT_EDITOR_TESTS_HAVE_TREESITTER)
         target_link_libraries(text_editor_tests PRIVATE prax::syntax_treesitter)

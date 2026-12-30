@@ -326,6 +326,28 @@ function(pr_add_test name)
     endforeach()
 endfunction()
 
+# Defines each NAME in the program `target` as the path that the program knows a directory by: one that it reads, or that
+# it makes and writes. A program that runs on the host, or on a simulator, which reads the host's files, has the
+# directory itself. A program for Android has the place on the device that its runner copies the directory to
+# (tools/build/android.py), which tests.json lists for the test of the program's name.
+#
+#   pr_test_directories(<target> <NAME>=<directory>...)
+function(pr_test_directories target)
+    foreach (entry IN LISTS ARGN)
+        string(FIND "${entry}" "=" equals)
+        string(SUBSTRING "${entry}" 0 ${equals} name)
+        math(EXPR start "${equals} + 1")
+        string(SUBSTRING "${entry}" ${start} -1 directory)
+        set(path "${directory}")
+        if (PR_ANDROID)
+            string(REPLACE "${PROJECT_BINARY_DIR}/" "/data/local/tmp/prax/build/" path "${path}")
+            string(REPLACE "${PROJECT_SOURCE_DIR}/" "/data/local/tmp/prax/source/" path "${path}")
+            set_property(GLOBAL APPEND PROPERTY PR_TEST_DIRECTORIES_${target} "${directory}=${path}")
+        endif()
+        target_compile_definitions(${target} PRIVATE ${name}="${path}")
+    endforeach()
+endfunction()
+
 # Writes the tests that pr_add_test added to tests.json in the build directory. It runs once every directory has added
 # its targets and its tests.
 function(pr_write_tests)
@@ -360,11 +382,23 @@ function(pr_write_tests)
             list(APPEND variables "${key}: ${value}")
         endforeach()
         list(JOIN variables ", " variables)
+        get_property(paths GLOBAL PROPERTY PR_TEST_DIRECTORIES_${name})
+        set(directories "")
+        foreach (path IN LISTS paths)
+            string(REPLACE "=" ";" path "${path}")
+            list(GET path 0 source)
+            list(GET path 1 target)
+            pr_json_string(source "${source}")
+            pr_json_string(target "${target}")
+            list(APPEND directories "${source}: ${target}")
+        endforeach()
+        list(JOIN directories ", " directories)
         pr_json_string(quotedName "${name}")
         pr_json_string(directory "${WORKING_DIRECTORY}")
         pr_json_string(pass "${PASS}")
         string(CONCAT entry "  {\"name\": ${quotedName}, \"kind\": \"${KIND}\", \"command\": [${words}], "
-            "\"directory\": ${directory}, \"environment\": {${variables}}, \"pass\": ${pass}, \"timeout\": ${TIMEOUT}}")
+            "\"directory\": ${directory}, \"environment\": {${variables}}, "
+            "\"directories\": {${directories}}, \"pass\": ${pass}, \"timeout\": ${TIMEOUT}}")
         list(APPEND entries "${entry}")
     endforeach()
     list(JOIN entries ",\n" entries)
@@ -372,8 +406,8 @@ function(pr_write_tests)
 endfunction()
 
 # Adds the doctest binary `target` as a test (pr_add_test), if the host runs it or the build's emulator does, as the
-# simulator's runner does for the build for a UIKit platform's simulator. A build for a UIKit platform's devices only
-# builds it. Each ENVIRONMENT variable, as <name>=<value>, is set for its run.
+# simulator's runner does for the build for a UIKit platform's simulator, and a device's for Android's. A build for a
+# UIKit platform's devices only builds it. Each ENVIRONMENT variable, as <name>=<value>, is set for its run.
 #
 #   pr_add_tests(<target> [ENVIRONMENT <name>=<value>...])
 function(pr_add_tests target)
@@ -414,7 +448,7 @@ function(pr_module_stress module)
     endif()
     target_link_libraries(${module}_stress PRIVATE ${tested} prax::core_cpp test_main harness_stress pr_warnings)
     if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
-        target_compile_definitions(${module}_stress PRIVATE PR_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+        pr_test_directories(${module}_stress PR_FIXTURES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
     endif()
 endfunction()
 
@@ -448,6 +482,22 @@ function(pr_page_tests module)
     target_link_options(${name} PRIVATE "--shell-file=${shell}" -sEXIT_RUNTIME=1 -sJSPI)
     set_property(TARGET ${name} APPEND PROPERTY LINK_DEPENDS ${shell})
     pr_web_preload(${name} ${PAGE_PRELOAD})
+endfunction()
+
+# A module's tests that need an application's process on Android, whose virtual machine and services a program of the
+# shell's lacks: an application, <module>_app_tests, that `./dev.sh test android` launches. Elsewhere, and in a build
+# without lib/app's Android backend, nothing is built.
+#
+#   pr_app_tests(<module> <source>...)
+function(pr_app_tests module)
+    if (NOT PR_APP_ANDROID)
+        return()
+    endif()
+    set(name ${module}_app_tests)
+    pr_program(${name} ${ARGN})
+    target_link_libraries(${name} PRIVATE prax::${module} prax::app_android prax::core_cpp test_main pr_warnings)
+    pr_android_package(${name})
+    pr_add_test(${name} KIND doctest COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE_DIR:${name}>/${name}.apk)
 endfunction()
 
 # Packages files into a web page's file system, each as <host path>@<page path>. The linker reads them from a response
@@ -511,6 +561,70 @@ function(pr_sign_program target)
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND codesign --force --timestamp=none --sign ${PR_MACOS_SIGNING_IDENTITY} --identifier org.prax.${target}
                 $<TARGET_FILE:${target}>
+        VERBATIM)
+endfunction()
+
+# Adds Java sources to `target`, which the package of each Android program that links it compiles (pr_android_package).
+#
+#   pr_java_sources(<target> <source>...)
+function(pr_java_sources target)
+    foreach (source IN LISTS ARGN)
+        get_filename_component(path "${source}" ABSOLUTE)
+        set_property(TARGET ${target} APPEND PROPERTY PR_JAVA_SOURCES "${path}")
+    endforeach()
+endfunction()
+
+# The JDK, the SDK's build tools and its platform's classes, which package an Android application, the key that signs
+# it, and the Android that it is written for. ./dev.sh fetches the first three and makes the key (tools/build/android.py).
+if (PR_ANDROID)
+    set(PR_ANDROID_JAVA_HOME "" CACHE PATH "The JDK that compiles and packages an Android application")
+    set(PR_ANDROID_BUILD_TOOLS "" CACHE PATH "The Android SDK's build tools")
+    set(PR_ANDROID_PLATFORM_JAR "" CACHE FILEPATH "The android.jar of the Android SDK's platform")
+    set(PR_ANDROID_KEYSTORE "" CACHE FILEPATH "The key that signs Android packages, whose password is `android`")
+    set(PR_ANDROID_TARGET_SDK "36" CACHE STRING "The API level that Android applications are written for")
+endif()
+
+# Adds `name`, an example or an app, from its sources: an executable, or on Android the shared library that its package's
+# activity loads (pr_android_package).
+#
+#   pr_program(<name> <source>...)
+function(pr_program name)
+    if (PR_ANDROID)
+        add_library(${name} SHARED ${ARGN})
+        set_target_properties(${name} PROPERTIES PR_PROGRAM TRUE
+            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+    else()
+        add_executable(${name} ${ARGN})
+    endif()
+endfunction()
+
+# Packages the Android program `target` (pr_program) as <target>.apk, the application org.prax.<target>, once it is
+# linked, with its resources and the Java sources of the libraries that it links, which pr_stage_resources finds once
+# every target is declared. The application is debuggable unless the build is a Release, which lets the runner that
+# launches it hand it arguments and an environment. Called in the directory that declares the target.
+#
+#   pr_android_package(<target>)
+function(pr_android_package target)
+    get_property(scripts GLOBAL PROPERTY PR_RESOURCES_DIR)
+    set(work ${PROJECT_BINARY_DIR}/packages/${target})
+    set_property(TARGET ${target} PROPERTY PR_ANDROID_PACKAGE ${work})
+    set(PR_ANDROID_PROGRAM ${target})
+    string(REGEX REPLACE "^android-" "" PR_ANDROID_MIN_SDK "${ANDROID_PLATFORM}")
+    set(PR_ANDROID_DEBUGGABLE true)
+    if (CMAKE_BUILD_TYPE STREQUAL "Release")
+        set(PR_ANDROID_DEBUGGABLE false)
+    endif()
+    configure_file(${scripts}/android_manifest.xml.in ${work}/AndroidManifest.xml @ONLY)
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${work}/AndroidManifest.xml
+        ${scripts}/android_package.cmake)
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -DMANIFEST=${work}/AndroidManifest.xml -DLIBRARY=$<TARGET_FILE:${target}>
+            -DSTRIP=${CMAKE_STRIP} -DABI=${CMAKE_ANDROID_ARCH_ABI} -DJAVA_LIST=${work}/java.txt
+            -DRESOURCES=$<TARGET_FILE_DIR:${target}>/${target}.resources -DWORK=${work}/build
+            -DOUTPUT=$<TARGET_FILE_DIR:${target}>/${target}.apk -DMIN_SDK=${PR_ANDROID_MIN_SDK}
+            -DJAVA_HOME=${PR_ANDROID_JAVA_HOME} -DBUILD_TOOLS=${PR_ANDROID_BUILD_TOOLS}
+            -DPLATFORM_JAR=${PR_ANDROID_PLATFORM_JAR} -DKEYSTORE=${PR_ANDROID_KEYSTORE}
+            -P ${scripts}/android_package.cmake
         VERBATIM)
 endfunction()
 

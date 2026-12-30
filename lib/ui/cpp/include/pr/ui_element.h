@@ -1711,8 +1711,8 @@ public:
     bool edit(const UiEdit& edit, PrStringView* changed);
 
     // Returns true if the round dismisses the popup whose content this element is (UiBuilder::popup). `from` is the
-    // element that the popup floats from. Escape dismisses the popup, and the element and `from` both claim it. A press
-    // of any button outside both also dismisses it.
+    // element that the popup floats from. Escape or the system's back key dismisses the popup, and the element and
+    // `from` both claim them. A press of any button outside both also dismisses it.
     //
     // A popup that no element anchors, such as a context menu at the pointer, passes no `from`. A press outside the
     // popup then dismisses it.

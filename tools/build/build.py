@@ -8,7 +8,8 @@ builds are Debug as well. One catches reads past the end of a buffer that the ot
 races between threads. The WebAssembly build compiles with Emscripten (emsdk.py), runs on one thread, and runs its tests
 under Node.js. The builds for UIKit's platforms, iOS, tvOS and visionOS, are the default cross-compiled with Xcode's
 SDKs, on macOS: for a platform's devices, which only builds, or for its simulator, whose programs run on a simulator
-device. Each of these cross-compiled builds has a Debug form beside it, which keeps the assertions.
+device. The Android build compiles with the NDK (android.py), and its programs run on a device that adb reaches. Each of
+these cross-compiled builds has a Debug form beside it, which keeps the assertions.
 
 Each build has a lean form, in a directory of its own, for a machine that only tests, as ./dev.sh ci and CI's runners
 do: PR_LEAN, which builds the tests, the examples and the apps, and fetches only what the tests read
@@ -23,6 +24,7 @@ import sys
 import tempfile
 
 from tools import dev
+from tools.build import android
 from tools.build import emsdk
 from tools.fetch import checkouts
 
@@ -39,9 +41,13 @@ ASAN = dev.build_directory("build-asan")
 TSAN = dev.build_directory("build-tsan")
 WEB = os.path.join(dev.ROOT, "build-web")
 WEB_DEBUG = os.path.join(dev.ROOT, "build-web-debug")
+ANDROID = os.path.join(dev.ROOT, "build-android")
+ANDROID_DEBUG = os.path.join(dev.ROOT, "build-android-debug")
 LANGUAGES = os.path.join(dev.ROOT, "build-languages")
 # What runs the simulator builds' programs, as their tests run them (pr_write_tests).
 SIMULATOR_RUNNER = os.path.join(dev.ROOT, "tools", "build", "simulator.py")
+# What runs the Android build's programs on a device.
+ANDROID_RUNNER = os.path.join(dev.ROOT, "tools", "build", "android.py")
 # The base of an A/B comparison: its sources, its builds, and its harnesses by commit (ab.py).
 AB = dev.build_directory("build-ab")
 # The libraries built and installed as a consumer takes them, and the consumers built against them.
@@ -75,20 +81,21 @@ UIKIT_PLATFORMS = {
 
 
 class Mode:
-    """A build: its directory, its CMake build type, its compiler and linker flags, how many times longer its
-    harnesses take than the default build's, whether it compiles for the web with Emscripten or for the UIKit platform
-    that `platform` names, for its devices or for its simulator, whose programs run on a simulator device
+    """A build: its directory, its CMake build type, its compiler and linker flags, how many times longer its harnesses
+    take than the default build's, whether it compiles for the web with Emscripten, for Android with the NDK, or for the
+    UIKit platform that `platform` names, for its devices or for its simulator, whose programs run on a simulator device
     (tools/build/simulator.py), the cache entries that it sets beyond the development build's, by name, and whether it
     compiles through a compiler cache where one is installed."""
 
     def __init__(self, name, directory, build_type, flags="", slowdown=1, web=False, platform=None, simulator=False,
-                 cache=None, compiler_cache=False):
+                 cache=None, compiler_cache=False, android=False):
         self.name = name
         self.directory = directory
         self.build_type = build_type
         self.flags = flags
         self.slowdown = slowdown
         self.web = web
+        self.android = android
         self.platform = platform
         self.uikit = platform is not None
         self.simulator = simulator
@@ -98,7 +105,7 @@ class Mode:
     def lean(self):
         """Returns the lean form of the build, in the build's directory with -lean after it."""
         return Mode(self.name + " lean", self.directory + "-lean", self.build_type, self.flags, self.slowdown,
-                    self.web, self.platform, self.simulator, dict(self.cache, PR_LEAN="ON"), True)
+                    self.web, self.platform, self.simulator, dict(self.cache, PR_LEAN="ON"), True, self.android)
 
     def cache_entries(self):
         """The cache entries that the build sets beyond the development build's: its own, and ccache as the compilers'
@@ -110,6 +117,15 @@ class Mode:
             if dev.WINDOWS:
                 entries["CMAKE_MSVC_DEBUG_INFORMATION_FORMAT"] = "Embedded"
         return entries
+
+    def runner(self):
+        """The command that runs a program of the build elsewhere than on the host: on a simulator device, or on an
+        Android device. Empty for a build whose programs the host runs."""
+        if self.android:
+            return [sys.executable, ANDROID_RUNNER]
+        if self.simulator:
+            return [sys.executable, SIMULATOR_RUNNER, "--platform", self.platform]
+        return []
 
     def environment(self):
         """The environment that the runners read the build from (tools/suite/corpus.py)."""
@@ -140,6 +156,8 @@ MODES = {
     "tsan": Mode("tsan", TSAN, "Debug", THREAD_SANITIZE, TSAN_SLOWDOWN),
     "web": Mode("web", WEB, "RelWithDebInfo", web=True, cache=CHECKED),
     "web-debug": Mode("web-debug", WEB_DEBUG, "Debug", web=True, cache=PERF),
+    "android": Mode("android", ANDROID, "RelWithDebInfo", slowdown=4, android=True, cache=CHECKED),
+    "android-debug": Mode("android-debug", ANDROID_DEBUG, "Debug", slowdown=12, android=True, cache=PERF),
 }
 
 
@@ -167,7 +185,7 @@ CONFIGURATIONS = ("default", "debug", "release", "profile", "asan", "tsan", "lan
 # examples.
 SIMULATOR_PLATFORMS = tuple(name + "-sim" for name in UIKIT_PLATFORMS)
 WEB_PLATFORMS = ("node_js", "web")
-CROSS_PLATFORMS = (*WEB_PLATFORMS, *UIKIT_PLATFORMS, *SIMULATOR_PLATFORMS)
+CROSS_PLATFORMS = (*WEB_PLATFORMS, "android", *UIKIT_PLATFORMS, *SIMULATOR_PLATFORMS)
 PLATFORMS = ("macos", "windows", "linux", *CROSS_PLATFORMS)
 
 
@@ -332,12 +350,6 @@ def openssl_root():
     return dev.output(["brew", "--prefix", "openssl"], check=False)
 
 
-def simulator_runner(platform):
-    """Returns the command, as a CMake list, that runs a program of the build for the simulator of the UIKit platform
-    `platform` (CMAKE_CROSSCOMPILING_EMULATOR)."""
-    return "%s;%s;--platform;%s" % (sys.executable, SIMULATOR_RUNNER, platform)
-
-
 # Where clang-cl is, if it is not on the path: LLVM's installer's directory, and Visual Studio's own copy of LLVM.
 CLANG_CL_DIRECTORIES = [os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "LLVM", "bin")]
 
@@ -359,26 +371,32 @@ def clang_cl():
     return ["-DCMAKE_C_COMPILER=" + found, "-DCMAKE_CXX_COMPILER=" + found, "-DCMAKE_LINKER_TYPE=LLD"]
 
 
-def configure(source, directory, build_type, flags="", out=None, web=False, platform=None, simulator=False,
-              entries=None):
-    """Configures the build of the sources in `source` into `directory`, of `build_type`, with the compiler and linker
-    flags `flags`, with Ninja, for the host or, with `web`, for the web with Emscripten, or with `platform`, for a UIKit
-    platform's devices, or with `simulator` too, for its simulator, and with the cache `entries` beyond the development
-    build's, by name. CMake writes to `out`, or to the standard output."""
-    entries = entries or {}
+def configure(source, chosen, directory=None, out=None):
+    """Configures the build `chosen` (Mode) of the sources in `source` into `directory`, or into the build's own, with
+    Ninja. CMake writes to `out`, or to the standard output."""
+    directory = directory or chosen.directory
+    build_type = chosen.build_type
+    flags = chosen.flags
+    web = chosen.web
+    entries = chosen.cache_entries()
     if web:
         emsdk.fetch()
         emsdk.environment(directory)
-    elif platform:
-        uikit_sdk(platform, simulator)
+    elif chosen.android:
+        android.fetch()
+    elif chosen.uikit:
+        uikit_sdk(chosen.platform, chosen.simulator)
     elif dev.WINDOWS:
         msvc_environment(directory)
     if not dev.has("ninja"):
         dev.fail("ninja is required (brew install ninja, or winget install Ninja-build.Ninja)")
     # lib/tls's OpenSSL backend builds where CMake finds OpenSSL: the system's, or Homebrew's on macOS.
-    openssl = None if web or platform else openssl_root()
+    openssl = None if web or chosen.android or chosen.uikit else openssl_root()
     # The WebAssembly build allocates through the C library, until mimalloc is tried there.
     mimalloc = "OFF" if web else "ON"
+    # The WebAssembly build's programs run under emsdk's Node.js, as the tests and their discovery run them, since
+    # Emscripten's toolchain finds Node.js only on the path. A simulator's or a device's run through their runners.
+    emulator = emsdk.node(directory) if web else ";".join(chosen.runner())
 
     # CMake fetches what the build needs (cmake/dependencies.cmake) and keeps the archives in third_party/downloads,
     # which every build directory and worktree shares. A development build has the tests, the tools, the examples and
@@ -391,12 +409,8 @@ def configure(source, directory, build_type, flags="", out=None, web=False, plat
                  "-DPR_EXAMPLES=ON", "-DPR_APPS=ON", "-DPR_PLATFORM_MIMALLOC=" + mimalloc, *strict_warnings()]
         if openssl:
             found.append("-DOPENSSL_ROOT_DIR=" + openssl)
-        # The WebAssembly build's programs run under emsdk's Node.js, as the tests and their discovery run them.
-        # Emscripten's toolchain finds Node.js only on the path. A simulator build's run on a simulator device.
-        if web:
-            found.append("-DCMAKE_CROSSCOMPILING_EMULATOR=" + emsdk.node(directory))
-        if simulator:
-            found.append("-DCMAKE_CROSSCOMPILING_EMULATOR=" + simulator_runner(platform))
+        if emulator:
+            found.append("-DCMAKE_CROSSCOMPILING_EMULATOR=" + emulator)
         found += ["-D%s=%s" % entry for entry in entries.items()]
         return found
 
@@ -404,21 +418,29 @@ def configure(source, directory, build_type, flags="", out=None, web=False, plat
         """Returns true if the cache holds `value` for the entry `name`, of whatever type."""
         return any(line.startswith(name + ":") and line.endswith("=" + value) for line in lines)
 
+    # An Android tree that packages with other tools, as one from before the pins changed, is configured anew too, since
+    # CMake keeps a tree's toolchain.
+    toolchain = android.toolchain() if chosen.android else []
+
     # A tree that another generator configured, or that was configured from another checkout's sources, is configured
     # again, with Ninja.
     lines = cache(directory)
     if lines is not None and ("CMAKE_GENERATOR:INTERNAL=Ninja" not in lines
-                              or not same_path(cached_home(lines), source)):
+                              or not same_path(cached_home(lines), source)
+                              or not all(cached(*option[2:].split("=", 1)) for option in toolchain)):
         shutil.rmtree(directory)
         lines = None
     if lines is None and web:
         dev.run(["cmake", "-S", source, "-B", directory, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + build_type,
                  "-DCMAKE_TOOLCHAIN_FILE=" + emsdk.toolchain(), *options()], stdout=out, stderr=out)
-    elif lines is None and platform:
-        chosen = UIKIT_PLATFORMS[platform]
-        sysroot = chosen.simulator_sdk if simulator else chosen.sdk
+    elif lines is None and chosen.android:
         dev.run(["cmake", "-S", source, "-B", directory, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + build_type,
-                 "-DCMAKE_SYSTEM_NAME=" + chosen.system, "-DCMAKE_OSX_SYSROOT=" + sysroot,
+                 *toolchain, *options()], stdout=out, stderr=out)
+    elif lines is None and chosen.uikit:
+        platform = UIKIT_PLATFORMS[chosen.platform]
+        sysroot = platform.simulator_sdk if chosen.simulator else platform.sdk
+        dev.run(["cmake", "-S", source, "-B", directory, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + build_type,
+                 "-DCMAKE_SYSTEM_NAME=" + platform.system, "-DCMAKE_OSX_SYSROOT=" + sysroot,
                  "-DCMAKE_OSX_ARCHITECTURES=arm64", *options()], stdout=out, stderr=out)
     elif lines is None and dev.WINDOWS:
         # MSVC's default flags, such as /EHsc, stay, and the build's flags add to them. The linker takes none.
@@ -435,8 +457,7 @@ def configure(source, directory, build_type, flags="", out=None, web=False, plat
           or "PR_DEVELOP:BOOL=ON" not in lines or "PR_APPS:BOOL=ON" not in lines
           or "PR_PLATFORM_MIMALLOC:BOOL=" + mimalloc not in lines
           or "CMAKE_BUILD_TYPE:STRING=" + build_type not in lines
-          or (web and not cached("CMAKE_CROSSCOMPILING_EMULATOR", emsdk.node(directory)))
-          or (simulator and not cached("CMAKE_CROSSCOMPILING_EMULATOR", simulator_runner(platform)))
+          or (emulator and not cached("CMAKE_CROSSCOMPILING_EMULATOR", emulator))
           or (openssl and not cached("OPENSSL_ROOT_DIR", openssl))
           or not all(cached(name, value) for name, value in entries.items())):
         dev.run(["cmake", "-S", source, "-B", directory, "-DCMAKE_BUILD_TYPE=" + build_type, *options()], stdout=out,
@@ -460,8 +481,7 @@ def build(name="default", targets=(), keep_going=False, lean=False, configure_on
         for example, names in EXAMPLE_CHECKOUTS.items():
             if not targets or example in targets:
                 checkouts.fetch(*names)
-    configure(dev.ROOT, chosen.directory, chosen.build_type, chosen.flags, web=chosen.web, platform=chosen.platform,
-              simulator=chosen.simulator, entries=chosen.cache_entries())
+    configure(dev.ROOT, chosen)
     if configure_only:
         return chosen
     command = ["cmake", "--build", chosen.directory]

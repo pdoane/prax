@@ -33,6 +33,10 @@ struct NetPeer {
     uint16_t comfy;               // a fake ComfyUI server, over TCP
     uint16_t closed;              // a port that nothing listens on
     const PrBlob* PR_NULLABLE ca; // DER
+
+    // Whether connections reach the servers through a tunnel that closes both directions with either, as adb's does
+    // from an Android device. A client cannot then finish sending and read on.
+    bool tunneled;
 };
 
 // Reads the peer from the directory that PR_NET_PEER names. Returns false if the tests run without the peer.

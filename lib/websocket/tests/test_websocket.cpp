@@ -173,6 +173,8 @@ TEST_CASE("messages echo both ways, and the client's close completes the closing
     const char* const schemes[] = {"ws", "wss"};
     for (const char* scheme : schemes) {
         CAPTURE(scheme);
+        if (scheme[2] == 's' && fixture.tls == nullptr)
+            continue;
         Probe probe{
             .send = Array<Message>({
                 {PrWebSocketMessageKind_Text, "hello \xE2\x9C\x93"},

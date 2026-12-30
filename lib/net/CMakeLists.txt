@@ -37,7 +37,8 @@ if (PR_DEVELOP)
     function(pr_net_tests name)
         add_executable(${name} ${ARGN})
         target_link_libraries(${name} PRIVATE net_peer prax::net_sockets prax::core_cpp test_main pr_warnings)
-        pr_add_test(${name} COMMAND ${Python3_EXECUTABLE} -m tools.harness.net_peer $<TARGET_FILE:${name}>
+        pr_add_test(${name} COMMAND ${Python3_EXECUTABLE} -m tools.harness.net_peer
+                    ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:${name}>
                     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
     endfunction()
 

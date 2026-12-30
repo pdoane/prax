@@ -124,7 +124,11 @@ struct Features {
     Window* PR_NULLABLE dialog = nullptr;
     Window* PR_NULLABLE borderless = nullptr;
 
+    // The page that shows. A window too narrow for the pages' list, a page and the log side by side shows the list or
+    // the page, and goes back from the page to the list.
     Page page = Page_Lifecycle;
+    bool narrow = false;
+    bool listing = true;            // in a narrow window, true to show the list
 
     // The events that reached the application and its windows, the latest last.
     Array<String> log;

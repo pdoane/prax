@@ -1855,9 +1855,10 @@ typedef struct PrGpuSwapChainInfo {
 
     // The luminance in cd/m² of a linear 1 in the textures' color space, before its encoding, or 0 where the space's
     // values are relative to SDR white: 80 in linear scRGB (SrgbLinear on Windows and Linux), 10000 in HDR10
-    // (Rec2100Pq), and 0 in sRGB and in extended sRGB on Apple's platforms (EDR), where SDR white is 1 whatever the
-    // display shows it as. It says what the textures' values mean, and nothing about the display: the display's SDR
-    // white comes from the application's display (PrColorDisplay's sdrWhite), and prGpuSdrWhite combines the two.
+    // (Rec2100Pq), and 0 in sRGB, in extended sRGB on Apple's platforms (EDR) and in linear scRGB on Android, where SDR
+    // white is 1 whatever the display shows it as. It says what the textures' values mean, and nothing about the
+    // display: the display's SDR white comes from the application's display (PrColorDisplay's sdrWhite), and
+    // prGpuSdrWhite combines the two.
     float unitNits;
 } PrGpuSwapChainInfo;
 

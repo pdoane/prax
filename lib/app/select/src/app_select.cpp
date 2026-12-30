@@ -10,6 +10,9 @@
 #if defined(PR_APP_HAS_UIKIT)
 #include "pr/app_uikit.h"
 #endif
+#if defined(PR_APP_HAS_ANDROID)
+#include "pr/app_android.h"
+#endif
 #if defined(PR_APP_HAS_WIN32)
 #include "pr/app_win32.h"
 #endif
@@ -28,7 +31,7 @@ namespace pr_impl {
 namespace {
 
 constexpr PrStringView kBackendNames[PrAppBackend_Count] = {
-    "default", "appkit", "uikit", "win32", "web", "wayland", "x11",
+    "default", "appkit", "uikit", "win32", "web", "wayland", "x11", "android",
 };
 
 // The backends that the build includes, in order of preference, followed by Default. Default creates the first that
@@ -39,6 +42,9 @@ constexpr PrAppBackend kBuilt[] = {
 #endif
 #if defined(PR_APP_HAS_UIKIT)
     PrAppBackend_UiKit,
+#endif
+#if defined(PR_APP_HAS_ANDROID)
+    PrAppBackend_Android,
 #endif
 #if defined(PR_APP_HAS_WIN32)
     PrAppBackend_Win32,
@@ -91,6 +97,9 @@ PrApp* PR_NULLABLE createApp(PrAppBackend backend, const PrAppOptions& chosen) {
 #endif
 #if defined(PR_APP_HAS_UIKIT)
         case PrAppBackend_UiKit: return prAppUiKitCreate(&chosen);
+#endif
+#if defined(PR_APP_HAS_ANDROID)
+        case PrAppBackend_Android: return prAppAndroidCreate(&chosen);
 #endif
 #if defined(PR_APP_HAS_WIN32)
         case PrAppBackend_Win32: return prAppWin32Create(&chosen);

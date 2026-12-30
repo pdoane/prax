@@ -19,7 +19,7 @@ an immediate mode framework on top, improving ergonomics and performance.
 Prax can be embedded in an existing application or be the base of a standalone one. For example, an application can
 link the compression library it already uses or plug in its own GPU abstraction layer, and Prax has built-in
 implementations so that it needs few external dependencies. The same application can run on desktop, mobile, and the
-web; the Status section says what runs today.
+web.
 
 ## How it fits together
 
@@ -43,12 +43,11 @@ conformance. Benchmarks measure immediate-mode frames and dynamic retained docum
 
 ## Status
 
-Prax is approaching pre-alpha on macOS, iOS, tvOS, visionOS, Windows and Linux. The suites' scoreboards
+Prax is approaching pre-alpha on macOS, iOS, tvOS, visionOS, Windows, Linux, Android and the web. The suites' scoreboards
 (`suites/*/scoreboard.md`) record what passes.
 
 Coming soon:
 
-- **Platforms.** The web, then Android.
 - **3D.** A scene renderer, composed with 2D in one frame.
 - **Audio and video.** Audio devices and the Web Audio API, synthesis, recording an application to video, reading
   video and audio files.
@@ -57,12 +56,25 @@ Coming soon:
 
 ## Usage
 
-Prax builds with CMake 3.28 or newer, a C17 and C++20 compiler (MSVC on Windows), Git, and Python 3, which generates
-its tables (Unicode's and CLDR's data, the web's specifications) as it builds. A machine keeps what the generators
-write in `third_party/generated`, which every build of the machine reuses. It targets arm64, and x86-64 with
-x86-64-v3 (AVX2). It runs on macOS 14 or newer on Apple Silicon, on iOS and tvOS 17 or newer, on visionOS 2 or
-newer, and on Windows 10 version 1809 or newer; configuring a build for anything older fails. On Linux, the system
-provides the libraries of its window systems and fonts, whose development packages the build needs, as Ubuntu names them:
+Prax runs on these systems, and configuring a build for anything older fails:
+
+| System | Oldest version | Processor |
+| --- | --- | --- |
+| macOS | 14 | Apple Silicon |
+| iOS and tvOS | 17 | arm64 |
+| visionOS | 2 | arm64 |
+| Windows | 10, version 1809 | arm64, or x86-64 with AVX2 (x86-64-v3) |
+| Linux | | arm64, or x86-64 with AVX2 (x86-64-v3) |
+| Android | 10 | arm64 |
+| The web | | WebAssembly with SIMD |
+
+A build needs CMake 3.28 or newer, a C17 and C++20 compiler (MSVC on Windows), Git, and Python 3.
+
+Python generates Prax's tables, such as Unicode's and CLDR's data and the web's specifications, during the build. They
+are kept in `third_party/generated`, which every build on the machine reuses.
+
+On Linux, the system provides the libraries of its window systems and fonts. A build needs their development packages,
+which Ubuntu names:
 
 ```sh
 apt-get install pkg-config libxcb1-dev libxcb-xkb-dev libxcb-randr0-dev libxcb-present-dev libxcb-xfixes0-dev \
@@ -141,6 +153,7 @@ are off, and a program that names one turns its option on. A development build (
 | app | `PR_APP_WIN32` | Win32 | Windows | on |
 | app | `PR_APP_WAYLAND` | Wayland, chosen before X11 where a compositor runs | Linux | on |
 | app | `PR_APP_X11` | X11 | Linux | on |
+| app | `PR_APP_ANDROID` | an activity | Android | on |
 | app | `PR_APP_WEB` | a web page's canvas | the web | on |
 | audio | `PR_AUDIO_MEMORY` | output kept in memory, for a run without a device | every platform | on where there is no other |
 | audio | `PR_AUDIO_APPLE` | Core Audio | Apple platforms | on |
@@ -167,6 +180,7 @@ are off, and a program that names one turns its option on. A development build (
 | system fonts | `PR_FONT_CORETEXT` | CoreText | Apple platforms | on |
 | system fonts | `PR_FONT_DIRECTWRITE` | DirectWrite | Windows | on |
 | system fonts | `PR_FONT_FONTCONFIG` | fontconfig | Linux | on |
+| system fonts | `PR_FONT_ANDROID` | the NDK's font matcher | Android | on |
 | gpu | `PR_GPU_METAL` | Metal 3 | Apple platforms | on |
 | gpu | `PR_GPU_METAL4` | Metal 4, for experiments | macOS | off |
 | gpu | `PR_GPU_D3D12` | Direct3D 12 | Windows | on |
@@ -188,6 +202,7 @@ are off, and a program that names one turns its option on. A development build (
 | net | `PR_NET_NULL` | no connections, and an event loop that the caller runs | every platform | on for the web |
 | process launcher | `PR_PROCESS_POSIX` | posix_spawn | macOS and Linux | on |
 | process launcher | `PR_PROCESS_WINDOWS` | CreateProcessW | Windows | on |
+| resources | `PR_RESOURCE_ANDROID` | the package's assets | Android | on |
 | resources | `PR_RESOURCE_APPLE` | the application bundle | Apple platforms | on |
 | resources | `PR_RESOURCE_LINUX` | the files beside the executable | Linux | on |
 | resources | `PR_RESOURCE_WEB` | the files that the page packages | the web | on |

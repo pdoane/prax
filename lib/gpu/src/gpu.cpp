@@ -1433,7 +1433,8 @@ PrStatus prGpuSwapChainEnsure(PrGpuDevice* device, PrSurface surface, const PrGp
         PrGpuSwapChain* PR_NULLABLE* PR_NONNULL swapChain) {
     PrGpuSwapChain* held = *swapChain;
     if (held != nullptr && refusal(device) == PrStatus_Ok && held->deviceFn(held) == device &&
-            held->surface.kind == surface.kind && held->surface.handle == surface.handle && held->desc == *desc)
+            held->surface.kind == surface.kind && held->surface.handle == surface.handle &&
+            held->surface.extendedRange == surface.extendedRange && held->desc == *desc)
         return PrStatus_Ok;
     prGpuSwapChainDestroy(held);
     return prGpuSwapChainCreate(device, surface, desc, swapChain);

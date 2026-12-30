@@ -673,10 +673,10 @@ uint32_t prUiPressCount(const PrUi* ui, uint8_t button);
 // so a press on a dialog's cover dismisses no dialog beneath it.
 bool prUiPressedOutside(const PrUi* ui, PrLayoutNode node, uint8_t button);
 
-// Returns true if the current round dismisses the popup whose content is the node, which floats from `from`: Escape,
-// which the node and `from` both claim, or a press of any button outside both. A popup that no element anchors, such as
-// a context menu at the pointer, passes kPrLayoutNodeNone, and a press outside the node dismisses it. The caller keeps
-// whether the popup is open, and closes it when this returns true.
+// Returns true if the current round dismisses the popup whose content is the node, which floats from `from`: Escape or
+// the system's back key, which the node and `from` both claim, or a press of any button outside both. A popup that no
+// element anchors, such as a context menu at the pointer, passes kPrLayoutNodeNone, and a press outside the node
+// dismisses it. The caller keeps whether the popup is open, and closes it when this returns true.
 bool prUiDismissed(PrUi* ui, PrLayoutNode node, PrLayoutNode from);
 
 // Returns how many auto-repeat ticks occurred in the current round while the node held a press of `button`. The first
@@ -827,6 +827,9 @@ const PrUiPayload* PR_NULLABLE prUiExportEnded(const PrUi* ui, PrAppDragOperatio
 // node claimed the key, it is used for focus traversal and activation. A key press that the input method takes for a
 // composition (PrAppKeyboardEvent::composing) is neither claimed nor captured. It goes to the focused node. Caps Lock
 // is not a modifier for routing: a claim never names it, and a key press matches whether it is on or off.
+//
+// A claim of PrAppKey_GoBack that a key press would reach also tells the system that the window goes back, in the
+// round's output (PrAppOutput's goesBack), so a node claims it only while it has somewhere to go back to.
 bool prUiKeyPressed(PrUi* ui, PrLayoutNode node, PrAppKey key, PrAppModifierFlags modifiers);
 
 // Captures `key` with exactly `modifiers` for the node, and returns true if such a key press was routed to the node in

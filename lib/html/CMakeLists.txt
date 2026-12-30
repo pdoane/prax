@@ -78,7 +78,7 @@ if (PR_DEVELOP)
                                                 prax::image_select prax::js prax::text)
     target_link_libraries(html_js_tests PRIVATE prax::text_select)
     target_link_libraries(html_js_tests PRIVATE test_files)
-    target_compile_definitions(html_js_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
+    pr_test_directories(html_js_tests PR_FONTS_DIR=${PR_TEST_FONTS_DIR})
 
     # What the tests of lib/html host without a script engine: a fetcher that they answer, and modules that they parse.
     add_library(html_test_fetch STATIC tests/support/html_test_fetch.cpp)
@@ -123,10 +123,10 @@ if (PR_DEVELOP)
     target_link_libraries(html_tests PRIVATE harness_files test_files)
     target_link_libraries(html_tests PRIVATE prax::semantic)
     target_link_libraries(html_tests PRIVATE prax::file)
-    target_compile_definitions(html_tests PRIVATE
-        PR_FONTS_DIR="${PR_TEST_FONTS_DIR}"
-        PR_HTML5LIB_DIR="${PR_TEST_HTML5LIB_DIR}"
-        PR_HTML_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/html_tests_files")
+    pr_test_directories(html_tests
+        PR_FONTS_DIR=${PR_TEST_FONTS_DIR}
+        PR_HTML5LIB_DIR=${PR_TEST_HTML5LIB_DIR}
+        PR_HTML_TEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/html_tests_files)
 
     # The Markdown DOM harness, which tools/suite/markdown/markdown_dom.py drives.
     pr_harness(markdown_dom prax::html tests/markdown_dom.cpp)

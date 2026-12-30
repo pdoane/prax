@@ -18,7 +18,7 @@ if (PR_DEVELOP AND (TARGET pr_file_posix OR TARGET pr_file_windows))
         tests/test_file_c.c
     )
     target_link_libraries(file_tests PRIVATE harness_files prax::file_select)
-    target_compile_definitions(file_tests PRIVATE PR_FILE_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/file_tests_files")
+    pr_test_directories(file_tests PR_FILE_TEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/file_tests_files)
     if (TARGET pr_file_posix)
         target_link_libraries(file_tests PRIVATE prax::file_posix)
         target_sources(file_tests PRIVATE backends/posix/tests/test_file_posix.cpp)

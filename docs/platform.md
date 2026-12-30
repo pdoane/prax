@@ -111,7 +111,8 @@ keeps bytes takes either without knowing which gave them.
 
 The build stages them where each backend finds them (`pr_resources`, `cmake/resources.cmake`): `Contents/Resources` of
 an application bundle on macOS; `<executable>.resources` beside the executable of any other program on Apple's
-platforms, within its bundle on iOS, and of every program on Linux and Windows; and on the web,
+platforms, within its bundle on iOS, and of every program on Linux and Windows; the assets of an Android
+application's package; and on the web,
 `/resources` of a page's file system, where the page packages them, or `<script>.resources` beside the script that
 Node.js runs.
 

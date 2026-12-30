@@ -5,12 +5,20 @@
 #include <stdio.h>
 #include <unistd.h>
 
-// The C library's backtraces, where it has them. WebAssembly's has none, and its runtime reports the stack of an abort.
-#if __has_include(<execinfo.h>)
+// The C library's backtraces, where it has them. Android's has them only from version 13, so the compiler's unwinder
+// walks the stack there. WebAssembly has neither, and its runtime reports the stack of an abort.
+#if defined(__ANDROID__)
+#include <dlfcn.h>
+#include <unwind.h>
+#define PR_POSIX_BACKTRACE 0
+#define PR_POSIX_UNWIND 1
+#elif __has_include(<execinfo.h>)
 #include <execinfo.h>
 #define PR_POSIX_BACKTRACE 1
+#define PR_POSIX_UNWIND 0
 #else
 #define PR_POSIX_BACKTRACE 0
+#define PR_POSIX_UNWIND 0
 #endif
 
 // Another thread's stack, which Mach reads on Apple's targets.
@@ -28,8 +36,43 @@
 namespace pr_impl {
 namespace {
 
-#if PR_POSIX_BACKTRACE
+#if PR_POSIX_BACKTRACE || PR_POSIX_UNWIND
 constexpr int kMaxFrames = 128;
+#endif
+
+#if PR_POSIX_UNWIND
+
+// The frames of a stack that the unwinder walks.
+struct Unwound {
+    uintptr_t frames[kMaxFrames];
+    int count;
+};
+
+_Unwind_Reason_Code unwound(struct _Unwind_Context* context, void* state) {
+    Unwound* found = static_cast<Unwound*>(state);
+    uintptr_t pc = _Unwind_GetIP(context);
+    if (pc != 0)
+        found->frames[found->count++] = pc;
+    return found->count < kMaxFrames ? _URC_NO_REASON : _URC_END_OF_STACK;
+}
+
+// Writes a frame as Android's own crash reports do, which ndk-stack reads: its place in the module that holds it, and
+// the function there if the module exports it.
+void writeFrame(int index, uintptr_t pc) {
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<void*>(pc), &info) == 0 || info.dli_fname == nullptr) {
+        dprintf(STDERR_FILENO, "  #%02d pc %016zx  <unknown>\n", index, size_t(pc));
+        return;
+    }
+    size_t place = pc - reinterpret_cast<uintptr_t>(info.dli_fbase);
+    if (info.dli_sname == nullptr) {
+        dprintf(STDERR_FILENO, "  #%02d pc %016zx  %s\n", index, place, info.dli_fname);
+        return;
+    }
+    dprintf(STDERR_FILENO, "  #%02d pc %016zx  %s (%s+%zu)\n", index, place, info.dli_fname, info.dli_sname,
+        size_t(pc - reinterpret_cast<uintptr_t>(info.dli_saddr)));
+}
+
 #endif
 
 #if PR_POSIX_MACH_THREADS
@@ -98,6 +141,11 @@ PR_NOINLINE void prCorePosixStackTraceWrite(uint32_t skip) {
     int skipped = int(skip) + 1;
     if (count > skipped)
         backtrace_symbols_fd(frames + skipped, count - skipped, STDERR_FILENO);
+#elif PR_POSIX_UNWIND
+    Unwound found{};
+    _Unwind_Backtrace(unwound, &found);
+    for (int i = int(skip) + 1; i < found.count; ++i)
+        writeFrame(i - int(skip) - 1, found.frames[i]);
 #else
     (void)skip;
 #endif

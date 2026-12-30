@@ -1254,6 +1254,44 @@ TEST_CASE("a key press goes to the nearest claim on the focused node's ancestors
     CHECK(seen == Array<String>({"root save", "field escape", "panel find", "root save"}));
 }
 
+TEST_CASE("the output goes back while a press of the back key would reach a claim") {
+    UiFixture f;
+    PrLayoutNode field = kPrLayoutNodeNone;
+    bool onPage = true;
+    bool dialog = false;
+    f.build = [&] {
+        if (onPage && prUiKeyPressed(f.ui, f.root, PrAppKey_GoBack, 0))
+            onPage = false;
+        field = kPrLayoutNodeNone;
+        if (dialog) {
+            PrUiPortalDesc desc{.kind = PrUiPortalKind_Dialog, .modal = true};
+            PrLayoutNode content = f.block(prUiPortal(f.ui, prHashString("dialog", 0), &desc, 0), 200, 100);
+            field = f.box(content, 0, 0, 100, 40, PrUiFlag_Focusable | PrUiFlag_Pressable);
+            if (prUiDismissed(f.ui, content, kPrLayoutNodeNone))
+                dialog = false;
+        }
+    };
+    f.frame();
+    CHECK(prUiOutput(f.ui).goesBack);
+    // The back key closes the dialog first, and then leaves the page.
+    dialog = true;
+    f.frame();
+    prUiSetFocus(f.ui, field);
+    f.frame();
+    CHECK(prUiOutput(f.ui).goesBack);
+    f.key(PrAppKey_GoBack);
+    f.frame();
+    CHECK(!dialog);
+    CHECK(onPage);
+    f.frame();
+    CHECK(prUiOutput(f.ui).goesBack);
+    f.key(PrAppKey_GoBack);
+    f.frame();
+    CHECK(!onPage);
+    f.frame();
+    CHECK(!prUiOutput(f.ui).goesBack);
+}
+
 TEST_CASE("a key pressed in a modal dialog reaches the claims within it, and none of what is beneath it") {
     UiFixture f;
     PrLayoutNode field = kPrLayoutNodeNone;

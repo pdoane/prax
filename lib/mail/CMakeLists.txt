@@ -42,7 +42,7 @@ if (PR_DEVELOP AND PR_NET_NULL)
     target_link_libraries(mail_tests PRIVATE prax::dns prax::fetch prax::file prax::http prax::imap prax::net prax::sasl
         prax::storage harness_files simulated_disk)
     target_link_libraries(mail_tests PRIVATE prax::net_null)
-    target_compile_definitions(mail_tests PRIVATE PR_MAIL_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/mail_tests_files")
+    pr_test_directories(mail_tests PR_MAIL_TEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/mail_tests_files)
 
     pr_module_stress(mail tests/stress_mail_faults.cpp)
     target_link_libraries(mail_stress PRIVATE prax::imap prax::net prax::net_null prax::storage simulated_disk)
