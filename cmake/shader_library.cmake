@@ -27,7 +27,7 @@
 #
 #   cmake -DSLANGC=<path> -DTARGETS=<target>[|<target>...] -DVARIABLE=<name> [-DINCLUDES=<directory>[|...]]
 #         [-DDEFINES=<macro>[|...]] [-DMETAL_SDK=<sdk>] [-DPRECISE=ON] -DSOURCE=<path> -DHEADER=<path>
-#         -DSCRATCH=<directory> -DROOT=<directory> [-DDEPFILE=<path>] -P shader_library.cmake
+#         -DSCRATCH=<directory> -DROOT=<directory> [-DDEPFILE=<path>] [-DSTAMP=<path>] -P shader_library.cmake
 #
 # DEFINES names macros that every target compiles the source with, each defined to 1, beside the target's own.
 #
@@ -776,7 +776,17 @@ alignas(16) const unsigned char @VARIABLE@[] = {
 @bytes@};
 ")
 
-# The dependency file: the header, and every file that a compile read.
+# The dependency file: the command's output (the stamp, else the header), and every file that a compile read.
+if (STAMP)
+    set(depfile_output "${STAMP}")
+else()
+    set(depfile_output "${HEADER}")
+endif()
 if (DEPFILE)
-    write_depfile("${DEPFILE}" "${HEADER}")
+    write_depfile("${DEPFILE}" "${depfile_output}")
+endif()
+# The stamp, touched on every run even when the header's bytes are the same (file(CONFIGURE) above leaves the header's
+# time as it was then): the build tool sees this run as done, so it does not run again until an input changes.
+if (STAMP)
+    file(TOUCH "${STAMP}")
 endif()
