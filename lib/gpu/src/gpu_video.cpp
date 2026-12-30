@@ -24,50 +24,49 @@ constexpr uint8_t kDefault8x8Inter[64] = {
     32, 32, 32, 33, 33, 35,
 };
 
-// Returns the values of list `i` of a set's twelve, of which the first six are 4x4 and the others 8x8.
-uint8_t* listOf(PrGpuH264ScalingLists& lists, uint32_t i) {
-    return i < 6 ? lists.list4x4[i] : lists.list8x8[i - 6];
+// Resolves the six lists of one size, of which `present` and `useDefault` hold a bit each: those present and not
+// default as coded, and the others by the fall-back rule. The 4x4 lists are intra's Y, Cb and Cr and then inter's, and
+// the 8x8 lists alternate intra and inter. The first of each falls back to the sequence's list or the default, and the
+// others to the list of their kind before them.
+template <uint32_t kSize>
+void resolveSize(uint32_t present, uint32_t useDefault, const uint8_t (&coded)[6][kSize],
+        const uint8_t (*PR_NULLABLE fallback)[kSize], const uint8_t (&intra)[kSize], const uint8_t (&inter)[kSize],
+        uint8_t (&out)[6][kSize]) {
+    constexpr bool k4x4 = kSize == 16;
+    for (uint32_t i = 0; i < 6; ++i) {
+        bool first = k4x4 ? i % 3 == 0 : i < 2;
+        const uint8_t* values = (k4x4 ? i < 3 : i % 2 == 0) ? intra : inter;
+        if ((present & (1u << i)) != 0) {
+            if ((useDefault & (1u << i)) == 0)
+                values = coded[i];
+        } else if (!first) {
+            values = out[i - (k4x4 ? 1 : 2)];
+        } else if (fallback != nullptr) {
+            values = fallback[i];
+        }
+        prMemCopy(out[i], values, kSize);
+    }
 }
 
-// Returns the default values of list `i`: intra for Y, Cb and Cr of 4x4 and the even lists of 8x8.
-const uint8_t* defaultOf(uint32_t i) {
-    if (i < 6)
-        return i < 3 ? kDefault4x4Intra : kDefault4x4Inter;
-    return (i - 6) % 2 == 0 ? kDefault8x8Intra : kDefault8x8Inter;
-}
-
-// Resolves the lists of a set: those present and not default as coded, and the others by fall-back rule A, or rule B
-// where `fallback` gives the sequence's lists (itu-t-h264 Table 7-2).
+// Resolves the lists of a set, by fall-back rule A, or rule B where `fallback` gives the sequence's lists (itu-t-h264
+// Table 7-2). The bits of the 8x8 lists follow the six of the 4x4 lists.
 void resolveLists(uint16_t present, uint16_t useDefault, const PrGpuH264ScalingLists& coded,
         const PrGpuH264ScalingLists* PR_NULLABLE fallback, PrGpuH264ScalingLists* out) {
-    for (uint32_t i = 0; i < 12; ++i) {
-        uint32_t size = i < 6 ? 16 : 64;
-        uint8_t* to = listOf(*out, i);
-        if ((present & (1u << i)) != 0) {
-            const uint8_t* from = listOf(const_cast<PrGpuH264ScalingLists&>(coded), i);
-            if ((useDefault & (1u << i)) != 0)
-                from = defaultOf(i);
-            prMemCopy(to, from, size);
-            continue;
-        }
-        // The first of each kind falls back to the default or the sequence's; the others to the list of their kind
-        // before them: the 4x4 list before, and the 8x8 list of the same intra or inter two before.
-        bool first = i == 0 || i == 3 || i == 6 || i == 7;
-        if (first && fallback != nullptr)
-            prMemCopy(to, listOf(const_cast<PrGpuH264ScalingLists&>(*fallback), i), size);
-        else if (first)
-            prMemCopy(to, defaultOf(i), size);
-        else
-            prMemCopy(to, listOf(*out, i < 6 ? i - 1 : i - 2), size);
-    }
+    resolveSize(present, useDefault, coded.list4x4, fallback != nullptr ? fallback->list4x4 : nullptr, kDefault4x4Intra,
+        kDefault4x4Inter, out->list4x4);
+    resolveSize(present >> 6, useDefault >> 6, coded.list8x8, fallback != nullptr ? fallback->list8x8 : nullptr,
+        kDefault8x8Intra, kDefault8x8Inter, out->list8x8);
 }
 
 // Makes every list of a set flat: 16 throughout.
 void flatten(PrGpuH264ScalingLists* lists) {
-    for (uint32_t i = 0; i < 12; ++i) {
-        uint8_t* list = listOf(*lists, i);
-        for (uint32_t j = 0; j < (i < 6 ? 16u : 64u); ++j)
-            list[j] = 16;
+    for (uint8_t (&list)[16] : lists->list4x4) {
+        for (uint8_t& value : list)
+            value = 16;
+    }
+    for (uint8_t (&list)[64] : lists->list8x8) {
+        for (uint8_t& value : list)
+            value = 16;
     }
 }
 

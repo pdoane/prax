@@ -22,3 +22,6 @@ target_link_libraries(consumer PRIVATE prax::core prax::draw prax::text prax::te
 # A resource of the consumer's own, staged as Prax's programs' are, which the program reads back.
 pr_resources(consumer ${CMAKE_CURRENT_SOURCE_DIR}/resource.txt@package/resource.txt)
 pr_stage_resources()
+
+# A shader of the consumer's own, compiled for the backends of lib/gpu that the package has.
+pr_slang(consumer shaders/consumer.slang VARIABLE kConsumerShaders)

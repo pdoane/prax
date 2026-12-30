@@ -300,12 +300,76 @@ jobs:
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
           [ "$PASSED" = true ]
 
+  # The applications of other toolkits that embed Prax (embed/README.md), nightly, so that they keep building, and
+  # linking no more of Prax than they show it needs, as Prax changes. Linux has the toolkits of these as packages.
+  embed:
+    needs: generate
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_KEY: ccache-embed-${{ github.ref_name }}
+      CCACHE_MAXSIZE: 1G
+      CCACHE_NOHASHDIR: "true"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+
+      - name: Install the build's tools, and Qt and SDL
+        run: |
+          python -m pip install --disable-pip-version-check "cmake>=3.28" ninja
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends ccache pkg-config libfontconfig-dev libssl-dev \
+            libxcb1-dev libxcb-xkb-dev libxcb-randr0-dev libxcb-present-dev libxcb-xfixes0-dev libxcb-shape0-dev \
+            libxcb-xinput-dev libxcb-cursor-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev wayland-protocols \
+            libdecor-0-dev libpulse-dev qt6-base-dev libsdl3-dev
+
+      - name: Restore the generators' runs
+        uses: actions/cache/restore@v4
+        with:
+          path: third_party/generated
+          key: ${{ needs.generate.outputs.key }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ env.CCACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ env.CCACHE_KEY }}-
+
+      - name: ./dev.sh embed --build
+        run: |
+          ccache --zero-stats
+          ./dev.sh embed --build embed_qt draw_sdl
+
+      - name: Trim the compiler cache
+        if: always()
+        run: |
+          ccache --show-stats
+          ccache --evict-older-than 1d
+
+      - name: Save the compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ env.CCACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
+
   # The nightly run's outcome, as an issue: a run that fails opens one assigned to the repository's owner, or comments on
   # the one that is open, and a run that passes closes it. GitHub mails the issue's assignee. Its mail about runs is one
   # setting for every workflow of an account, so an owner who turns it off to hear nothing of pull requests' runs would
   # hear nothing of main's either.
   report:
-    needs: [generate, ci, package]
+    needs: [generate, ci, package, embed]
     if: always() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5

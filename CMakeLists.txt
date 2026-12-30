@@ -84,7 +84,8 @@ endif()
 
 # What the build makes. By default it makes the libraries, and installs them where Prax is built on its own. A
 # development build (./dev.sh) adds their tests and what the tests drive, with warnings as errors, and by default the
-# tools that check and measure them (PR_TOOLS). Prax beside other implementations is a project of its own (compare/).
+# tools that check and measure them (PR_TOOLS). Prax beside other implementations is a project of its own (compare/),
+# and so are the applications of other toolkits that embed it (embed/).
 option(PR_DEVELOP "Build the tests, and by default the tools, with warnings as errors" OFF)
 # The tools of a development build that run beside the tests: the suites' harnesses, the viewer, the benchmarks, the
 # browsers' hosts and the pages' checks. Without them a development build has the tests and what the tests drive, as
@@ -154,7 +155,12 @@ set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+# Link-time optimization compiles a library to what only the same compiler's link reads, so whoever links the program
+# chooses it: a development build for its own programs, and a consumer's project for a source tree that it adds or a
+# package that it installs.
+if (PR_DEVELOP)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
 set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)
 
 # A profile build is optimized as the release build is, with the line tables that a profiler maps its samples to source
@@ -440,8 +446,8 @@ pr_backend_option(PR_WEBVIEW_WEBKIT "lib/webview's WebKit backend" "${PR_MACOS}"
 pr_backend_option(PR_WEBVIEW_WEBVIEW2 "lib/webview's WebView2 backend" "${WIN32}" "${WIN32}")
 include(lib/font_bundle/font_bundle.cmake)
 
-# The compiler of the shaders, and the shader libraries that it compiles for each backend.
-pr_slangc(PR_SLANGC)
+# What the shaders are compiled for (pr_slang): a library for each backend.
+set(PR_SLANG_METAL_OPTIONS "")
 if (APPLE)
     set(PR_SHADER_TARGETS metal)
     # A metallib runs on the platform that it was compiled for: macOS, or the devices or the simulator of a UIKit
@@ -474,6 +480,7 @@ if (APPLE)
         endif()
     endif()
     option(PR_GPU_METAL_SHADER_SOURCE "Compile Metal's shaders as the program runs, not in the build" ${metal_missing})
+    set(PR_SLANG_METAL_OPTIONS METAL_SDK ${PR_METAL_SDK} METAL_SOURCE ${PR_GPU_METAL_SHADER_SOURCE})
 elseif (WIN32)
     set(PR_SHADER_TARGETS dxil)
     if (PR_GPU_D3D11)
@@ -494,6 +501,8 @@ if (PR_GPU_VULKAN)
         list(APPEND PR_SHADER_TARGETS spirv_local_read spirv)
     endif()
 endif()
+pr_slang_options(TARGETS ${PR_SHADER_TARGETS} INCLUDE ${PROJECT_SOURCE_DIR}/lib/gpu/include
+                 ${PR_SLANG_METAL_OPTIONS})
 
 
 # Where the build's programs find the font bundles' files.

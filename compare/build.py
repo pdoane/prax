@@ -26,6 +26,7 @@ def build(targets, prax=()):
         builds.msvc_environment(ROOT)
     launcher = builds.compiler_launcher()
     dev.run(["cmake", "-S", dev.ROOT, "-B", PRAX, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+             "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON",  # as the release build is measured
              "-DCMAKE_INSTALL_PREFIX=" + PREFIX, *launcher, downloads])
     dev.run(["cmake", "--build", PRAX])
     dev.run(["cmake", "--install", PRAX], stdout=subprocess.DEVNULL)

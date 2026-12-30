@@ -40,8 +40,10 @@ foreach (package IN LISTS PR_PKG_CONFIG_PACKAGES)
         "if (NOT TARGET PkgConfig::${name})\n    pkg_check_modules(${name} REQUIRED IMPORTED_TARGET GLOBAL ${modules})\nendif()\n")
 endforeach()
 
+set(PR_PACKAGE_INCLUDE_DIR ${CMAKE_INSTALL_INCLUDEDIR})
 configure_package_config_file(${CMAKE_CURRENT_LIST_DIR}/prax-config.cmake.in
-    ${PROJECT_BINARY_DIR}/prax-config.cmake INSTALL_DESTINATION ${PR_PACKAGE_DIR})
+    ${PROJECT_BINARY_DIR}/prax-config.cmake INSTALL_DESTINATION ${PR_PACKAGE_DIR}
+    PATH_VARS PR_PACKAGE_INCLUDE_DIR)
 # Prax is before 1.0, so a minor version may change the API.
 write_basic_package_version_file(${PROJECT_BINARY_DIR}/prax-config-version.cmake COMPATIBILITY SameMinorVersion)
 install(FILES
@@ -49,9 +51,15 @@ install(FILES
     ${PROJECT_BINARY_DIR}/prax-config-version.cmake
     ${PROJECT_SOURCE_DIR}/cmake/pr_dependency.cmake
     ${PROJECT_SOURCE_DIR}/cmake/resources.cmake
+    ${PROJECT_SOURCE_DIR}/cmake/shader_library.cmake
+    ${PROJECT_SOURCE_DIR}/cmake/shader_reflect.cmake
+    ${PROJECT_SOURCE_DIR}/cmake/slang.cmake
     ${PROJECT_SOURCE_DIR}/cmake/stage_resources.cmake
     ${PROJECT_SOURCE_DIR}/lib/font_bundle/font_bundle.cmake
     DESTINATION ${PR_PACKAGE_DIR})
+
+# The shaders' side of lib/gpu's interface, which a shader includes beside the headers that its program does.
+install(FILES ${PROJECT_SOURCE_DIR}/lib/gpu/include/pr/gpu.slang DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/pr)
 
 install(FILES
     ${PROJECT_SOURCE_DIR}/LICENSE-MIT
