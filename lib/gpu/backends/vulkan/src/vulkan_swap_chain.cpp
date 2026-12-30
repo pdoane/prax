@@ -5,6 +5,9 @@
 // of the device, with a slot, that the swap chain owns. Each frame in flight acquires with a semaphore of its own,
 // which the submission that presents the frame waits for, and the submission signals a semaphore of the image's own
 // that the present waits for.
+//
+// A surface is lost where the system takes its window's buffers away, as Android can. The next acquire opens another
+// over the same window, and an acquire that cannot leaves it to the one after.
 
 #include "gpu/backends/vulkan/src/vulkan_swap_chain.h"
 
@@ -57,14 +60,24 @@ void releaseImages(VulkanDevice* d, VulkanSwapChain* s) {
     s->images.count = 0;
 }
 
+// Notes what a failure of Vulkan's says of the surface, and returns the status that it gives the frame: Lost if the
+// device is lost, and InvalidState otherwise.
+PrStatus failed(VulkanDevice* d, VulkanSwapChain* s, VkResult result) {
+    if (result == VK_ERROR_SURFACE_LOST_KHR)
+        s->surfaceLost = true;
+    vulkanCheck(d, result);
+    return d->lost.load() ? PrStatus_Lost : PrStatus_InvalidState;
+}
+
 // Makes the swap chain's VkSwapchainKHR at `extent`, in place of the one that it had. Returns InvalidState if the
-// surface cannot take images now, as while its window is minimized.
+// surface cannot take images now, as while its window is minimized or once it is lost.
 PrStatus rebuild(VulkanDevice* d, VulkanSwapChain* s, VkExtent2D requested) {
     waitFrames(d, s);
     VkExtent2D extent = requested;
     VkSurfaceCapabilitiesKHR capabilities;
-    if (!vulkanCheck(d, d->vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(d->physical, s->nativeSurface, &capabilities)))
-        return d->lost.load() ? PrStatus_Lost : PrStatus_InvalidState;
+    VkResult known = d->vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(d->physical, s->nativeSurface, &capabilities);
+    if (known != VK_SUCCESS)
+        return failed(d, s, known);
     if (capabilities.maxImageExtent.width == 0 || capabilities.maxImageExtent.height == 0)
         return PrStatus_InvalidState;
     if (extent.width < capabilities.minImageExtent.width)
@@ -105,8 +118,8 @@ PrStatus rebuild(VulkanDevice* d, VulkanSwapChain* s, VkExtent2D requested) {
     if (s->swapChain != VK_NULL_HANDLE)
         d->vk.DestroySwapchainKHR(d->device, s->swapChain, nullptr);
     s->swapChain = VK_NULL_HANDLE;
-    if (!vulkanCheck(d, result))
-        return d->lost.load() ? PrStatus_Lost : PrStatus_InvalidState;
+    if (result != VK_SUCCESS)
+        return failed(d, s, result);
     s->swapChain = created;
     s->extent = requested;
 
@@ -235,40 +248,63 @@ VkPresentModeKHR presentModeOf(VulkanDevice* d, VkSurfaceKHR surface, PrSurfaceK
     return VK_PRESENT_MODE_FIFO_KHR;
 }
 
-PrStatus swapChainCreate(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
-        PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out) {
-    VulkanDevice* d = vulkanDevice(device);
-    if (d->vk.CreateSwapchainKHR == nullptr || d->vk.GetPhysicalDeviceSurfaceSupportKHR == nullptr)
-        return PrStatus_NotSupported;
+// Opens a VkSurfaceKHR over the swap chain's surface, and chooses from what it allows how the swap chain presents.
+// Returns false if the surface opens none that the device's queue presents to.
+bool openSurface(VulkanDevice* d, VulkanSwapChain* s) {
     VkSurfaceKHR native = VK_NULL_HANDLE;
-    if (vulkanSurfaceCreate(d, surface, desc, &native) != VK_SUCCESS)
-        return PrStatus_NotSupported;
+    if (vulkanSurfaceCreate(d, &s->surface, &s->desc, &native) != VK_SUCCESS)
+        return false;
     VkBool32 supported = VK_FALSE;
     d->vk.GetPhysicalDeviceSurfaceSupportKHR(d->physical, d->queueFamily, native, &supported);
     if (!supported) {
         d->vk.DestroySurfaceKHR(d->instance, native, nullptr);
-        return PrStatus_NotSupported;
+        return false;
     }
     VkSurfaceCapabilitiesKHR capabilities{};
     d->vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(d->physical, native, &capabilities);
-    VulkanSwapChain* s = allocZeroed<VulkanSwapChain>();
-    static_cast<PrGpuSwapChain&>(*s) = kSwapChainFunctions;
-    gpuSharedSwapChainInit(s, device, surface, desc);
     s->nativeSurface = native;
-    s->presentMode = presentModeOf(d, native, surface->kind, desc->sync, &s->sync);
+    s->presentMode = presentModeOf(d, native, s->surface.kind, s->desc.sync, &s->sync);
     // A transparent swap chain presents premultiplied alpha where the surface composes it, and opaque elsewhere.
     s->compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    if ((desc->flags & PrGpuSwapChainFlag_Transparent) != 0 &&
+    if ((s->desc.flags & PrGpuSwapChainFlag_Transparent) != 0 &&
             (capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0)
         s->compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
-    s->current = UINT32_MAX;
     // The images may be copied from and into, because a draw that reads its target may copy it. They are also sampled
     // and read as input attachments if the surface allows it.
     constexpr VkImageUsageFlags kOptional = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
     s->usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
         (capabilities.supportedUsageFlags & kOptional);
-    bool android = surface->kind == PrSurfaceKind_AndroidWindow;
-    chooseFormat(d, s, android && !surface->extendedRange ? PrGpuSwapChainIntent_Sdr : desc->intent);
+    bool android = s->surface.kind == PrSurfaceKind_AndroidWindow;
+    chooseFormat(d, s, android && !s->surface.extendedRange ? PrGpuSwapChainIntent_Sdr : s->desc.intent);
+    return true;
+}
+
+// Destroys the VkSurfaceKHR, if one is open, and the swap chain over it, once the frames in flight are done.
+void closeSurface(VulkanDevice* d, VulkanSwapChain* s) {
+    waitFrames(d, s);
+    releaseImages(d, s);
+    if (s->swapChain != VK_NULL_HANDLE)
+        d->vk.DestroySwapchainKHR(d->device, s->swapChain, nullptr);
+    if (s->nativeSurface != VK_NULL_HANDLE)
+        d->vk.DestroySurfaceKHR(d->instance, s->nativeSurface, nullptr);
+    s->swapChain = VK_NULL_HANDLE;
+    s->nativeSurface = VK_NULL_HANDLE;
+    s->surfaceLost = false;
+}
+
+PrStatus swapChainCreate(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
+        PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out) {
+    VulkanDevice* d = vulkanDevice(device);
+    if (d->vk.CreateSwapchainKHR == nullptr || d->vk.GetPhysicalDeviceSurfaceSupportKHR == nullptr)
+        return PrStatus_NotSupported;
+    VulkanSwapChain* s = allocZeroed<VulkanSwapChain>();
+    static_cast<PrGpuSwapChain&>(*s) = kSwapChainFunctions;
+    gpuSharedSwapChainInit(s, device, surface, desc);
+    if (!openSurface(d, s)) {
+        prMemoryFree(s);
+        return PrStatus_NotSupported;
+    }
+    s->current = UINT32_MAX;
     for (VkSemaphore& acquired : s->acquired) {
         VkSemaphoreCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
@@ -282,13 +318,9 @@ void swapChainDestroy(PrGpuSwapChain* swapChain) {
     PrGpuDevice* device = static_cast<GpuSharedSwapChain*>(swapChain)->device;
     VulkanDevice* d = vulkanDevice(device);
     VulkanSwapChain* s = swapChainOf(swapChain);
-    waitFrames(d, s);
-    releaseImages(d, s);
-    if (s->swapChain != VK_NULL_HANDLE)
-        d->vk.DestroySwapchainKHR(d->device, s->swapChain, nullptr);
+    closeSurface(d, s);
     for (VkSemaphore acquired : s->acquired)
         d->vk.DestroySemaphore(d->device, acquired, nullptr);
-    d->vk.DestroySurfaceKHR(d->instance, s->nativeSurface, nullptr);
     s->images.reset();
     prMemoryFree(s);
 }
@@ -313,8 +345,14 @@ PrStatus swapChainAcquire(PrGpuSwapChain* swapChain, PrUVec2 extent, PrGpuSwapCh
         swapChainWait(swapChain);
     s->waited = false;
     for (uint32_t attempt = 0; attempt < 2; ++attempt) {
+        if (s->surfaceLost)
+            closeSurface(d, s);
+        if (s->nativeSurface == VK_NULL_HANDLE && !openSurface(d, s))
+            return PrStatus_InvalidState;
         if (s->swapChain == VK_NULL_HANDLE || s->extent.width != extent.x || s->extent.height != extent.y) {
             PrStatus status = rebuild(d, s, VkExtent2D{extent.x, extent.y});
+            if (s->surfaceLost)
+                continue;
             if (status != PrStatus_Ok)
                 return status;
         }
@@ -326,8 +364,10 @@ PrStatus swapChainAcquire(PrGpuSwapChain* swapChain, PrUVec2 extent, PrGpuSwapCh
             continue;
         }
         if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
-            vulkanCheck(d, result);
-            return d->lost.load() ? PrStatus_Lost : PrStatus_InvalidState;
+            PrStatus status = failed(d, s, result);
+            if (s->surfaceLost)
+                continue;
+            return status;
         }
         s->current = image;
         out->color = PrGpuTexture{s->images.data[image].slot};
@@ -371,11 +411,11 @@ void vulkanSwapChainPresentAll(VulkanDevice* d, VulkanCommands* c) {
         info.pSwapchains = &s->swapChain;
         info.pImageIndices = &present.image;
         VkResult result = d->lost.load() ? VK_ERROR_DEVICE_LOST : d->vk.QueuePresentKHR(d->queue, &info);
-        // An out-of-date swap chain is made again at the next acquire.
+        // An out-of-date swap chain is made again at the next acquire, and so is a lost surface.
         if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
             s->extent = VkExtent2D{0, 0};
-        else
-            vulkanCheck(d, result);
+        else if (result != VK_SUCCESS)
+            failed(d, s, result);
         s->frameFences[s->frame] = c->fence;
         s->frame = (s->frame + 1) % kSwapChainFrames;
         s->current = UINT32_MAX;
