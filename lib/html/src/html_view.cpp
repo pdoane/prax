@@ -39,6 +39,7 @@
 #include "dom/src/dom_range.h"
 #include "dom/src/dom_selection.h"
 #include "html/src/html_focus.h"
+#include "html/src/html_form_submission.h"
 #include "html/src/html_forms.h"
 #include "html/src/html_interface.h"
 #include "html/src/html_page.h"
@@ -194,6 +195,7 @@ struct HtmlView {
     PrAppWindow* PR_NULLABLE window; // whose application's clipboard the view reads and writes
 
     bool typing;                    // true from a keydown that no listener canceled until its text or its release
+    bool untyped;                   // true from a keydown whose text is dropped until its release or the next keydown
     bool composing;                 // true during an input method's composition
     bool committing;                // true from the end of a composition until the text that it commits
 
@@ -572,7 +574,7 @@ void hover(HtmlView* v) {
     PrDomNode* captured = pointer.captureTarget;
     PrDomElement* target = captured != nullptr ? boundaryElement(captured) : element;
     if (target != nullptr)
-        prDomNodeRetain(prDomElementAsNode(target));
+        domNodeHold(prDomElementAsNode(target));
     movePointer(v, pointer, target, hit.point, &move);
     if (pointer.primary)
         moveMouse(v, target, hit.point, &move);
@@ -583,7 +585,7 @@ void hover(HtmlView* v) {
             fireMouse(v, "mousemove", target, hit.point, &move);
     }
     if (target != nullptr)
-        prDomNodeRelease(prDomElementAsNode(target));
+        domNodeUnhold(prDomElementAsNode(target));
 }
 
 // Returns where a wheel of `phase` falls in its sequence (PrLayoutWheelPhase).
@@ -835,7 +837,7 @@ int16_t mouseButtonOf(uint8_t button) {
 // Drops the view's hold on the pressed element.
 void release(HtmlView* v) {
     if (v->pressed != nullptr)
-        prDomNodeRelease(prDomElementAsNode(v->pressed));
+        domNodeUnhold(prDomElementAsNode(v->pressed));
     v->pressed = nullptr;
 }
 
@@ -907,7 +909,7 @@ void hoverScrollbar(HtmlView* v, PrVec2 point) {
         prDomNodeRelease(prDomDocumentAsNode(v->scrollbarDocument));
         v->scrollbarDocument = nullptr;
         if (v->scrollbarElement != nullptr)
-            prDomNodeRelease(prDomElementAsNode(v->scrollbarElement));
+            domNodeUnhold(prDomElementAsNode(v->scrollbarElement));
         v->scrollbarElement = nullptr;
     }
     v->scrollbarOver = over;
@@ -921,9 +923,9 @@ void hoverScrollbar(HtmlView* v, PrVec2 point) {
     v->scrollbarHit = at;
     if (owner != v->scrollbarElement) {
         if (owner != nullptr)
-            prDomNodeRetain(prDomElementAsNode(owner));
+            domNodeHold(prDomElementAsNode(owner));
         if (v->scrollbarElement != nullptr)
-            prDomNodeRelease(prDomElementAsNode(v->scrollbarElement));
+            domNodeUnhold(prDomElementAsNode(v->scrollbarElement));
         v->scrollbarElement = owner;
     }
     noteScrollbarPointer(v);
@@ -963,7 +965,7 @@ void endScrollbar(HtmlView* v) {
         prDomNodeRelease(prDomDocumentAsNode(v->scrollbarDocument));
     v->scrollbarDocument = nullptr;
     if (v->scrollbarElement != nullptr)
-        prDomNodeRelease(prDomElementAsNode(v->scrollbarElement));
+        domNodeUnhold(prDomElementAsNode(v->scrollbarElement));
     v->scrollbarElement = nullptr;
     v->scrollbarOver = false;
     v->thumbDragging = false;
@@ -972,14 +974,14 @@ void endScrollbar(HtmlView* v) {
 
 void endWheel(HtmlView* v) {
     if (v->wheelTarget != nullptr)
-        prDomNodeRelease(prDomElementAsNode(v->wheelTarget));
+        domNodeUnhold(prDomElementAsNode(v->wheelTarget));
     v->wheelTarget = nullptr;
 }
 
 // Drops the view's hold on the element that Space pressed.
 void releaseSpaced(HtmlView* v) {
     if (v->spaced != nullptr)
-        prDomNodeRelease(prDomElementAsNode(v->spaced));
+        domNodeUnhold(prDomElementAsNode(v->spaced));
     v->spaced = nullptr;
 }
 
@@ -1210,18 +1212,18 @@ void processCapture(HtmlView* v, HtmlPointer& pointer, const PrAppEvent* event) 
         return;
     // The events' listeners may change the capture, so the targets are held while they run.
     if (ending != nullptr)
-        prDomNodeRetain(ending);
+        domNodeHold(ending);
     if (begun != nullptr)
-        prDomNodeRetain(begun);
+        domNodeHold(begun);
     if (ending != nullptr)
         firePointer(pointer, "lostpointercapture", ending, v->pointer, event, -1, nullptr, 0);
     if (begun != nullptr)
         firePointer(pointer, "gotpointercapture", begun, v->pointer, event, -1, nullptr, 0);
     htmlPointerSetCaptureTarget(&pointer, pointer.pending);
     if (ending != nullptr)
-        prDomNodeRelease(ending);
+        domNodeUnhold(ending);
     if (begun != nullptr)
-        prDomNodeRelease(begun);
+        domNodeUnhold(begun);
 }
 
 // The boundary events of a move from one element to another, in the order in which a move fires them.
@@ -1255,11 +1257,11 @@ void movePointer(HtmlView* v, HtmlPointer& pointer, PrDomElement* PR_NULLABLE to
     };
     PrDomElement* from = pointer.previous;
     if (from != nullptr)
-        prDomNodeRetain(prDomElementAsNode(from));
+        domNodeHold(prDomElementAsNode(from));
     htmlPointerSetPrevious(&pointer, to);
     fireBoundaries(v, from, to, fire, &fired);
     if (from != nullptr)
-        prDomNodeRelease(prDomElementAsNode(from));
+        domNodeUnhold(prDomElementAsNode(from));
 }
 
 // Moves the effective position of the legacy mouse pointer to `to`
@@ -1272,7 +1274,7 @@ void moveMouse(HtmlView* v, PrDomElement* PR_NULLABLE to, PrVec2 point, const Pr
     PrDomElement* left = v->hovered;
     v->hovered = to;
     if (to != nullptr)
-        prDomNodeRetain(prDomElementAsNode(to));
+        domNodeHold(prDomElementAsNode(to));
     designate(v, to, prHtmlDocumentSetHover);
     struct Fired {
         PrVec2 point;
@@ -1285,7 +1287,7 @@ void moveMouse(HtmlView* v, PrDomElement* PR_NULLABLE to, PrVec2 point, const Pr
     };
     fireBoundaries(v, left, to, fire, &fired);
     if (left != nullptr)
-        prDomNodeRelease(prDomElementAsNode(left));
+        domNodeUnhold(prDomElementAsNode(left));
 }
 
 // Returns the element that a capture target `node` stands for in boundary events: the element itself, or null if the
@@ -1371,11 +1373,11 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
         return PrHtmlViewEventResult_Ignored;
     // The listeners of the press's events can take the element and the target out of their documents and release what
     // last held them, so both are held until the press is done.
-    prDomNodeRetain(prDomElementAsNode(element));
+    domNodeHold(prDomElementAsNode(element));
     HtmlPointer& pointer = pointerOf(view, event);
     if (!hovers(pointer.type)) {
         PrHtmlViewEventResult result = pressFinger(view, element, pointer, hit.point, event);
-        prDomNodeRelease(prDomElementAsNode(element));
+        domNodeUnhold(prDomElementAsNode(element));
         return result;
     }
     int16_t button = mouseButtonOf(event->pointer.button);
@@ -1386,9 +1388,9 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
     PrDomNode* captured = pointer.captureTarget;
     PrDomElement* target = captured != nullptr ? boundaryElement(captured) : element;
     PrDomNode* targetNode = captured != nullptr ? captured : prDomElementAsNode(element);
-    prDomNodeRetain(targetNode);
+    domNodeHold(targetNode);
     if (target != nullptr)
-        prDomNodeRetain(prDomElementAsNode(target));
+        domNodeHold(prDomElementAsNode(target));
     movePointer(view, pointer, target, hit.point, event);
     if (pointer.primary)
         moveMouse(view, target, hit.point, event);
@@ -1410,12 +1412,12 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
     if (button == 0) {
         release(view);
         view->pressed = element;
-        prDomNodeRetain(prDomElementAsNode(element));
+        domNodeHold(prDomElementAsNode(element));
     }
     if (target != nullptr)
-        prDomNodeRelease(prDomElementAsNode(target));
-    prDomNodeRelease(targetNode);
-    prDomNodeRelease(prDomElementAsNode(element));
+        domNodeUnhold(prDomElementAsNode(target));
+    domNodeUnhold(targetNode);
+    domNodeUnhold(prDomElementAsNode(element));
     return PrHtmlViewEventResult_Handled;
 }
 
@@ -1506,11 +1508,11 @@ PrHtmlViewEventResult releasePointer(HtmlView* view, const PrAppEvent* event) {
     }
     // The listeners of the release's events can take the element, the target and the capture out of their documents and
     // release what last held them, so all are held until the release is done.
-    prDomNodeRetain(targetNode);
+    domNodeHold(targetNode);
     if (element != nullptr)
-        prDomNodeRetain(prDomElementAsNode(element));
+        domNodeHold(prDomElementAsNode(element));
     if (target != nullptr)
-        prDomNodeRetain(prDomElementAsNode(target));
+        domNodeHold(prDomElementAsNode(target));
     movePointer(view, pointer, target, hit.point, event);
     if (pointer.primary)
         moveMouse(view, target, hit.point, event);
@@ -1526,22 +1528,22 @@ PrHtmlViewEventResult releasePointer(HtmlView* view, const PrAppEvent* event) {
         clicked = commonOf(pointer.downTarget, element);
     }
     if (clicked != nullptr)
-        prDomNodeRetain(prDomElementAsNode(clicked));
+        domNodeHold(prDomElementAsNode(clicked));
     if (clicked != nullptr) {
         int32_t detail = button == 0 ? int32_t(view->presses) : 1;
         firePointer(pointer, button == 0 ? "click" : "auxclick", prDomElementAsNode(clicked), hit.point, event,
             button, nullptr, detail);
-        prDomNodeRelease(prDomElementAsNode(clicked));
+        domNodeUnhold(prDomElementAsNode(clicked));
     }
     if (last)
         endPress(view, pointer, event, element, hit.point);
     if (button == 0)
         release(view);
     if (target != nullptr)
-        prDomNodeRelease(prDomElementAsNode(target));
+        domNodeUnhold(prDomElementAsNode(target));
     if (element != nullptr)
-        prDomNodeRelease(prDomElementAsNode(element));
-    prDomNodeRelease(targetNode);
+        domNodeUnhold(prDomElementAsNode(element));
+    domNodeUnhold(targetNode);
     return PrHtmlViewEventResult_Handled;
 }
 
@@ -1555,13 +1557,13 @@ void cancelPointer(HtmlView* view, const PrAppEvent* event) {
     if (target == nullptr && pointer.previous != nullptr)
         target = prDomElementAsNode(pointer.previous);
     if (target != nullptr) {
-        prDomNodeRetain(target);
+        domNodeHold(target);
         // A canceled pointer is nowhere (pointerevents4/#dfn-suppress-a-pointer-event-stream).
         PrAppEvent nowhere = *event;
         nowhere.pointer.position = PrVec2{};
         if (prDomNodeIsConnected(target))
             firePointer(pointer, "pointercancel", target, PrVec2{}, &nowhere, -1, nullptr, 0);
-        prDomNodeRelease(target);
+        domNodeUnhold(target);
     }
     pointer.buttons = 0;
     movePointer(view, pointer, nullptr, view->pointer, event);
@@ -1667,7 +1669,7 @@ PrHtmlViewEventResult pressFinger(HtmlView* view, PrDomElement* element, HtmlPoi
     // Fingers that are down together do not tap.
     for (HtmlViewFinger& other : view->fingers)
         other.taps = false;
-    prDomNodeRetain(prDomElementAsNode(element));
+    domNodeHold(prDomElementAsNode(element));
     view->fingers.push(HtmlViewFinger{
         .target = element,
         .id = event->pointer.id,
@@ -1728,12 +1730,12 @@ PrHtmlViewEventResult moveFinger(HtmlView* view, const PrAppEvent* hostEvent) {
         PrDomElement* over = captured != nullptr ? boundaryElement(captured) : hit.element;
         PrDomNode* target = captured != nullptr ? captured : over != nullptr ? prDomElementAsNode(over) : nullptr;
         if (target != nullptr) {
-            prDomNodeRetain(target);
+            domNodeHold(target);
             PrVec2 place = captured != nullptr ? point : hit.point;
             movePointer(view, pointer, over, place, event);
             if (prDomNodeIsConnected(target))
                 firePointer(pointer, "pointermove", target, place, event, -1, nullptr, 0);
-            prDomNodeRelease(target);
+            domNodeUnhold(target);
         }
     }
     finger = fingerOf(view, event->pointer.id);
@@ -1819,19 +1821,19 @@ PrHtmlViewEventResult liftFinger(HtmlView* view, const PrAppEvent* event) {
         element = hit.element;
         clicked = captured != nullptr ? over : element;
         if (element != nullptr)
-            prDomNodeRetain(prDomElementAsNode(element));
+            domNodeHold(prDomElementAsNode(element));
         if (clicked != nullptr)
-            prDomNodeRetain(prDomElementAsNode(clicked));
+            domNodeHold(prDomElementAsNode(clicked));
         PrVec2 at = captured != nullptr ? point : hit.point;
         point = hit.point;
         pointer->buttons = 0;
         preventMouse = pointer->preventMouse;
         if (target != nullptr) {
-            prDomNodeRetain(target);
+            domNodeHold(target);
             movePointer(view, *pointer, over, at, event);
             if (prDomNodeIsConnected(target))
                 firePointer(*pointer, "pointerup", target, at, event, 0, nullptr, 0);
-            prDomNodeRelease(target);
+            domNodeUnhold(target);
         }
         endPress(view, *pointer, event, nullptr, at);
     }
@@ -1847,10 +1849,10 @@ PrHtmlViewEventResult liftFinger(HtmlView* view, const PrAppEvent* event) {
     if (pointer != nullptr)
         htmlPointerRemove(view->page, pointer->id);
     if (element != nullptr)
-        prDomNodeRelease(prDomElementAsNode(element));
+        domNodeUnhold(prDomElementAsNode(element));
     if (clicked != nullptr)
-        prDomNodeRelease(prDomElementAsNode(clicked));
-    prDomNodeRelease(prDomElementAsNode(finger.target));
+        domNodeUnhold(prDomElementAsNode(clicked));
+    domNodeUnhold(prDomElementAsNode(finger.target));
     return proceed ? PrHtmlViewEventResult_Handled : PrHtmlViewEventResult_Canceled;
 }
 
@@ -2302,6 +2304,22 @@ bool pdfKey(HtmlView* v, PrDomElement* target, const PrAppEvent* event) {
 
 bool selectionKey(HtmlView* v, PrDomElement* target, const PrAppEvent* event);
 
+// Submits the form of `field`, an input that Enter was pressed in (html/#implicit-submission): commits what the user
+// typed in the field, and then clicks the form's default button, or submits a form that has none and whose other fields
+// do not block it. A form whose default button is disabled is not submitted.
+void submitImplicitly(PrDomElement* field, PrDomModifiers modifiers, PrClockTime time) {
+    domNodeHold(prDomElementAsNode(field));
+    htmlTextControlCommit(field);
+    if (PrDomElement* form = domFormOwner(field)) {
+        PrDomElement* button = htmlFormDefaultButton(form);
+        if (button == nullptr && htmlFormSubmitsWithoutButton(form))
+            htmlFormSubmit(form, form, false);
+        else if (button != nullptr && !domElementDisabled(button))
+            fireClick(button, modifiers, time);
+    }
+    domNodeUnhold(prDomElementAsNode(field));
+}
+
 PrHtmlViewEventResult keyDefault(HtmlView* v, PrDomElement* target, const PrAppEvent* event) {
     PrDomModifiers modifiers = modifiersOf(event->modifiers);
     bool focused = target == target->document->focused;
@@ -2320,12 +2338,14 @@ PrHtmlViewEventResult keyDefault(HtmlView* v, PrDomElement* target, const PrAppE
         bool proceed = fireKeypress(v, target, "Enter", '\r', event->time);
         if (proceed && focused && (isLink(target) || isButton(target)))
             fireClick(target, modifiers, event->time);
+        else if (proceed && focused && domIsHtml(target, PrDomTag_Input))
+            submitImplicitly(target, modifiers, event->time);
         return PrHtmlViewEventResult_Handled;
     }
     if (event->keyboard.key == ' ' && isButton(target) && focused) {
         releaseSpaced(v);
         v->spaced = target;
-        prDomNodeRetain(prDomElementAsNode(target));
+        domNodeHold(prDomElementAsNode(target));
         prHtmlDocumentSetActive(target->document, target);
         return PrHtmlViewEventResult_Handled;
     }
@@ -2340,6 +2360,7 @@ PrHtmlViewEventResult keyDefault(HtmlView* v, PrDomElement* target, const PrAppE
 // Fires the events of a key going down, and runs its default actions if no listener cancels the keydown.
 PrHtmlViewEventResult keyDown(HtmlView* v, const PrAppEvent* event) {
     v->typing = false;
+    v->untyped = true;
     PrDomElement* target = keyTarget(v);
     if (target == nullptr)
         return PrHtmlViewEventResult_Ignored;
@@ -2353,44 +2374,48 @@ PrHtmlViewEventResult keyDown(HtmlView* v, const PrAppEvent* event) {
         return PrHtmlViewEventResult_Canceled;
     // A key that the input method takes types through the composition.
     v->typing = !v->composing;
+    v->untyped = v->composing;
     return v->composing ? PrHtmlViewEventResult_Handled : keyDefault(v, target, event);
 }
 
 // Fires the keyup of a key, and activates the button that Space pressed if no listener cancels the keyup.
 PrHtmlViewEventResult keyUp(HtmlView* v, const PrAppEvent* event) {
     v->typing = false;
+    v->untyped = false;
     PrDomElement* target = keyTarget(v);
     if (target == nullptr)
         return PrHtmlViewEventResult_Ignored;
     bool proceed = fireKey(target, "keyup", keyInit(v, target, event));
     if (event->keyboard.key == ' ' && v->spaced != nullptr) {
         PrDomElement* spaced = v->spaced;
-        prDomNodeRetain(prDomElementAsNode(spaced));
+        domNodeHold(prDomElementAsNode(spaced));
         releaseSpaced(v);
         prHtmlDocumentSetActive(spaced->document, nullptr);
         if (proceed && spaced == spaced->document->focused)
             fireClick(spaced, modifiersOf(event->modifiers), event->time);
-        prDomNodeRelease(prDomElementAsNode(spaced));
+        domNodeUnhold(prDomElementAsNode(spaced));
     }
     return proceed ? PrHtmlViewEventResult_Handled : PrHtmlViewEventResult_Canceled;
 }
 
-// Fires the keypress of each character of text that a key typed. The text of a key whose keydown was canceled is
-// dropped, as is the text of a key held with Control or Meta, which is a shortcut. The text that a composition commits
-// fires no keypress. No element takes the text yet.
+// Types text into the focused text control. Text that a key typed first fires the keypress of each character, which a
+// listener can cancel. The text of a key whose keydown was canceled is dropped, as is the text of a key held with
+// Control or Meta, which is a shortcut. The text that a composition commits, and text that comes with no key, as from a
+// touch keyboard, dictation or a picker of characters, fires no keypress.
 PrHtmlViewEventResult typed(HtmlView* v, const PrAppEvent* event) {
     if (v->committing) {
         v->committing = false;
         return PrHtmlViewEventResult_Handled;
     }
-    if (!v->typing)
+    if (v->untyped)
         return PrHtmlViewEventResult_Ignored;
+    bool keyed = v->typing;
     v->typing = false;
     PrDomElement* target = keyTarget(v);
-    if (target == nullptr || (v->keyModifiers & (PrDomModifier_Control | PrDomModifier_Meta)) != 0)
+    if (target == nullptr || (keyed && (v->keyModifiers & (PrDomModifier_Control | PrDomModifier_Meta)) != 0))
         return PrHtmlViewEventResult_Ignored;
     bool proceed = true;
-    for (size_t at = 0; at < event->input.text.size;) {
+    for (size_t at = 0; keyed && at < event->input.text.size;) {
         uint32_t codePoint = 0;
         uint32_t length = prWtf8Decode(event->input.text, at, &codePoint);
         if (codePoint >= 0x20 && codePoint != 0x7f)
@@ -2541,12 +2566,12 @@ PrHtmlViewEventResult wheel(HtmlView* v, const PrAppEvent* event, ViewEventFlags
         v->wheelPoint = hit.point;
         if (v->wheelTarget == nullptr)
             return PrHtmlViewEventResult_Ignored;
-        prDomNodeRetain(prDomElementAsNode(v->wheelTarget));
+        domNodeHold(prDomElementAsNode(v->wheelTarget));
         v->wheelBox = boxOf(v, v->wheelTarget);
     }
     // The target's listeners may end the sequence and drop the view's hold, so the event holds the target too.
     PrDomElement* target = v->wheelTarget;
-    prDomNodeRetain(prDomElementAsNode(target));
+    domNodeHold(prDomElementAsNode(target));
     bool scrolled = (flags & ViewEventFlag_Scrolled) != 0;
     bool cancelable = !scrolled && (starts ? domWheelPathBlocks(target) : v->wheelCanceled);
     PrVec2 delta = prAppEventScrollPixels(event, kPrAppScrollLineHeight);
@@ -2564,7 +2589,7 @@ PrHtmlViewEventResult wheel(HtmlView* v, const PrAppEvent* event, ViewEventFlags
         takeScrolls(v);
     if (took)
         prLayoutWheelSequenceMoved(&v->wheels);
-    prDomNodeRelease(prDomElementAsNode(target));
+    domNodeUnhold(prDomElementAsNode(target));
     return proceed ? PrHtmlViewEventResult_Handled : PrHtmlViewEventResult_Canceled;
 }
 
@@ -2917,12 +2942,12 @@ bool userSelect(HtmlView* v, PrDomDocument* document, DomBoundary anchor, DomBou
     if (prDomSelectionIsCollapsed(prDomDocumentSelection(document))) {
         DomBoundary start = domBoundaryCompare(anchor, focus) <= 0 ? anchor : focus;
         PrDomNode* target = start.node;
-        prDomNodeRetain(target);
+        domNodeHold(target);
         PrDomEventInit init{.bubbles = true, .cancelable = true, .timeStamp = time};
         PrDomEvent* event = prDomEventCreate("selectstart", &init);
         bool proceed = dispatchTrusted(prDomNodeAsEventTarget(target), event);
         prDomEventRelease(event);
-        prDomNodeRelease(target);
+        domNodeUnhold(target);
         if (!proceed)
             return false;
     }
@@ -3560,7 +3585,7 @@ void prHtmlViewDestroy(PrHtmlView* PR_NULLABLE view) {
     endWheel(view);
     endScrollbar(view);
     if (view->hovered != nullptr)
-        prDomNodeRelease(prDomElementAsNode(view->hovered));
+        domNodeUnhold(prDomElementAsNode(view->hovered));
     if (view->caretDocument != nullptr)
         prDomNodeRelease(prDomDocumentAsNode(view->caretDocument));
     if (view->presented != nullptr)
@@ -3582,7 +3607,7 @@ void prHtmlViewDestroy(PrHtmlView* PR_NULLABLE view) {
     prAppPanDestroy(view->pan);
     view->panChain.reset();
     for (const HtmlViewFinger& finger : view->fingers)
-        prDomNodeRelease(prDomElementAsNode(finger.target));
+        domNodeUnhold(prDomElementAsNode(finger.target));
     view->fingers.reset();
     view->chain.reset();
     view->pages.reset();

@@ -71,6 +71,9 @@ enum {
 
     // `natural` applies.
     CssBoxTraitFlag_Sized = 1u << 6,
+
+    // The element shows its text in its ::field-content, and its children generate no boxes.
+    CssBoxTraitFlag_ShowsValue = 1u << 7,
 };
 typedef uint8_t CssBoxTraitFlags;
 
@@ -85,6 +88,11 @@ struct CssBoxTraits {
 
     // The inline size of a text field in characters, or 0.
     uint16_t characters;
+
+    // The width and height in CSS px of a widget that has them only in its native appearance, as a checkbox does, or 0.
+    // They are what an auto size gives the box. The widget's ::checkmark then draws it whole, in place of its own
+    // background, borders and padding, whose computed values stay as the author declared them.
+    uint16_t nativeSize;
 
     const PrDomNode* PR_NULLABLE shownChild;
 

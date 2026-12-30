@@ -11,13 +11,14 @@ namespace pr_impl {
 
 namespace {
 
-// Sets `*slot`, which holds a reference to its node, to `node`. `Node` is PrDomNode or a handle that derives from it.
+// Sets `*slot`, which holds its node (domNodeHold), to `node`: script meets the node again as the target or the related
+// target of an event to come, though the document may have let it go. `Node` is PrDomNode or a handle that derives from
+// it.
 template <typename Node>
 void assignNode(Node* PR_NULLABLE* PR_NONNULL slot, Node* PR_NULLABLE node) {
     if (node != nullptr)
-        prDomNodeRetain(node);
-    if (*slot != nullptr)
-        prDomNodeRelease(*slot);
+        domNodeHold(node);
+    domNodeUnhold(*slot);
     *slot = node;
 }
 

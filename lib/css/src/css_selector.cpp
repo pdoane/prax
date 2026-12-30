@@ -1672,6 +1672,8 @@ CssPseudo pseudoFrom(const PrCssSelectors* selectors, const CssCompoundSelector*
                 return CssPseudo_Backdrop;
             case CssPseudoElement_Placeholder:
                 return CssPseudo_Placeholder;
+            case CssPseudoElement_Checkmark:
+                return CssPseudo_Checkmark;
             case CssPseudoElement_Selection:
                 return CssPseudo_Selection;
             default:
@@ -1709,6 +1711,7 @@ PrStringView cssPseudoName(CssPseudo pseudo) {
         case CssPseudo_FieldContent: return "::field-content";
         case CssPseudo_Backdrop: return "::backdrop";
         case CssPseudo_Placeholder: return "::placeholder";
+        case CssPseudo_Checkmark: return "::checkmark";
         case CssPseudo_Selection: return "::selection";
         case CssPseudo_BeforeMarker: return "::before::marker";
         case CssPseudo_AfterMarker: return "::after::marker";

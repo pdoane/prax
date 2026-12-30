@@ -315,6 +315,7 @@ bool editControl(PrDomElement* element, uint32_t start, uint32_t end, PrStringVi
         control->selectionDirection = PrDomSelectionDirection_None;
     }
     if (applied) {
+        control->uncommitted = true;
         domNotifyStatesChanged(element);
         fireInput(element, "input", prRawStringView(&data), inputType, composing, false);
     }
@@ -529,10 +530,19 @@ bool htmlTextControlUndo(PrDomElement* element, bool redo) {
     else
         applied = prUndoHistoryUndo(control->history, control->view);
     if (applied) {
+        control->uncommitted = true;
         domNotifyStatesChanged(element);
         fireInput(element, "input", PrStringView{}, inputType, false, false);
     }
     return applied;
+}
+
+void htmlTextControlCommit(PrDomElement* element) {
+    const DomControl* control = domControl(element);
+    if (control == nullptr || !control->uncommitted)
+        return;
+    domControlFromElement(element)->uncommitted = false;
+    domEventFire(prDomNodeAsEventTarget(element), "change", domDocumentNow(element->document), PrDomEventInit{.bubbles = true});
 }
 
 void htmlTextControlSetSelection(PrDomElement* element, const PrTextEditSelection& selection) {

@@ -29,6 +29,10 @@ struct HtmlInput {
     RawArray<char> text;
     uint32_t pos;            // the next byte to read
 
+    // The bytes after the insertion point (html/#insertion-point), which the tokenizer does not read: those that follow
+    // what a script writes. Text inserted at the point leaves their number as it is. Zero while no script runs.
+    uint32_t rest;
+
     // If the last inserted text ended with a carriage return, the position just past the newline that it became. A line
     // feed inserted at that position pairs with it. Zero if there is none.
     uint32_t carriageReturn;
@@ -141,6 +145,9 @@ struct HtmlTokenizer {
     // (html/#script-created-parser).
     bool open;
 
+    // True while the tokenizer reads what a script writes, which more writes may follow.
+    bool writing;
+
     // True if the end of the input decided the current token. Either an eof-in-* error ended the token, or the name of
     // a named reference ran to the end of the input, and more input could have continued the name.
     bool cut;
@@ -151,8 +158,8 @@ struct HtmlTokenizer {
 void htmlTokenizerStart(HtmlTokenizer* tokenizer, PrStringView source, RawArray<HtmlError>* errors);
 
 // Reads the next token. At the end of the input, and at every call after it, the token is HtmlTokenKind_Eof. A
-// character token holds every character that the state read in one run. Returns false, with nothing read, if the input
-// is open and ends before the token does. The tokenizer reads the token again once more input follows or the input
+// character token holds every character that the state read in one run. Returns false, with nothing read, if more input
+// may follow and the token may go on in it. The tokenizer reads the token again once more input follows or the input
 // closes.
 bool htmlTokenizerNext(HtmlTokenizer* tokenizer);
 
@@ -161,10 +168,16 @@ bool htmlTokenizerNext(HtmlTokenizer* tokenizer);
 // null view for a state that no end tag ends.
 void htmlTokenizerSetState(HtmlTokenizer* tokenizer, HtmlState state, PrStringView tag);
 
-// Inserts `text` at the tokenizer's read position, for document.write() (html/#document.write()).
+// Puts the insertion point at the read point, as a script that the parser met begins. Returns the point that it
+// replaces, which htmlTokenizerEndInsertion puts back once the script has run.
+uint32_t htmlTokenizerBeginInsertion(HtmlTokenizer* tokenizer);
+void htmlTokenizerEndInsertion(HtmlTokenizer* tokenizer, uint32_t previous);
+
+// Inserts `text` before the insertion point, after what was inserted there before it (html/#document.write()). With no
+// insertion point, that is the end of the input.
 void htmlTokenizerInsert(HtmlTokenizer* tokenizer, PrStringView text);
 
-// Appends `text` to the end of the input, which must be open.
+// Appends `text` to the end of the input, which must be open. No script may be running.
 void htmlTokenizerAppend(HtmlTokenizer* tokenizer, PrStringView text);
 
 // Returns true if the tokenizer is in the data state and has read all of its input. A token that a caller makes is then
@@ -207,9 +220,9 @@ uint32_t htmlTokenRun(const HtmlTokenizer* tokenizer, const HtmlToken* token, Ht
 // written with.
 void htmlTokenAdvance(const HtmlTokenizer* tokenizer, HtmlToken* token, uint32_t count);
 
-// Returns the current input, which an error's offset and a token's span point into.
+// Returns the current input up to the insertion point, which an error's offset and a token's span point into.
 inline PrStringView htmlInputText(const HtmlTokenizer* tokenizer) {
-    return PrStringView{tokenizer->input.text.data, tokenizer->input.text.count};
+    return PrStringView{tokenizer->input.text.data, tokenizer->input.text.count - tokenizer->input.rest};
 }
 
 // Advances `line` and `column` from byte `at` to byte `to` of an input stream. A code point outside the Basic

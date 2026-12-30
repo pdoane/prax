@@ -427,6 +427,14 @@ void listenForKeys(PrDomElement* target, PrDomEventListener* listener) {
         prDomEventTargetAddEventListener(prDomNodeAsEventTarget(prDomElementAsNode(target)), type, listener, nullptr);
 }
 
+// Listens on the element with the ID `id` for what an edit and a submission fire, and cancels each submission.
+void listenForSubmission(Viewed& page, const char* id, PrDomEventListener* listener) {
+    const char* const kTypes[] = {"input", "change", "click", "submit"};
+    for (const char* type : kTypes) {
+        prDomEventTargetAddEventListener(prDomNodeAsEventTarget(prDomElementAsNode(page.byId(id))), type, listener, nullptr);
+    }
+}
+
 // Returns the events of pressing and releasing a key, with the text that it types between them.
 Array<PrAppEvent> press(PrAppKey key, PrAppKeyCode code, const char* text, PrAppModifierFlags modifiers = 0) {
     PrAppEvent down{.kind = PrAppEventKind_KeyDown, .modifiers = modifiers, .keyboard = {.key = key, .code = code, .text = text}};
@@ -1772,6 +1780,91 @@ TEST_CASE("Enter activates a focused button or link as it goes down, and Space a
     CHECK(heard.events == Array<String>({"keydown Enter 13", "keyup Enter 13", "keydown   32", "keyup   32"}));
 }
 
+TEST_CASE("Enter in a field commits its text and submits its form through the default button") {
+    Array<String> heard;
+    PrDomEventListener listener{
+        [](void* context, PrDomEvent* event) {
+            static_cast<Array<String>*>(context)->push(String(prDomEventType(event)));
+            if (prDomEventType(event) == "submit")
+                prDomEventPreventDefault(event);
+        },
+        &heard,
+        0,
+        nullptr,
+        nullptr,
+    };
+    Array<PrAppEvent> enter = press(PrAppKey_Enter, PrAppKeyCode_Enter, "");
+    SUBCASE("the default button is clicked, wherever it is in the form") {
+        Viewed page("<form id=f><input id=a><input id=b><button type=button></button><input type=submit></form>");
+        listenForSubmission(page, "f", &listener);
+        prHtmlFocus(page.byId("a"), nullptr);
+        page.send(press('x', PrAppKeyCode_KeyX, "x"));
+        page.send(enter);
+        CHECK(heard == Array<String>({"input", "change", "click", "submit"}));
+        // The text is committed, so another Enter commits nothing.
+        heard.clear();
+        page.send(enter);
+        CHECK(heard == Array<String>({"click", "submit"}));
+    }
+    SUBCASE("a form whose default button is disabled is not submitted") {
+        Viewed page("<form id=f><input id=a><button disabled></button><button></button></form>");
+        listenForSubmission(page, "f", &listener);
+        prHtmlFocus(page.byId("a"), nullptr);
+        page.send(enter);
+        CHECK(heard.count() == 0);
+    }
+    SUBCASE("a form with no button is submitted from its only field") {
+        Viewed page("<form id=f><input id=a><input type=checkbox></form>");
+        listenForSubmission(page, "f", &listener);
+        prHtmlFocus(page.byId("a"), nullptr);
+        page.send(enter);
+        CHECK(heard == Array<String>({"submit"}));
+    }
+    SUBCASE("a form with no button and two fields is not submitted") {
+        Viewed page("<form id=f><input id=a><input type=password></form>");
+        listenForSubmission(page, "f", &listener);
+        prHtmlFocus(page.byId("a"), nullptr);
+        page.send(enter);
+        CHECK(heard.count() == 0);
+    }
+}
+
+TEST_CASE("A field that the user edited fires change as it loses focus, and one that script wrote does not") {
+    Viewed page("<div id=d><input id=a><input id=b></div>");
+    Array<String> heard;
+    PrDomEventListener listener{
+        [](void* context, PrDomEvent* event) {
+            static_cast<Array<String>*>(context)->push(String(prDomEventType(event)));
+        },
+        &heard,
+        0,
+        nullptr,
+        nullptr,
+    };
+    listenForSubmission(page, "d", &listener);
+    prHtmlFocus(page.byId("a"), nullptr);
+    page.send(press('x', PrAppKeyCode_KeyX, "x"));
+    prHtmlFocus(page.byId("b"), nullptr);
+    CHECK(heard == Array<String>({"input", "change"}));
+
+    heard.clear();
+    prHtmlFocus(page.byId("a"), nullptr);
+    prHtmlFocus(page.byId("b"), nullptr);
+    CHECK(heard.count() == 0);
+}
+
+TEST_CASE("Text that comes with no key types into the focused field and fires no keypress") {
+    Viewed page("<textarea id=a></textarea>");
+    HeardKeys heard;
+    PrDomEventListener listener = keyRecorder(&heard);
+    listenForKeys(page.byId("a"), &listener);
+    prHtmlFocus(page.byId("a"), nullptr);
+    PrAppEvent text{.kind = PrAppEventKind_Text, .input = {.text = "hi"}};
+    page.input(text);
+    CHECK(valueOf(page.byId("a")) == "hi");
+    CHECK(heard.events.count() == 0);
+}
+
 TEST_CASE("Enter and Space open and close a focused details element's summary, as they activate a button") {
     Viewed page("<details id=d><summary id=s>More</summary>Body</details>");
     prHtmlFocus(page.byId("s"), nullptr);
@@ -1980,6 +2073,57 @@ TEST_CASE("a text field is sized in characters by its size attribute, one line t
     // A change of the size attribute sizes the field again.
     prDomElementSetAttribute(page.byId("five"), "size", "1");
     CHECK(rect("five").width == doctest::Approx(rect("one").width));
+}
+
+TEST_CASE("an input that is a button is sized by its label, as a button of the same text is") {
+    Viewed page("<input id=go type=button value=Go><button id=same>Go</button><input id=submit type=submit>"
+        "<button id=named>Submit</button><input id=reset type=reset><input id=empty type=button>"
+        "<input id=cut type=button value='a long label' style='width: 30px'>");
+    auto rect = [&](const char* id) { return prCssElementGetBoundingClientRect(page.byId(id)); };
+    CHECK(rect("go").width == doctest::Approx(rect("same").width));
+    CHECK(rect("go").height == doctest::Approx(rect("same").height));
+    CHECK(rect("submit").width == doctest::Approx(rect("named").width));
+    CHECK(rect("reset").width < rect("submit").width);
+    CHECK(rect("cut").width == doctest::Approx(30));
+    // Padding and borders alone make an empty button's width, and its line its height.
+    CHECK(rect("empty").width == doctest::Approx(16));
+    CHECK(rect("empty").height == doctest::Approx(rect("go").height));
+
+    // A change of the label or of the type sizes the button again.
+    prDomElementSetAttribute(page.byId("go"), "value", "Submit");
+    CHECK(rect("go").width == doctest::Approx(rect("named").width));
+    double reset = rect("reset").width;
+    prDomElementSetAttribute(page.byId("submit"), "type", "reset");
+    CHECK(rect("submit").width == doctest::Approx(reset));
+    prDomElementSetAttribute(page.byId("submit"), "type", "text");
+    CHECK(rect("submit").width > 100);
+}
+
+TEST_CASE("a checkbox and a radio have a size in their native look alone, which an author's size replaces") {
+    Viewed page("<input id=check type=checkbox><input id=radio type=radio><input id=none type=checkbox style='appearance: none'>"
+        "<input id=wide type=checkbox style='width: 40px'><input id=gone type=radio style='width: 0; height: 0'>"
+        "<div><input id=part type=checkbox style='height: 100%'></div>");
+    auto rect = [&](const char* id) { return prCssElementGetBoundingClientRect(page.byId(id)); };
+    const char* const sized[] = {"check", "radio", "part"};
+    for (const char* id : sized) {
+        CAPTURE(id);
+        CHECK(rect(id).width == doctest::Approx(13));
+        CHECK(rect(id).height == doctest::Approx(13));
+    }
+    CHECK(rect("none").width == doctest::Approx(0));
+    CHECK(rect("wide").width == doctest::Approx(40));
+    CHECK(rect("wide").height == doctest::Approx(13));
+    CHECK(rect("gone").width == doctest::Approx(0));
+    CHECK(rect("gone").height == doctest::Approx(0));
+
+    // What draws them leaves an author's declarations as they are, and gives way to another type's look and back.
+    prDomElementSetAttribute(page.byId("check"), "type", "text");
+    CHECK(rect("check").width > 100);
+    prDomElementSetAttribute(page.byId("check"), "type", "button");
+    prDomElementSetAttribute(page.byId("check"), "value", "Go");
+    CHECK(rect("check").width > 16);
+    prDomElementSetAttribute(page.byId("check"), "type", "checkbox");
+    CHECK(rect("check").width == doctest::Approx(13));
 }
 
 TEST_CASE("keys scroll the nearest scroll container that can move their way, and the viewport past it") {
@@ -6699,6 +6843,47 @@ TEST_CASE("a click toggles a checkbox and checks a radio before its listeners, a
     clickAt(v, PrVec2{10, 30});
     CHECK(checked("b"));
     CHECK_FALSE(checked("a"));
+}
+
+TEST_CASE("a user's click on a disabled control changes nothing, and only what the control holds hears it") {
+    Viewed v(R"(<style>body { margin: 0 } input, button { display: block; margin: 0; width: 20px; height: 20px }
+        button { padding: 0; border: 0 } span { display: block; height: 20px }</style>
+        <input id=box type=checkbox disabled><button id=go disabled><span id=label></span></button>)");
+    prHtmlViewSetViewport(v.view, PrVec2{400, 300});
+    v.settle();
+    Array<String> heard;
+    PrDomEventListener listener{
+        [](void* context, PrDomEvent* event) {
+            PrStringView id = prDomElementGetAttribute(prDomElementQuery(prDomEventCurrentTarget(event)), "id");
+            static_cast<Array<String>*>(context)->push(format("{} {}", prDomEventType(event), id));
+        },
+        &heard,
+        0,
+        nullptr,
+        nullptr,
+    };
+    PrDomElement* body = prDomDocumentBody(v.document());
+    prDomElementSetAttribute(body, "id", "body");
+    PrDomElement* const targets[] = {body, v.byId("box"), v.byId("go"), v.byId("label")};
+    const char* const types[] = {"pointerdown", "mousedown", "mouseup", "click"};
+    for (PrDomElement* target : targets) {
+        for (const char* type : types)
+            prDomEventTargetAddEventListener(prDomElementAsEventTarget(target), type, &listener, nullptr);
+    }
+    clickAt(v, PrVec2{10, 10});
+    CHECK_FALSE(prHtmlInputElementChecked(prHtmlInputElementQuery(prDomElementAsEventTarget(v.byId("box")))));
+    CHECK(heard == Array<String>({"pointerdown box", "pointerdown body"}));
+    heard.clear();
+    clickAt(v, PrVec2{10, 30});
+    CHECK(heard == Array<String>({
+        "pointerdown label", "pointerdown go", "pointerdown body", "mousedown label", "mouseup label",
+        "click label",
+    }));
+
+    // Once it is enabled, the control hears the click.
+    prDomElementRemoveAttribute(v.byId("box"), "disabled");
+    clickAt(v, PrVec2{10, 10});
+    CHECK(prHtmlInputElementChecked(prHtmlInputElementQuery(prDomElementAsEventTarget(v.byId("box")))));
 }
 
 TEST_CASE("a view's semantic tree has its controls' states, values, actions and bounds, which act as a user's input") {
