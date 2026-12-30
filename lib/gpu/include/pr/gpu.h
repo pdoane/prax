@@ -878,7 +878,8 @@ enum {
 };
 typedef uint8_t PrGpuCompare;
 
-// How a sampler filters and addresses. Its levels of detail are clamped to [minLod, maxLod] after `lodBias`.
+// How a sampler filters and addresses. Its levels of detail are clamped to [minLod, maxLod] after `lodBias`. Metal has
+// a bias only since version 26 of Apple's systems: before it, creating a sampler with one returns NotSupported.
 typedef struct PrGpuSamplerDesc {
     PrGpuFilter magnify;
     PrGpuFilter minify;

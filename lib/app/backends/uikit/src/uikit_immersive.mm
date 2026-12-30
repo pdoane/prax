@@ -7,7 +7,8 @@
 
 // What uikit_immersive.swift defines with C linkage: asks the system to open the space, and gives the functions that
 // hear that it opened, with its layer renderer, and that it failed to open.
-extern "C" void prUiKitImmersiveActivate(void (*opened)(void* renderer), void (*failed)(void));
+extern "C" void prUiKitImmersiveActivate(void (*opened)(void* renderer), void (*failed)(void))
+    API_AVAILABLE(visionos(26.0));
 
 namespace pr_impl {
 
@@ -58,7 +59,11 @@ void opened(void* renderer) {
 
 PrStatus uiKitImmersiveOpen(PrApp* app) {
     PrUiKitHost* host = uiKitHostOf(app);
-    if (host.headless)
+    // SwiftUI hosts a space for an application of UIKit's since visionOS 26.
+    bool hosted = false;
+    if (@available(visionOS 26.0, *))
+        hosted = true;
+    if (host.headless || !hosted)
         return PrStatus_NotSupported;
     if (host.immersiveOpening || host.immersive != nil)
         return PrStatus_InvalidState;
@@ -71,7 +76,8 @@ PrStatus uiKitImmersiveOpen(PrApp* app) {
                     closed();
             }];
     }
-    prUiKitImmersiveActivate(opened, closed);
+    if (@available(visionOS 26.0, *))
+        prUiKitImmersiveActivate(opened, closed);
     return PrStatus_Ok;
 }
 

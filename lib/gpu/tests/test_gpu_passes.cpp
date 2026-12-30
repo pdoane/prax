@@ -248,6 +248,8 @@ TEST_CASE("a draw of depth alone in a pass with a color sets what later draws te
 
 TEST_CASE("indirect draws read their arguments at their stride, as a dispatch wrote them") {
     onEachBackend([](Fixture& f) {
+        if ((prGpuDeviceInfo(f.device).features & PrGpuFeatureFlag_Indirect) == 0)
+            return;
         Passes p(f);
         PrGpuBufferDesc argumentsDesc{
             .size = 128,

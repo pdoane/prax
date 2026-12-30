@@ -615,10 +615,14 @@ using namespace pr_impl;
     frame.extent = PrVec2{float(view.bounds.size.width), float(view.bounds.size.height)};
     frame.display = displayOf(self.host, view);
     frame.backdrop = PrAppWindowBackdrop_Opaque;
-    // The safe area keeps clear of the controls of a window that the user resizes, below them.
-    UIViewLayoutRegion* region =
-        [UIViewLayoutRegion safeAreaLayoutRegionWithCornerAdaptation:UIViewLayoutRegionAdaptivityAxisVertical];
-    UIEdgeInsets safe = [view edgeInsetsForLayoutRegion:region];
+    UIEdgeInsets safe = view.safeAreaInsets;
+    // Since version 26 of the systems, a window that the user resizes has controls, which the safe area keeps clear of,
+    // below them.
+    if (@available(iOS 26.0, tvOS 26.0, visionOS 26.0, *)) {
+        UIViewLayoutRegion* region =
+            [UIViewLayoutRegion safeAreaLayoutRegionWithCornerAdaptation:UIViewLayoutRegionAdaptivityAxisVertical];
+        safe = [view edgeInsetsForLayoutRegion:region];
+    }
     frame.safeArea = PrAppInsets{float(safe.top), float(safe.right), float(safe.bottom), float(safe.left)};
     CGRect keyboard = CGRectIntersection(self.keyboard, view.bounds);
     if (!CGRectIsNull(keyboard) && !CGRectIsEmpty(keyboard)) {

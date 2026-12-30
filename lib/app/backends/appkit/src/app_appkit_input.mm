@@ -24,13 +24,9 @@ NSCursor* emptyCursor() {
     return empty;
 }
 
-// Returns the system's cursor that resizes a frame from `position`, outward only or in both directions.
-NSCursor* frameResize(NSCursorFrameResizePosition position, NSCursorFrameResizeDirections directions) {
-    return [NSCursor frameResizeCursorFromPosition:position inDirections:directions];
-}
-
 // Returns the cursor of AppKit's undeclared class method `name`, or the arrow if AppKit has none. Only the help and
-// busy cursors come from here: some undeclared methods, such as `_moveCursor`, answer the selector and then throw.
+// busy cursors come from here, and before macOS 15 those that it then declared: some undeclared methods, such as
+// `_moveCursor`, answer the selector and then throw.
 NSCursor* undeclaredCursor(NSString* name) {
     SEL selector = NSSelectorFromString(name);
     if (![NSCursor respondsToSelector:selector])
@@ -38,6 +34,56 @@ NSCursor* undeclaredCursor(NSString* name) {
     using CursorFn = NSCursor* (*)(id, SEL);
     NSCursor* cursor = reinterpret_cast<CursorFn>([NSCursor methodForSelector:selector])(NSCursor.class, selector);
     return cursor != nil ? cursor : NSCursor.arrowCursor;
+}
+
+// Returns the cursor that resizes or zooms, or null if `cursor` does neither. macOS 15 declares them all. Before it,
+// AppKit declared only those of an edge.
+NSCursor* PR_NULLABLE resizeCursorFor(PrAppCursor cursor) {
+    if (@available(macOS 15.0, *)) {
+        constexpr NSCursorFrameResizeDirections kOutward = NSCursorFrameResizeDirectionsOutward;
+        constexpr NSCursorFrameResizeDirections kBoth = NSCursorFrameResizeDirectionsAll;
+        auto frame = [](NSCursorFrameResizePosition position, NSCursorFrameResizeDirections directions) {
+            return [NSCursor frameResizeCursorFromPosition:position inDirections:directions];
+        };
+        switch (cursor) {
+            case PrAppCursor_ResizeN: return frame(NSCursorFrameResizePositionTop, kOutward);
+            case PrAppCursor_ResizeE: return frame(NSCursorFrameResizePositionRight, kOutward);
+            case PrAppCursor_ResizeS: return frame(NSCursorFrameResizePositionBottom, kOutward);
+            case PrAppCursor_ResizeW: return frame(NSCursorFrameResizePositionLeft, kOutward);
+            case PrAppCursor_ResizeNE: return frame(NSCursorFrameResizePositionTopRight, kOutward);
+            case PrAppCursor_ResizeNW: return frame(NSCursorFrameResizePositionTopLeft, kOutward);
+            case PrAppCursor_ResizeSE: return frame(NSCursorFrameResizePositionBottomRight, kOutward);
+            case PrAppCursor_ResizeSW: return frame(NSCursorFrameResizePositionBottomLeft, kOutward);
+            case PrAppCursor_ResizeX: return frame(NSCursorFrameResizePositionRight, kBoth);
+            case PrAppCursor_ResizeY: return frame(NSCursorFrameResizePositionBottom, kBoth);
+            case PrAppCursor_ResizeNESW: return frame(NSCursorFrameResizePositionTopRight, kBoth);
+            case PrAppCursor_ResizeNWSE: return frame(NSCursorFrameResizePositionTopLeft, kBoth);
+            case PrAppCursor_ResizeColumn: return NSCursor.columnResizeCursor;
+            case PrAppCursor_ResizeRow: return NSCursor.rowResizeCursor;
+            case PrAppCursor_ZoomIn: return NSCursor.zoomInCursor;
+            case PrAppCursor_ZoomOut: return NSCursor.zoomOutCursor;
+            default: return nil;
+        }
+    }
+    switch (cursor) {
+        case PrAppCursor_ResizeN: return NSCursor.resizeUpCursor;
+        case PrAppCursor_ResizeE: return NSCursor.resizeRightCursor;
+        case PrAppCursor_ResizeS: return NSCursor.resizeDownCursor;
+        case PrAppCursor_ResizeW: return NSCursor.resizeLeftCursor;
+        case PrAppCursor_ResizeNE: return undeclaredCursor(@"_windowResizeNorthEastCursor");
+        case PrAppCursor_ResizeNW: return undeclaredCursor(@"_windowResizeNorthWestCursor");
+        case PrAppCursor_ResizeSE: return undeclaredCursor(@"_windowResizeSouthEastCursor");
+        case PrAppCursor_ResizeSW: return undeclaredCursor(@"_windowResizeSouthWestCursor");
+        case PrAppCursor_ResizeX:
+        case PrAppCursor_ResizeColumn: return NSCursor.resizeLeftRightCursor;
+        case PrAppCursor_ResizeY:
+        case PrAppCursor_ResizeRow: return NSCursor.resizeUpDownCursor;
+        case PrAppCursor_ResizeNESW: return undeclaredCursor(@"_windowResizeNorthEastSouthWestCursor");
+        case PrAppCursor_ResizeNWSE: return undeclaredCursor(@"_windowResizeNorthWestSouthEastCursor");
+        case PrAppCursor_ZoomIn: return undeclaredCursor(@"_zoomInCursor");
+        case PrAppCursor_ZoomOut: return undeclaredCursor(@"_zoomOutCursor");
+        default: return nil;
+    }
 }
 
 // Returns a cursor of arrows in four directions, for Move and AllScroll, which AppKit lacks. It is drawn in black with
@@ -211,8 +257,8 @@ NSString* appKitStringOf(PrStringView text) {
 }
 
 NSCursor* appKitCursorFor(PrAppCursor cursor) {
-    constexpr NSCursorFrameResizeDirections kOutward = NSCursorFrameResizeDirectionsOutward;
-    constexpr NSCursorFrameResizeDirections kBoth = NSCursorFrameResizeDirectionsAll;
+    if (NSCursor* resize = resizeCursorFor(cursor))
+        return resize;
     switch (cursor) {
         case PrAppCursor_None: return emptyCursor();
         case PrAppCursor_ContextMenu: return NSCursor.contextualMenuCursor;
@@ -231,23 +277,7 @@ NSCursor* appKitCursorFor(PrAppCursor cursor) {
         case PrAppCursor_NotAllowed: return NSCursor.operationNotAllowedCursor;
         case PrAppCursor_Grab: return NSCursor.openHandCursor;
         case PrAppCursor_Grabbing: return NSCursor.closedHandCursor;
-        case PrAppCursor_ResizeN: return frameResize(NSCursorFrameResizePositionTop, kOutward);
-        case PrAppCursor_ResizeE: return frameResize(NSCursorFrameResizePositionRight, kOutward);
-        case PrAppCursor_ResizeS: return frameResize(NSCursorFrameResizePositionBottom, kOutward);
-        case PrAppCursor_ResizeW: return frameResize(NSCursorFrameResizePositionLeft, kOutward);
-        case PrAppCursor_ResizeNE: return frameResize(NSCursorFrameResizePositionTopRight, kOutward);
-        case PrAppCursor_ResizeNW: return frameResize(NSCursorFrameResizePositionTopLeft, kOutward);
-        case PrAppCursor_ResizeSE: return frameResize(NSCursorFrameResizePositionBottomRight, kOutward);
-        case PrAppCursor_ResizeSW: return frameResize(NSCursorFrameResizePositionBottomLeft, kOutward);
-        case PrAppCursor_ResizeX: return frameResize(NSCursorFrameResizePositionRight, kBoth);
-        case PrAppCursor_ResizeY: return frameResize(NSCursorFrameResizePositionBottom, kBoth);
-        case PrAppCursor_ResizeNESW: return frameResize(NSCursorFrameResizePositionTopRight, kBoth);
-        case PrAppCursor_ResizeNWSE: return frameResize(NSCursorFrameResizePositionTopLeft, kBoth);
-        case PrAppCursor_ResizeColumn: return NSCursor.columnResizeCursor;
-        case PrAppCursor_ResizeRow: return NSCursor.rowResizeCursor;
         case PrAppCursor_AllScroll: return moveCursor();
-        case PrAppCursor_ZoomIn: return NSCursor.zoomInCursor;
-        case PrAppCursor_ZoomOut: return NSCursor.zoomOutCursor;
         default: return NSCursor.arrowCursor;
     }
 }

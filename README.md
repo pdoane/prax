@@ -57,15 +57,16 @@ Coming soon:
 
 ## Usage
 
-Prax builds with CMake 3.28 or newer, a C17 and C++20 compiler (MSVC on Windows), Git, and Python 3, which generates its
-tables (Unicode's and CLDR's data, the web's specifications) as it builds. A machine keeps what the generators write in
-`third_party/generated`, which every build of the machine reuses. It targets arm64, and x86-64 with x86-64-v3 (AVX2). It
-runs on macOS 26 or newer on Apple Silicon, on iOS, tvOS and visionOS 26 or newer, and on Windows 10 version 1809 or
-newer; configuring a build for anything older fails. The build fetches its dependencies at pinned releases and checks
-each against its hash (`cmake/dependencies.cmake`), and the sources of its generated data at pinned commits
-(`tools/fetch/checkouts.py`). `PR_INTL_LANGUAGES` lists the languages whose locale data `lib/intl` keeps, as `en;ja`, and
-`PR_TEXT_HYPHEN_LANGUAGES` those whose hyphenation rules `lib/text` builds in; each keeps every language's by default.
-To use your own copy of a dependency, set `FETCHCONTENT_SOURCE_DIR_<NAME>` to its source directory.
+Prax builds with CMake 3.28 or newer, a C17 and C++20 compiler (MSVC on Windows), Git, and Python 3, which generates
+its tables (Unicode's and CLDR's data, the web's specifications) as it builds. A machine keeps what the generators
+write in `third_party/generated`, which every build of the machine reuses. It targets arm64, and x86-64 with
+x86-64-v3 (AVX2). It runs on macOS 14 or newer on Apple Silicon, on iOS and tvOS 17 or newer, on visionOS 2 or
+newer, and on Windows 10 version 1809 or newer; configuring a build for anything older fails. The build fetches its
+dependencies at pinned releases and checks each against its hash (`cmake/dependencies.cmake`), and the sources of
+its generated data at pinned commits (`tools/fetch/checkouts.py`). `PR_INTL_LANGUAGES` lists the languages whose
+locale data `lib/intl` keeps, as `en;ja`, and `PR_TEXT_HYPHEN_LANGUAGES` those whose hyphenation rules `lib/text`
+builds in; each keeps every language's by default. To use your own copy of a dependency, set
+`FETCHCONTENT_SOURCE_DIR_<NAME>` to its source directory.
 
 - Each library is a CMake target named for its module (`prax::draw`, `prax::layout`), or for its module and language
   binding (`prax::html_js`).

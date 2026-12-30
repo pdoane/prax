@@ -1,12 +1,20 @@
 # The minimum (README.md, CMake version). shader_library.cmake, tools/package and compare state it too.
 cmake_minimum_required(VERSION 3.28)
-# Where Prax is built on its own, Apple builds target Apple Silicon and the oldest macOS or iOS that Prax runs on, which
-# share a version. A build that includes Prax chooses its own, and Prax checks them below. These precede project(), which
-# reads them.
+# The oldest of Apple's systems that Prax runs on. shader_library.cmake states them too.
+if (CMAKE_SYSTEM_NAME MATCHES "^(iOS|tvOS)$")
+    set(PR_OLDEST_APPLE_SYSTEM 17.0)
+elseif (CMAKE_SYSTEM_NAME STREQUAL "visionOS")
+    set(PR_OLDEST_APPLE_SYSTEM 2.0)
+else()
+    set(PR_OLDEST_APPLE_SYSTEM 14.0)
+endif()
+# Where Prax is built on its own, Apple builds target Apple Silicon and the oldest system. A build that includes Prax
+# chooses its own, and Prax checks them below. These precede project(), which reads them.
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(CMAKE_OSX_ARCHITECTURES arm64 CACHE STRING "The architectures that Apple builds target")
     if (NOT CMAKE_OSX_DEPLOYMENT_TARGET)
-        set(CMAKE_OSX_DEPLOYMENT_TARGET 26.0 CACHE STRING "The oldest macOS or iOS that the build runs on" FORCE)
+        set(CMAKE_OSX_DEPLOYMENT_TARGET ${PR_OLDEST_APPLE_SYSTEM} CACHE STRING "The oldest system that the build runs on"
+            FORCE)
     endif()
 endif()
 project(prax
@@ -18,9 +26,9 @@ if (APPLE)
     enable_language(OBJCXX)
 endif()
 
-# The platforms that Prax runs on (README.md): macOS 26 or newer on Apple Silicon, iOS, tvOS and visionOS 26 or newer,
-# and Windows 10 version 1809 or newer. A build that targets an older system or another architecture fails here rather
-# than in a library's sources. On Windows, the system headers then declare only what 1809 has.
+# The platforms that Prax runs on (README.md): macOS 14 or newer on Apple Silicon, iOS and tvOS 17 or newer, visionOS 2
+# or newer, and Windows 10 version 1809 or newer. A build that targets an older system or another architecture fails
+# here rather than in a library's sources. On Windows, the system headers then declare only what 1809 has.
 if (CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set(PR_MACOS ON)
 elseif (CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -40,10 +48,10 @@ endif()
 # which takes the SDK as its sysroot only when told, and which takes the C++ library once for each of the C++ languages.
 if (PR_VISIONOS)
     if (CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
-        set(CMAKE_Swift_COMPILER_TARGET arm64-apple-xros26.0-simulator)
+        set(CMAKE_Swift_COMPILER_TARGET arm64-apple-xros${PR_OLDEST_APPLE_SYSTEM}-simulator)
         set(swift_platform xrsimulator)
     else()
-        set(CMAKE_Swift_COMPILER_TARGET arm64-apple-xros26.0)
+        set(CMAKE_Swift_COMPILER_TARGET arm64-apple-xros${PR_OLDEST_APPLE_SYSTEM})
         set(swift_platform xros)
     endif()
     enable_language(Swift)
@@ -66,8 +74,9 @@ if (APPLE)
     if (NOT PR_OSX_ARCHITECTURES STREQUAL "arm64")
         message(FATAL_ERROR "Prax runs on Apple Silicon only, and this build targets ${PR_OSX_ARCHITECTURES}")
     endif()
-    if (CMAKE_OSX_DEPLOYMENT_TARGET AND CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS 26.0)
-        message(FATAL_ERROR "Prax runs on ${CMAKE_SYSTEM_NAME} 26 or newer, and this build targets ${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    if (CMAKE_OSX_DEPLOYMENT_TARGET AND CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS PR_OLDEST_APPLE_SYSTEM)
+        message(FATAL_ERROR "Prax runs on ${CMAKE_SYSTEM_NAME} ${PR_OLDEST_APPLE_SYSTEM} or newer, and this build "
+                            "targets ${CMAKE_OSX_DEPLOYMENT_TARGET}")
     endif()
 elseif (WIN32)
     list(APPEND PR_BUILD_COMPILE_DEFINITIONS WINVER=0x0A00 _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000006)
