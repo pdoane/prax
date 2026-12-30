@@ -1,5 +1,5 @@
 // The Vulkan backend's use of the operating system: the loader that it opens, the environment that configures it, the
-// standard error that validation writes to, and the native surfaces that it presents to.
+// standard error, or Android's log, that validation writes to, and the native surfaces that it presents to.
 
 #include "gpu/backends/vulkan/src/vulkan_platform.h"
 
@@ -24,6 +24,10 @@ using xcb_window_t = uint32_t;
 using xcb_visualid_t = uint32_t;
 #include <vulkan/vulkan_wayland.h>
 #include <vulkan/vulkan_xcb.h>
+#endif
+#if defined(__ANDROID__)
+#include <android/log.h>
+#include <vulkan/vulkan_android.h>
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,12 +132,18 @@ VulkanExtensionFlags vulkanEnvironmentExtensions(const char* name) {
 }
 
 void vulkanLog(const char* prefix, const char* text) {
+#if defined(__ANDROID__)
+    // An activity's standard error goes nowhere.
+    __android_log_print(ANDROID_LOG_WARN, "prax", "%s%s", prefix, text);
+#endif
     fprintf(stderr, "%s%s\n", prefix, text);
 }
 
 void vulkanLogStall(uint64_t reached, uint64_t fence, uint32_t seconds) {
-    fprintf(stderr, "vulkan: the timeline is at %llu, and fence %llu is not reached after %u seconds\n",
+    char text[128];
+    snprintf(text, sizeof(text), "the timeline is at %llu, and fence %llu is not reached after %u seconds",
         static_cast<unsigned long long>(reached), static_cast<unsigned long long>(fence), seconds);
+    vulkanLog("vulkan: ", text);
 }
 
 VulkanExtensionFlags vulkanSurfaceExtensions(void) {
@@ -144,6 +154,8 @@ VulkanExtensionFlags vulkanSurfaceExtensions(void) {
 #elif defined(__linux__) && !defined(__ANDROID__)
     return vulkanExtensionFlag(VulkanExtension_KHR_wayland_surface) |
         vulkanExtensionFlag(VulkanExtension_KHR_xcb_surface);
+#elif defined(__ANDROID__)
+    return vulkanExtensionFlag(VulkanExtension_KHR_android_surface);
 #else
     return 0;
 #endif
@@ -203,6 +215,18 @@ VkResult vulkanSurfaceCreate(VulkanDevice* d, const PrSurface* surface, const Pr
         return create(d->instance, &info, nullptr, out);
     }
     return VK_ERROR_EXTENSION_NOT_PRESENT;
+#elif defined(__ANDROID__)
+    (void)desc;
+    if (surface->kind != PrSurfaceKind_AndroidWindow)
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    PFN_vkCreateAndroidSurfaceKHR create = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(
+        d->vk.GetInstanceProcAddr(d->instance, "vkCreateAndroidSurfaceKHR"));
+    if (create == nullptr)
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    VkAndroidSurfaceCreateInfoKHR info{};
+    info.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+    info.window = static_cast<ANativeWindow*>(surface->handle);
+    return create(d->instance, &info, nullptr, out);
 #else
     (void)d;
     (void)surface;

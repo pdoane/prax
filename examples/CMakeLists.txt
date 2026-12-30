@@ -12,10 +12,10 @@
 # font_bundle/<file>, and each DATA path, a file or a directory, under its last part. On the web, the example is a page,
 # <name>.html, which packages its resources. On macOS, it is an application bundle, org.prax.<name>, which INFO_PLIST
 # describes if it is given. On a UIKit platform, it is an application bundle of the same identifier (pr_uikit_bundle),
-# which shows several scenes with MULTIPLE_SCENES.
+# which shows several scenes with MULTIPLE_SCENES. On Android, it is a package of that identifier (pr_android_package).
 function(pr_example name)
     cmake_parse_arguments(PARSE_ARGV 1 arg "MULTIPLE_SCENES" "INFO_PLIST" "FONT_BUNDLES;FONT_FILES;DATA")
-    add_executable(${name} ${arg_UNPARSED_ARGUMENTS})
+    pr_program(${name} ${arg_UNPARSED_ARGUMENTS})
     target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR})
     target_link_libraries(${name} PRIVATE pr_warnings)
     if (EMSCRIPTEN)
@@ -43,6 +43,8 @@ function(pr_example name)
         pr_uikit_bundle(${name} MULTIPLE_SCENES)
     elseif (PR_UIKIT)
         pr_uikit_bundle(${name})
+    elseif (PR_ANDROID)
+        pr_android_package(${name})
     elseif (APPLE)
         set_target_properties(${name} PROPERTIES MACOSX_BUNDLE TRUE MACOSX_BUNDLE_GUI_IDENTIFIER org.prax.${name})
         if (arg_INFO_PLIST)

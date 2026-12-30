@@ -105,12 +105,13 @@ if (PR_DEVELOP)
     if (TARGET pr_text_coretext)
         target_link_libraries(text_tests PRIVATE prax::text_coretext)
     endif()
-    target_compile_definitions(text_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
+    pr_test_directories(text_tests PR_FONTS_DIR=${PR_TEST_FONTS_DIR})
     target_link_libraries(text_tests PRIVATE harness_files test_files)
     pr_module_stress(text backends/builtin/tests/stress_text_builtin.cpp)
     target_link_libraries(text_stress PRIVATE prax::font prax::text_builtin prax::text_harfbuzz harness_files test_files)
-    target_compile_definitions(text_stress PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts"
-                                                    PR_TEST_FONTS_DIR="${PR_TEST_FONTS_DIR}")
+    pr_test_directories(text_stress
+        PR_FONTS_DIR=${PROJECT_SOURCE_DIR}/third_party/fonts
+        PR_TEST_FONTS_DIR=${PR_TEST_FONTS_DIR})
     # The compiled rules that the hyphenation tests read, which tools/gen/gen_hyphen.py generates.
     pr_generated(text_tests hyphen tests/text_hyphen_fixtures.cpp)
     # The harness of the harfbuzz suite, which tools/suite/harfbuzz.py drives.

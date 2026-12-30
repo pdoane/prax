@@ -61,9 +61,12 @@ namespace {
 using namespace features;
 using namespace pr;
 
-// The width of the sidebar and of the log, in px.
+// The width of the sidebar and of the log, in px. A window narrower than kNarrowWidth shows one of the list and the
+// page, with the log under the page, kLogHeight high.
 constexpr float kSidebarWidth = 220;
 constexpr float kLogWidth = 440;
+constexpr float kNarrowWidth = 900;
+constexpr float kLogHeight = 200;
 
 // An entry of the sidebar: its group, which heads the first entry of the group, its label, its page, and what builds
 // the page.
@@ -103,12 +106,11 @@ constexpr SidebarEntry kSidebar[] = {
 };
 
 void buildSidebar(Features& f, PrKit* kit, PrLayoutNode parent) {
+    PrKitPlace place{.flex = PrKitFlex_Fill};
+    if (!f.narrow)
+        place = {.width = prKitPx(kSidebarWidth), .flex = PrKitFlex_Fixed};
     PrLayoutNode side = prKitPanel(kit, parent, {}, PrKitPanelStyle{
-        .box = {
-            .overflow = PrKitOverflow_ScrollY,
-            .padding = {kPrKitSpace3, 0, kPrKitSpace4, 0},
-            .place = {.width = prKitPx(kSidebarWidth), .flex = PrKitFlex_Fixed},
-        },
+        .box = {.overflow = PrKitOverflow_ScrollY, .padding = {kPrKitSpace3, 0, kPrKitSpace4, 0}, .place = place},
         .background = PrKitBackground_App,
         .rules = PrKitRuleFlag_Right,
     });
@@ -122,7 +124,7 @@ void buildSidebar(Features& f, PrKit* kit, PrLayoutNode parent) {
             });
             prKitLabel(kit, heading, {.text = entry.group}, {.role = PrKitTextRole_Caption, .tone = PrKitTone_Faint});
         }
-        bool active = f.page == entry.page;
+        bool active = !f.narrow && f.page == entry.page;
         PrLayoutNode item = prKitSelectable(kit, side, {.selected = active}, PrKitBoxStyle{
             .direction = PrKitDirection_Row,
             .align = PrKitAlign_Center,
@@ -133,20 +135,21 @@ void buildSidebar(Features& f, PrKit* kit, PrLayoutNode parent) {
             .tone = PrKitTone(active ? PrKitTone_Primary : PrKitTone_Secondary),
             .wrap = PrKitWrap_Clip,
         });
-        if (prKitActivated(kit, item))
+        if (prKitActivated(kit, item)) {
             f.page = entry.page;
+            f.listing = false;
+        }
     }
 }
 
 void buildLog(Features& f, PrKit* kit, PrLayoutNode parent) {
+    PrKitPlace place{.width = prKitPx(kLogWidth), .flex = PrKitFlex_Fixed};
+    if (f.narrow)
+        place = {.height = prKitPx(kLogHeight), .flex = PrKitFlex_Fixed};
     PrLayoutNode panel = prKitPanel(kit, parent, {}, PrKitPanelStyle{
-        .box = {
-            .gap = kPrKitSpace3,
-            .padding = prKitEdgesAll(kPrKitSpace4),
-            .place = {.width = prKitPx(kLogWidth), .flex = PrKitFlex_Fixed},
-        },
+        .box = {.gap = kPrKitSpace3, .padding = prKitEdgesAll(kPrKitSpace4), .place = place},
         .background = PrKitBackground_Panel,
-        .rules = PrKitRuleFlag_Left,
+        .rules = PrKitRuleFlags(f.narrow ? PrKitRuleFlag_Top : PrKitRuleFlag_Left),
     });
     PrLayoutNode header = row(kit, panel);
     prKitLabel(kit, header, {.text = "EVENTS"}, {.role = PrKitTextRole_Caption, .tone = PrKitTone_Muted});
@@ -192,17 +195,26 @@ PrUVec2 extentArgument(const Array<String>& arguments, PrUVec2 fallback) {
 
 void buildControl(Features& f, Window& window, PrLayoutNode content) {
     PrKit* kit = window.kit;
+    f.narrow = window.frame.extent.x < kNarrowWidth;
     PrLayoutNode columns = prKitBox(kit, content, {}, PrKitBoxStyle{
-        .direction = PrKitDirection_Row,
+        .direction = PrKitDirection(f.narrow ? PrKitDirection_Column : PrKitDirection_Row),
         .place = {.flex = PrKitFlex_Fill},
     });
-    buildSidebar(f, kit, columns);
+    // A narrow window goes back from a page to the list, and from there the system leaves the application.
+    if (f.narrow && !f.listing && prUiKeyPressed(window.ui, content, PrAppKey_GoBack, 0))
+        f.listing = true;
+    if (!f.narrow || f.listing)
+        buildSidebar(f, kit, columns);
+    if (f.narrow && f.listing)
+        return;
     PrLayoutNode page = prKitBox(kit, columns, {}, PrKitBoxStyle{
         .overflow = PrKitOverflow_ScrollY,
         .gap = kPrKitSpace4,
         .padding = prKitEdgesAll(kPrKitSpace4),
         .place = {.flex = PrKitFlex_Fill},
     });
+    if (f.narrow && button(kit, row(kit, page), "Pages"))
+        f.listing = true;
     for (const SidebarEntry& entry : kSidebar) {
         if (entry.page == f.page)
             entry.build(f, window, page);

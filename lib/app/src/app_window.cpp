@@ -325,6 +325,7 @@ PrAppOutput prAppOutputMerge(PrAppOutput first, PrAppOutput second, bool pointer
         .textInput = input.textInput,
         .textInputWindow = input.textInputWindow,
         .frameTime = prClockTimeEarliest(first.frameTime, second.frameTime),
+        .goesBack = first.goesBack || second.goesBack,
         .titleBarRegions = first.titleBarRegionCount != 0 ? first.titleBarRegions : second.titleBarRegions,
         .titleBarRegionCount = first.titleBarRegionCount != 0 ? first.titleBarRegionCount : second.titleBarRegionCount,
         .dropOperation = pointerInSecond ? second.dropOperation : first.dropOperation,

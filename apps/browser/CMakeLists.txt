@@ -40,6 +40,8 @@ if (PR_DEVELOP)
     target_link_libraries(browser_model_tests PRIVATE harness_codecs harness_files prax::pdf)
     # The tests' own directory, as an absolute path: __FILE__ is relative under a compiler cache with a base directory,
     # as CI's is. The tests write their pictures, for a person to look at, to the build's directory.
-    target_compile_definitions(browser_model_tests PRIVATE BROWSER_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests"
-                                                           BROWSER_TESTS_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/browser_model_tests_files)
+    pr_test_directories(browser_model_tests
+        BROWSER_TESTS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests
+        BROWSER_TESTS_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/browser_model_tests_files)
 endif()

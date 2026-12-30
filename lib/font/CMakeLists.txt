@@ -51,6 +51,8 @@ if (PR_FONT_FONTCONFIG)
 endif()
 pr_backend(font fontconfig INCLUDE backends/fontconfig/include SOURCES
     backends/fontconfig/src/font_fontconfig.cpp LINK prax::locale PkgConfig::PrFontFontconfig)
+pr_backend(font android INCLUDE backends/android/include SOURCES backends/android/src/font_android.cpp
+    LINK prax::locale android)
 
 # The font system and hinter selector, which only programs link.
 pr_select(font INCLUDE select/include SOURCES select/src/font_select.cpp)
@@ -69,11 +71,11 @@ if (PR_DEVELOP)
     )
     target_link_libraries(font_tests PRIVATE prax::compress_select prax::file prax::font_select prax::image_select prax::path
                                              harness_files test_files)
-    target_compile_definitions(font_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
+    pr_test_directories(font_tests PR_FONTS_DIR=${PR_TEST_FONTS_DIR})
 
     pr_module_stress(font tests/stress_font_math.cpp)
     target_link_libraries(font_stress PRIVATE prax::file harness_files)
-    target_compile_definitions(font_stress PRIVATE PR_TEST_FONTS_DIR="${PR_TEST_FONTS_DIR}")
+    pr_test_directories(font_stress PR_TEST_FONTS_DIR=${PR_TEST_FONTS_DIR})
     if (TARGET pr_font_freetype)
         target_link_libraries(font_tests PRIVATE prax::font_freetype)
         target_sources(font_tests PRIVATE
@@ -101,5 +103,9 @@ if (PR_DEVELOP)
             backends/fontconfig/tests/test_font_fontconfig.cpp
             backends/fontconfig/tests/test_font_fontconfig_c.c
         )
+    endif()
+    if (TARGET pr_font_android AND PR_APP_ANDROID)
+        pr_app_tests(font backends/android/tests/test_font_android.cpp backends/android/tests/test_font_android_c.c)
+        target_link_libraries(font_app_tests PRIVATE prax::font_android harness_files)
     endif()
 endif()

@@ -316,13 +316,13 @@ def check_test_cases(report, path, text):
 
 def check_global_definitions(report, path, text):
     """A source's functions are file-local, in its anonymous namespace; internal, in pr_impl; or the public C API that
-    it implements, at global scope. Anything else at global scope would reach the linker with no prefix or
-    namespace."""
+    it implements, at global scope, or what a platform calls by its name, as main and JNI_OnLoad. Anything else at
+    global scope would reach the linker with no prefix or namespace."""
     code = mask_non_code(text)
     braces = list(re.finditer(r"\{|\}", code))
     for match in SIGNATURE.finditer(code):
         name = match.group(1)
-        if match.group(2) != "{" or name.startswith(("pr", "js")) or name == "main":
+        if match.group(2) != "{" or name.startswith(("pr", "js")) or name in ("main", "JNI_OnLoad"):
             continue
         depth = 0
         for brace in braces:
@@ -684,6 +684,14 @@ def check_anonymous_namespace(report, path, text):
 # A system facility's header belongs in the source that wraps the facility, because the rest of the library reaches
 # the facility only through that source.
 WRAPPERS = {
+    "lib/app/backends/android/src/android_host.cpp": {"android/input.h", "android/log.h", "android/native_window_jni.h",
+                                                      "arpa/inet.h", "fcntl.h", "pthread.h", "stdio.h", "stdlib.h", "string.h",
+                                                      "sys/socket.h", "unistd.h"},
+    "lib/app/backends/android/src/android_host.h": {"android/looper.h", "android/native_window.h", "jni.h"},
+    "lib/app/backends/android/src/android_input.cpp": {"android/input.h", "android/keycodes.h"},
+    "lib/app/backends/android/src/app_android.cpp": {"android/choreographer.h", "android/input.h", "android/looper.h",
+                                                     "android/native_window.h", "time.h"},
+    "lib/app/backends/android/tests/test_app_android_input.cpp": {"android/input.h", "android/keycodes.h"},
     "lib/app/backends/appkit/src/app_appkit_data.mm": {"sys/xattr.h"},
     "lib/app/backends/shared/src/app_shared_freedesktop.cpp": {"errno.h", "fcntl.h", "spawn.h", "stdio.h", "stdlib.h",
                                                                "string.h", "sys/stat.h", "sys/wait.h", "time.h",
@@ -726,8 +734,8 @@ WRAPPERS = {
                                                         "string.h", "unistd.h"},
     "lib/core/backends/posix/src/core_posix_perf.cpp": {"time.h"},
     "lib/core/backends/posix/src/core_posix_random.cpp": {"stdlib.h", "unistd.h"},
-    "lib/core/backends/posix/src/core_posix_stack_trace.cpp": {"execinfo.h", "mach/mach.h", "pthread.h", "ptrauth.h",
-                                                               "stdio.h", "unistd.h"},
+    "lib/core/backends/posix/src/core_posix_stack_trace.cpp": {"dlfcn.h", "execinfo.h", "mach/mach.h", "pthread.h",
+                                                               "ptrauth.h", "stdio.h", "unistd.h", "unwind.h"},
     "lib/core/backends/posix/src/core_posix_stdio.cpp": {"errno.h", "unistd.h"},
     "lib/core/backends/posix/src/core_posix_thread.cpp": {"errno.h", "pthread.h", "stdlib.h", "time.h", "unistd.h"},
     "lib/core/backends/posix/src/core_posix_vmem.cpp": {"sys/mman.h"},
@@ -739,6 +747,8 @@ WRAPPERS = {
     "lib/core/backends/windows/src/core_windows_stdio.cpp": {"windows.h"},
     "lib/core/backends/windows/src/core_windows_thread.cpp": {"process.h", "stdlib.h", "windows.h"},
     "lib/core/backends/windows/src/core_windows_vmem.cpp": {"windows.h"},
+    "lib/core/platform/android/include/pr/android_java.h": {"jni.h"},
+    "lib/core/platform/android/src/android_java.cpp": {"pthread.h"},
     "lib/core/platform/apple/src/apple_string.mm": {"Foundation/Foundation.h"},
     "lib/core/platform/apple/tests/test_apple_string.mm": {"Foundation/Foundation.h"},
     "lib/core/platform/windows/src/windows_string.cpp": {"windows.h"},
@@ -749,10 +759,12 @@ WRAPPERS = {
     "lib/dns/backends/apple/src/dns_apple.cpp": {"dispatch/dispatch.h", "dns_sd.h"},
     "lib/dns/backends/posix/src/dns_posix.cpp": {"arpa/nameser.h", "netinet/in.h", "resolv.h"},
     "lib/dns/backends/windows/src/dns_windows.cpp": {"windns.h", "windows.h"},
+    "lib/draw/tests/test_draw_presenter_android.cpp": {"media/NdkImageReader.h"},
     "lib/file/backends/posix/src/file_posix.cpp": {"dirent.h", "errno.h", "fcntl.h", "poll.h", "stdio.h", "stdlib.h",
                                                    "string.h", "sys/event.h", "sys/file.h", "sys/inotify.h",
                                                    "sys/mman.h", "sys/stat.h", "sys/syscall.h", "unistd.h"},
     "lib/file/backends/windows/src/file_windows.cpp": {"stdio.h", "stdlib.h", "windows.h"},
+    "lib/font/backends/android/src/font_android.cpp": {"android/font.h", "android/font_matcher.h", "android/system_fonts.h"},
     "lib/font/backends/coretext/src/font_coretext.cpp": {"CoreText/CoreText.h"},
     "lib/font/backends/directwrite/src/font_directwrite.cpp": {"dwrite_3.h", "windows.h"},
     "lib/font/backends/fontconfig/src/font_fontconfig.cpp": {"fontconfig/fontconfig.h"},
@@ -761,7 +773,8 @@ WRAPPERS = {
     "lib/gpu/backends/d3d12/src/gpu_d3d12_video.cpp": {"d3d12.h", "d3d12video.h", "dxva.h", "windows.h"},
     "lib/gpu/backends/shared/src/gpu_shared_dxgi.h": {"dcomp.h", "dxgi1_6.h", "windows.h"},
     "lib/gpu/backends/vulkan/src/vulkan_features.h": {"vulkan/vulkan_core.h"},
-    "lib/gpu/backends/vulkan/src/vulkan_platform.cpp": {"dlfcn.h", "stdio.h", "stdlib.h", "vulkan/vulkan_metal.h",
+    "lib/gpu/backends/vulkan/src/vulkan_platform.cpp": {"android/log.h", "dlfcn.h", "stdio.h", "stdlib.h",
+                                                        "vulkan/vulkan_android.h", "vulkan/vulkan_metal.h",
                                                         "vulkan/vulkan_wayland.h", "vulkan/vulkan_xcb.h",
                                                         "vulkan/vulkan_win32.h", "windows.h"},
     "lib/gpu/backends/webgpu/src/gpu_webgpu.cpp": {"emscripten/emscripten.h"},
@@ -783,6 +796,8 @@ WRAPPERS = {
                                                          "sys/ioctl.h", "sys/syscall.h", "sys/sysctl.h",
                                                          "sys/wait.h", "termios.h", "unistd.h"},
     "lib/process/backends/windows/src/process_windows.cpp": {"windows.h"},
+    "lib/resource/backends/android/src/resource_android.cpp": {"android/asset_manager.h",
+                                                               "android/asset_manager_jni.h"},
     "lib/resource/backends/apple/src/resource_apple.cpp": {"CoreFoundation/CoreFoundation.h", "limits.h", "string.h"},
     "lib/resource/backends/linux/src/resource_linux.cpp": {"limits.h", "unistd.h"},
     "lib/resource/backends/shared/src/resource_shared_posix.cpp": {"fcntl.h", "sys/mman.h", "sys/stat.h", "unistd.h"},
@@ -870,8 +885,9 @@ def check_stdlib(report, path, text):
     allowed = {"stdbool.h", "stddef.h", "stdint.h"}
     relative = os.path.relpath(path, ROOT).replace(os.sep, "/")
     # A public header is included by every client of its library, so it wraps nothing: whatever it included would be
-    # included everywhere. What it needs of a platform it declares itself.
-    if "/include/" in relative and relative in WRAPPERS:
+    # included everywhere. What it needs of a platform it declares itself. A header of core's platform directory is not
+    # one: only that platform's code includes it, for the platform's own types.
+    if "/include/" in relative and relative in WRAPPERS and not relative.startswith("lib/core/platform/"):
         report.add(path, 1, "stdlib", "a public header cannot wrap a system facility; declare what it needs")
     else:
         allowed |= WRAPPERS.get(relative, set())

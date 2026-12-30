@@ -72,7 +72,7 @@ def harnesses(names):
 
 def build(targets):
     """Builds the `targets` of the release build, such as the benchmarks' harnesses."""
-    builds.configure(dev.ROOT, builds.RELEASE, "Release")
+    builds.configure(dev.ROOT, builds.MODES["release"])
     present = builds.build_targets(builds.RELEASE)
     missing = [target for target in targets if target not in present]
     if missing:
@@ -273,7 +273,7 @@ def profile(argv):
         dev.usage(argv, USAGE["profile"], 1)
     harness, args = argv[0], argv[1:]
     # The build's debug information names the lines that a harness spends its time in.
-    builds.configure(dev.ROOT, mode.directory, mode.build_type, mode.flags, entries=mode.cache_entries())
+    builds.configure(dev.ROOT, mode)
     if harness == "bench":
         if len(args) != 2:
             dev.usage(argv, USAGE["profile"], 1)

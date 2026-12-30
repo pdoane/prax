@@ -91,7 +91,10 @@ PrStatus rebuild(VulkanDevice* d, VulkanSwapChain* s, VkExtent2D requested) {
     info.imageArrayLayers = 1;
     info.imageUsage = s->usage;
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    // The frames are upright, so where a display is turned, as a phone's is, the compositor turns them.
     info.preTransform = capabilities.currentTransform;
+    if ((capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0)
+        info.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     info.compositeAlpha = s->compositeAlpha;
     info.presentMode = s->presentMode;
     info.clipped = VK_TRUE;
@@ -150,9 +153,12 @@ void chooseFormat(VulkanDevice* d, VulkanSwapChain* s, PrGpuSwapChainIntent inte
         PrColorSpace reported;
     };
     // HDR and wide gamut present HDR10, which a display in HDR mode shows without conversion, or linear scRGB where the
-    // surface takes no HDR10, as the Direct3D 12 backend chooses, so that the two show a frame alike.
+    // surface takes no HDR10, as the Direct3D 12 backend chooses, so that the two show a frame alike. Android presents
+    // linear scRGB alone, whose colors are relative to SDR white as its display's headroom is.
     const Choice hdr[] = {
+#if !defined(__ANDROID__)
         {VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT, PrColorSpace_Rec2100Pq},
+#endif
         {VK_FORMAT_R16G16B16A16_SFLOAT, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT, PrColorSpace_SrgbLinear},
     };
     const Choice sdr[] = {
@@ -261,7 +267,8 @@ PrStatus swapChainCreate(PrGpuDevice* device, const PrSurface* surface, const Pr
     constexpr VkImageUsageFlags kOptional = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
     s->usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
         (capabilities.supportedUsageFlags & kOptional);
-    chooseFormat(d, s, desc->intent);
+    bool android = surface->kind == PrSurfaceKind_AndroidWindow;
+    chooseFormat(d, s, android && !surface->extendedRange ? PrGpuSwapChainIntent_Sdr : desc->intent);
     for (VkSemaphore& acquired : s->acquired) {
         VkSemaphoreCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;

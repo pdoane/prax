@@ -67,7 +67,9 @@ if (PR_DEVELOP)
                                             harness_codecs harness_files harness_resources harness_textures test_files)
     # The substitutes for the standard 14 fonts, whose widths the tests compare with the fonts' own.
     pr_font_bundle_resources(pdf_tests Standard14)
-    target_compile_definitions(pdf_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}" PR_PDFS_DIR="${PR_TEST_PDFS_DIR}")
+    pr_test_directories(pdf_tests
+        PR_FONTS_DIR=${PR_TEST_FONTS_DIR}
+        PR_PDFS_DIR=${PR_TEST_PDFS_DIR})
 
     # The pdf-objects harness, which tools/suite/pdf_objects.py drives.
     pr_harness(pdf_objects prax::pdf tests/pdf_objects.cpp)

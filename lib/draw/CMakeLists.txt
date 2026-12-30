@@ -84,7 +84,7 @@ if (PR_DEVELOP)
         tests/test_draw_text.cpp
         tests/test_draw_writer.cpp
     )
-    target_compile_definitions(draw_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
+    pr_test_directories(draw_tests PR_FONTS_DIR=${PR_TEST_FONTS_DIR})
     target_link_libraries(draw_tests PRIVATE prax::compress_select prax::image_select prax::gpu_select prax::texture
                                              prax::draw_select draw_compare prax::path
                                              prax::color
@@ -146,6 +146,11 @@ if (PR_DEVELOP)
             backends/shared/tests/test_draw_shared_c.c
             tests/test_draw_display.cpp
         )
+        if (PR_ANDROID)
+            # The tests present to the windows of image readers.
+            target_sources(draw_tests PRIVATE tests/test_draw_presenter_android.cpp)
+            target_link_libraries(draw_tests PRIVATE mediandk)
+        endif()
     endif()
     if (TARGET pr_draw_triangles)
         target_sources(draw_tests PRIVATE

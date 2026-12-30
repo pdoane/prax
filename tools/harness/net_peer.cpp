@@ -125,6 +125,7 @@ bool netPeerOpen(NetPeer* out) {
     out->wss = portOf(text, "wss");
     out->comfy = portOf(text, "comfy");
     out->closed = portOf(text, "closed");
+    out->tunneled = getenv("PR_NET_PEER_TUNNELED") != nullptr;
     prBlobRelease(ports);
     prMemCopy(path + size, "/ca.der", 7);
     out->ca = prFileOpen(systemFiles(), PrStringView{path, size + 7});

@@ -18,11 +18,11 @@ if (PR_DEVELOP)
     )
     target_link_libraries(storage_tests PRIVATE prax::task_builtin)
     target_link_libraries(storage_tests PRIVATE prax::file prax::task harness_files simulated_disk)
-    target_compile_definitions(storage_tests PRIVATE PR_STORAGE_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/storage_tests_files")
+    pr_test_directories(storage_tests PR_STORAGE_TEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/storage_tests_files)
 
     pr_module_stress(storage tests/stress_storage_database.cpp tests/storage_fixture.cpp)
     target_link_libraries(storage_stress PRIVATE prax::file harness_files simulated_disk)
-    target_compile_definitions(storage_stress PRIVATE PR_STORAGE_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/storage_stress_files")
+    pr_test_directories(storage_stress PR_STORAGE_TEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/storage_stress_files)
 
     # A process that commits to a database alongside others, which the stress test starts and kills at any moment, on a
     # platform that starts processes.

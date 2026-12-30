@@ -80,6 +80,11 @@ if (PR_PLATFORM_MIMALLOC OR PR_DEVELOP)
     else()
         set(MI_DEBUG OFF CACHE STRING "" FORCE)
     endif()
+    # An Android application's program is a library that Java loads, which has no room for the thread-local storage of an
+    # executable.
+    if (PR_ANDROID)
+        set(MI_TLS_MODEL LOCAL_DYNAMIC CACHE STRING "" FORCE)
+    endif()
     pr_dependency_available(mimalloc)
     pr_third_party_directory(${mimalloc_SOURCE_DIR})
     # Its WebAssembly primitives call getentropy, which the C library declares only for a source that asks for more than
@@ -113,6 +118,10 @@ endif()
 if (UNIX)
     target_sources(pr_core PRIVATE platform/posix/src/posix_string.cpp)
     pr_headers(pr_core PUBLIC platform/posix/include)
+endif()
+if (PR_ANDROID)
+    target_sources(pr_core PRIVATE platform/android/src/android_java.cpp)
+    pr_headers(pr_core PUBLIC platform/android/include)
 endif()
 
 # The Windows family serves the groups other than memory on Windows, and the POSIX family on the Unix-like targets,

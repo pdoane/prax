@@ -53,6 +53,18 @@ void reset(Fixture* fixture) {
     netPeerReset(&fixture->peer);
 }
 
+// Opens the fixture for a test that finishes sending and then reads the echo to its end. Returns false where the peer's
+// tunnel cannot carry that (NetPeer).
+bool openHalfClosing(Fixture* fixture) {
+    if (!open(fixture))
+        return false;
+    if (!fixture->peer.tunneled)
+        return true;
+    MESSAGE("the peer is behind a tunnel that carries no half-closed connection");
+    reset(fixture);
+    return false;
+}
+
 // An echo server on a listener of the test's network, run on the loop: each connection that it accepts writes back what
 // it reads, and finishes once its peer ends.
 struct EchoServer {
@@ -205,7 +217,7 @@ TEST_CASE("net: a timer fires on the loop once its time has passed") {
 
 TEST_CASE("net: a stream sends, finishes, and reads to the peer's end") {
     Fixture fixture{};
-    if (!open(&fixture))
+    if (!openHalfClosing(&fixture))
         return;
     Target target{"127.0.0.1", fixture.peer.tcpEcho};
     NetProbe probe{};
@@ -229,7 +241,7 @@ TEST_CASE("net: a stream sends, finishes, and reads to the peer's end") {
 
 TEST_CASE("net: a name that resolves to several addresses connects to the one that accepts") {
     Fixture fixture{};
-    if (!open(&fixture))
+    if (!openHalfClosing(&fixture))
         return;
     // The server listens on 127.0.0.1 alone, so a resolver that gives ::1 first is refused there.
     Target target{"localhost", fixture.peer.tcpEchoIpv4};
@@ -249,7 +261,7 @@ TEST_CASE("net: a name that resolves to several addresses connects to the one th
 
 TEST_CASE("net: bytes beyond the buffers flow both ways") {
     Fixture fixture{};
-    if (!open(&fixture))
+    if (!openHalfClosing(&fixture))
         return;
     String payload;
     for (uint32_t i = 0; payload.count() < 3 * 1024 * 1024; ++i)

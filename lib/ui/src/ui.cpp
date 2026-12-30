@@ -1772,6 +1772,13 @@ bool besideModal(const Ui* ui, PrLayoutNode node) {
     return modal != kPrLayoutNodeNone && !owned(ui, node, modal);
 }
 
+// Returns the node from which a key press looks for a claim: the focused node, or without one the key root.
+PrLayoutNode keyStartOf(const Ui* ui) {
+    if (ui->focus != kPrLayoutNodeNone)
+        return ui->focus;
+    return prLayoutNodeIsValid(ui->tree, ui->lastKeyRoot) ? ui->lastKeyRoot : prLayoutTreeRoot(ui->tree);
+}
+
 // Returns the claim of `at` for the key press `e`, as a capture or as a plain claim, or null if there is none.
 const UiClaim* PR_NULLABLE claimOf(const Ui* ui, PrLayoutNode at, const PrAppEvent& e, bool capture) {
     for (uint32_t i = 0; i < ui->lastClaims.count; ++i) {
@@ -1780,6 +1787,19 @@ const UiClaim* PR_NULLABLE claimOf(const Ui* ui, PrLayoutNode at, const PrAppEve
             return &c;
     }
     return nullptr;
+}
+
+// Returns true if a press of `key` without modifiers would reach a claim or a capture, as routeKey routes it.
+bool keyIsClaimed(const Ui* ui, PrAppKey key) {
+    PrAppEvent e{.kind = PrAppEventKind_KeyDown};
+    e.keyboard.key = key;
+    for (PrLayoutNode at = keyStartOf(ui); at != kPrLayoutNodeNone; at = keyParentOf(ui, at)) {
+        if ((builtFlags(ui, at) & PrUiFlag_Disabled) != 0)
+            continue;
+        if (claimOf(ui, at, e, true) != nullptr || claimOf(ui, at, e, false) != nullptr)
+            return true;
+    }
+    return false;
 }
 
 // Returns where `node` is scrolling to (prUiScrollTarget).
@@ -2113,7 +2133,7 @@ void routeKey(Ui* ui, const PrAppEvent& e) {
         return;
     }
     PrLayoutNode root = prLayoutNodeIsValid(ui->tree, ui->lastKeyRoot) ? ui->lastKeyRoot : prLayoutTreeRoot(ui->tree);
-    PrLayoutNode start = ui->focus != kPrLayoutNodeNone ? ui->focus : root;
+    PrLayoutNode start = keyStartOf(ui);
     const UiClaim* captured = nullptr;
     for (PrLayoutNode at = start; at != kPrLayoutNodeNone; at = keyParentOf(ui, at)) {
         if ((builtFlags(ui, at) & PrUiFlag_Disabled) == 0) {
@@ -4139,6 +4159,7 @@ PrAppOutput outputOf(const Ui* ui) {
         .textInput = ui->textInput,
         .textInputWindow = textInputWindow,
         .frameTime = frameTime,
+        .goesBack = keyIsClaimed(ui, PrAppKey_GoBack),
         .titleBarRegions = ui->titleBarRegions.data,
         .titleBarRegionCount = ui->titleBarRegions.count,
         .dropOperation = dropOperationOf(ui),
@@ -5405,14 +5426,18 @@ bool prUiPressedOutside(const PrUi* ui, PrLayoutNode node, uint8_t button) {
 }
 
 bool prUiDismissed(PrUi* ui, PrLayoutNode node, PrLayoutNode from) {
-    bool escape = prUiKeyPressed(ui, node, PrAppKey_Escape, 0);
-    if (from != kPrLayoutNodeNone)
-        escape = prUiKeyPressed(ui, from, PrAppKey_Escape, 0) || escape;
+    bool key = false;
+    const PrAppKey dismissing[] = {PrAppKey_Escape, PrAppKey_GoBack};
+    for (PrAppKey dismisses : dismissing) {
+        key = prUiKeyPressed(ui, node, dismisses, 0) || key;
+        if (from != kPrLayoutNodeNone)
+            key = prUiKeyPressed(ui, from, dismisses, 0) || key;
+    }
     bool outside = false;
     for (uint8_t button = 0; button < 3 && !outside; ++button) {
         outside = prUiPressedOutside(ui, node, button) && (from == kPrLayoutNodeNone || prUiPressedOutside(ui, from, button));
     }
-    return escape || outside;
+    return key || outside;
 }
 
 uint32_t prUiPressRepeats(PrUi* ui, PrLayoutNode node, uint8_t button, double delay, double interval) {

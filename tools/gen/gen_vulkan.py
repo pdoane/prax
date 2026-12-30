@@ -24,6 +24,7 @@ EXTENSIONS = (
     "EXT_mutable_descriptor_type",
     "EXT_swapchain_colorspace",
     "KHR_acceleration_structure",
+    "KHR_android_surface",
     "KHR_deferred_host_operations",
     "KHR_dynamic_rendering_local_read",
     "KHR_external_memory_win32",

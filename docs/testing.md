@@ -285,6 +285,12 @@ name, `ios-sim`, `tvos-sim` or `visionos-sim`, each is built as an application b
 simulator device of the platform and launched there, with its output streamed back, and `--screenshot <png>` captures
 the device's screen after a few seconds instead. With `ios`, each runs the same way on a connected iPhone or iPad.
 
+On Android, an example or an application is a package (`pr_android_package`, `cmake/build.cmake`), which
+`./dev.sh example android NAME` and `./dev.sh app android NAME` install on the device that adb reaches, launch, and
+follow: its output prints as it runs, and its exit status is the command's. `--screenshot FILE --seconds N` captures the
+screen after N seconds, only while the application is in front. The unit tests are command-line programs there, which
+`./dev.sh test android` runs from the device's shell.
+
 ### Running on an iOS device
 
 A device runs only what a development certificate signs, under a provisioning profile that lists the device. The build

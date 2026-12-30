@@ -32,7 +32,7 @@ if (PR_DEVELOP)
     )
     target_link_libraries(vterm_tests PRIVATE prax::compress_select prax::image_select prax::compress prax::file prax::image
                                               prax::unicode harness_files test_files)
-    target_compile_definitions(vterm_tests PRIVATE PR_VTERM_CAPTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/captures")
+    pr_test_directories(vterm_tests PR_VTERM_CAPTURES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/captures)
 
     # The esctest harness: a terminal with no window that runs esctest on its pseudoterminal. tools/suite/esctest.py
     # drives it.

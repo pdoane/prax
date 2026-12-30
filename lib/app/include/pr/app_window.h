@@ -252,6 +252,13 @@ typedef struct PrAppOutput {
     // (prAppClock), or the absent time for none. Each output replaces the previous one's time.
     PrClockTime frameTime;
 
+    // True if the window has somewhere to go back to, such as the page before this one or an open menu to close. Where
+    // the system has a back gesture or a back key, as Android does, the window then receives it as a key whose meaning
+    // is GoBack (PrAppKey_GoBack). Otherwise the system acts on it, and leaves the application. The system asks before
+    // the user has gone back, to show where the gesture leads, so a program says it in each output. A keyboard's or a
+    // mouse's own back key comes whatever this says.
+    bool goesBack;
+
     // The regions of a custom title bar, in the window's logical pixels. They replace the previous output's regions,
     // and the window copies them. Where regions overlap, the later one wins, so a control in a drag region is a Client
     // region listed after it. The program receives the events at points outside every region.
@@ -475,7 +482,9 @@ void prAppWindowSetProgress(PrAppWindow* window, PrAppProgressState state, float
 // file. macOS shows the file's icon in the title bar and a dot in the close button for unsaved changes.
 void prAppWindowSetDocument(PrAppWindow* window, PrStringView path, bool edited);
 
-// Returns the window's native surface, which is valid until the window is destroyed.
+// Returns the window's native surface. On Android it is valid during the window's callbacks, and its handle is null
+// while the activity has no native window, as in the background: each return from there brings a new surface. Elsewhere
+// the surface is the same until the window is destroyed.
 PrSurface prAppWindowSurface(const PrAppWindow* window);
 
 // ---------------------------------------------------------------------------------------------------------------------

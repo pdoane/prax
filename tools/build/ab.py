@@ -159,8 +159,7 @@ class Base:
             if all(target in absent or os.path.exists(dev.executable(bin, target)) for target in targets):
                 return bin, sorted(absent & set(targets))
         directory = os.path.join(build.AB, "build-" + mode.name)
-        build.configure(self.sources(), directory, mode.build_type, mode.flags, out=sys.stderr,
-                        entries=mode.cache_entries())
+        build.configure(self.sources(), mode, directory, out=sys.stderr)
         present = build.build_targets(directory)
         built = [target for target in targets if target in present]
         if built:
@@ -187,15 +186,14 @@ class Base:
         the build writes to that file and says only where it failed."""
         sources = self.sources()
         command = ["cmake", "--build", directory] + [part for target in targets for part in ("--target", target)]
-        settings = dict(build_type=mode.build_type, flags=mode.flags, entries=mode.cache_entries())
         if log is None:
-            build.configure(sources, directory, out=sys.stderr, **settings)
+            build.configure(sources, mode, directory, out=sys.stderr)
             dev.run(command, stdout=sys.stderr)
             return
         with open(log, "w") as out:
             # A configure that fails exits, which the log reports as a build's failure does.
             try:
-                build.configure(sources, directory, out=out, **settings)
+                build.configure(sources, mode, directory, out=out)
                 status = dev.run(command, check=False, stdout=out, stderr=out)
             except SystemExit as stopped:
                 status = stopped.code if isinstance(stopped.code, int) and stopped.code != 0 else 1

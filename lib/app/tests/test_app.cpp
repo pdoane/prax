@@ -630,6 +630,14 @@ TEST_CASE("a caret in another window stays as it is when its output is placed, a
     CHECK(prAppOutputMerge(PrAppOutput{}, placed, false).textInputWindow == &fake.window);
 }
 
+TEST_CASE("merged outputs go back if either view does") {
+    PrAppOutput still{};
+    PrAppOutput goes{.goesBack = true};
+    CHECK(prAppOutputMerge(still, goes, false).goesBack);
+    CHECK(prAppOutputMerge(goes, still, true).goesBack);
+    CHECK(!prAppOutputMerge(still, still, false).goesBack);
+}
+
 TEST_CASE("merged outputs take the drop operation of the view under the pointer") {
     PrAppOutput chrome{.dropOperation = PrAppDragOperation_None};
     PrAppOutput page{.dropOperation = PrAppDragOperation_Copy};
