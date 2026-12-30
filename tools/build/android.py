@@ -5,7 +5,8 @@ compile lib/app's activity and package an application (cmake/android_package.cma
 As the Android build's CMAKE_CROSSCOMPILING_EMULATOR, it runs a program: the build's tests run each test binary through
 it (pr_write_tests). It copies the program to a device, and the directories that the program's test reads, which the
 build's tests.json lists with the paths that the program knows them by (pr_test_directories). It then runs the program
-there with the arguments, passes its output through, and exits with its status.
+there with the arguments, passes its output through, and exits with its status. A test of what calls Java is a package,
+which it installs and launches as it does an application.
 
     python3 android.py <program> [args...]
     python3 android.py --remove
@@ -24,6 +25,7 @@ import hashlib
 import json
 import os
 import platform
+import random
 import shlex
 import shutil
 import signal
@@ -232,9 +234,26 @@ class Device:
         """Runs the shell's `command` on the device and returns what it prints, or fails with it."""
         return self.run("shell", command)
 
+    def forward(self, port):
+        """Forwards a free port of the device's to `port` of this host's, and returns it. The port is one that the
+        device gives no connection by itself. Of the forwards whose port the device picks, tcp:0, adb's server knows
+        one alone, and aborts at a connection through another."""
+        for _ in range(100):
+            chosen = random.randrange(20000, 32768)
+            asked = subprocess.run(self.command("reverse", "--no-rebind", "tcp:%d" % chosen, "tcp:%d" % port),
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=ADB_TIMEOUT)
+            if asked.returncode == 0:
+                return chosen
+        sys.exit("android: adb forwards no port of the device: " + asked.stdout.strip())
+
     def unpack(self, source, path):
         """Copies what the directory `source` holds into the device's directory `path`, the files that its links name
-        in place of the links, in one stream, which is faster than adb's push of many small files."""
+        in place of the links, in one stream, which is faster than adb's push of many small files. Every user of the
+        device may read the copy, since an application is a user of its own."""
+        def readable(entry):
+            entry.mode |= 0o555 if entry.isdir() else 0o444
+            return entry
+
         unpacking = subprocess.Popen(self.command("shell", "tar -xf - -C " + shlex.quote(path)),
                                      stdin=subprocess.PIPE)
         # The copy that takes too long ends adb, which ends the writes to it.
@@ -242,7 +261,7 @@ class Device:
         limit.start()
         try:
             with tarfile.open(fileobj=unpacking.stdin, mode="w|", dereference=True) as archive:
-                archive.add(source, ".")
+                archive.add(source, ".", filter=readable)
             unpacking.stdin.close()
             copied = unpacking.wait() == 0
         except BrokenPipeError:
@@ -303,21 +322,39 @@ def stripped(program):
 
 def peer(device, directory):
     """Copies the directory of the network tests' peer to the device and returns its path there. The peer's servers
-    listen on the host's own addresses, so the device forwards each port of its own to the host's."""
+    listen on the host's own addresses, so the device forwards a port of its own to each, which the copy names. The
+    forwards last until the device disconnects."""
     path = "%s/peer/%08x" % (DEVICE_ROOT, zlib.crc32(directory.encode()))
-    device.push(directory, path)
+    lines = []
     with open(os.path.join(directory, "ports")) as f:
         for line in f:
             name, port = line.split()
             # The device refuses the port that no server of the host's listens on by itself.
             if name != "closed":
-                device.run("reverse", "tcp:" + port, "tcp:" + port)
+                port = str(device.forward(int(port)))
+            lines.append("%s %s\n" % (name, port))
+    device.push(directory, path)
+    device.shell("printf %s > %s/ports" % (shlex.quote("".join(lines)), path))
     return path
 
 
+def test_environment(device):
+    """Returns the variables that a test reads on the device, having copied what they name there."""
+    environment = {key: value for key, value in os.environ.items() if key.startswith(PASSED)}
+    if NET_PEER in environment:
+        environment[NET_PEER] = peer(device, environment[NET_PEER])
+        environment[NET_PEER + "_TUNNELED"] = "1"
+    return environment
+
+
 def run(program, args):
-    """Runs `program` on a device with `args` and returns its exit status."""
+    """Runs `program`, a binary or a package, on a device with `args` and returns its exit status."""
     program = os.path.realpath(program)
+    if program.endswith(".apk"):
+        device = Device()
+        # An application that another covers stops, and the system then suspends it, so the tests show one at a time.
+        with lock("%s-screen" % device.serial.replace(":", "_")):
+            return launch(program, args, environment=test_environment(device))
     name = os.path.basename(program)
     device = Device()
     home = "%s/run/%s" % (DEVICE_ROOT, name)
@@ -341,11 +378,7 @@ def run(program, args):
         if os.path.isabs(arg) and os.path.isfile(arg):
             args[i] = "%s/arguments/%08x/%s" % (DEVICE_ROOT, zlib.crc32(arg.encode()), os.path.basename(arg))
             device.push(arg, args[i])
-    environment = {key: value for key, value in os.environ.items() if key.startswith(PASSED)}
-    environment.update(HOME=home, TMPDIR=temporary)
-    if NET_PEER in environment:
-        environment[NET_PEER] = peer(device, environment[NET_PEER])
-        environment[NET_PEER + "_TUNNELED"] = "1"
+    environment = dict(test_environment(device), HOME=home, TMPDIR=temporary)
     variables = " ".join("%s=%s" % (key, shlex.quote(value)) for key, value in environment.items())
     command = "mkdir -p %s && cd %s && %s exec %s" % (
         " ".join(shlex.quote(directory) for directory in made), shlex.quote(home), variables,
@@ -368,11 +401,12 @@ def crash_of(device, identifier, since):
     return device.shell("%s --pid=%s" % (log, process)) if process.isdigit() else ""
 
 
-def launch(package, args, screenshot=None, seconds=4.0):
+def launch(package, args, screenshot=None, seconds=4.0, environment=None):
     """Installs the application of `package`, <name>.apk, on a device and launches it with `args`, and returns its exit
     status. Its output streams here until it exits, or until an interrupt, which stops it. With `screenshot`, the path
     of a PNG, the application runs for `seconds`, the device's screen is captured, and the application is stopped. The
-    device must be awake and unlocked for the application to show."""
+    device must be awake and unlocked for the application to show. The application has the variables `environment`, or
+    those of this process that a program reads."""
     name = os.path.splitext(os.path.basename(package))[0]
     identifier = "org.prax." + name
     device = Device()
@@ -381,9 +415,10 @@ def launch(package, args, screenshot=None, seconds=4.0):
     # The application connects twice to a port of the device's own, which reaches this one: its output comes over the
     # first connection, and its exit status over the second.
     server = socket.create_server(("127.0.0.1", 0))
-    port = server.getsockname()[1]
-    device.run("reverse", "tcp:%d" % port, "tcp:%d" % port)
-    environment = ["%s=%s" % (key, value) for key, value in os.environ.items() if key.startswith(PASSED)]
+    port = device.forward(server.getsockname()[1])
+    if environment is None:
+        environment = {key: value for key, value in os.environ.items() if key.startswith(PASSED)}
+    environment = ["%s=%s" % entry for entry in environment.items()]
     extras = ["--ei", "org.prax.output", str(port)]
     for extra, values in (("arguments", args), ("environment", environment)):
         if values:

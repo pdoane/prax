@@ -221,6 +221,12 @@ TEST_CASE("tls: finishing sends close_notify while the session still reads, wher
         Fixture fixture{};
         if (!open(&fixture, backend))
             return;
+        // A session that ends its sending side ends its transport's too.
+        if (backend.finishes && fixture.peer.tunneled) {
+            MESSAGE("the peer is behind a tunnel that carries no half-closed connection");
+            reset(&fixture);
+            continue;
+        }
         Session session{.tls = fixture.tls, .desc = trusting(fixture, "localhost", fixture.peer.tlsEcho)};
         NetProbe probe{};
         if (backend.finishes) {

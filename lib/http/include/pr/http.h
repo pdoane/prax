@@ -128,7 +128,8 @@ void prHttpDestroy(PrHttp* PR_NULLABLE http);
 
 // Starts the exchange that `desc` describes, and writes it to `*out`. The exchange delivers Response once the final
 // response's head arrives, then its content, or Fail. Returns InvalidData for a URL that does not parse or a method
-// that is not a token, and NotSupported for a URL whose scheme is not http or https. On failure, `*out` is null.
+// that is not a token, and NotSupported for a URL whose scheme is not http or https, or a request that the source's
+// backend cannot send, as its header documents. On failure, `*out` is null.
 PrStatus prHttpExchangeCreate(PrHttp* http, const PrHttpRequestDesc* desc, PrHttpExchange* PR_NULLABLE* PR_NONNULL out);
 
 // Abandons the exchange if it has not ended, and frees it. Its callback is not called again. An exchange may be

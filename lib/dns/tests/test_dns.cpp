@@ -258,10 +258,17 @@ TEST_CASE("a query destroyed before its answer is never answered") {
     CHECK(f.seen.count() == 1);
 }
 
-TEST_CASE("the POSIX resolver answers queries on several threads, and is destroyed without waiting for them") {
+// The system's blocking resolver, whose threads the build's backend owns.
+#if defined(__ANDROID__)
+constexpr PrDnsResolverBackend kBlocking = PrDnsResolverBackend_Android;
+#else
+constexpr PrDnsResolverBackend kBlocking = PrDnsResolverBackend_Posix;
+#endif
+
+TEST_CASE("a blocking resolver answers queries on several threads, and is destroyed without waiting for them") {
     PrNet* net = prNetSocketsCreate(manualClock());
     PrDnsResolverDesc desc{.net = net};
-    PrDnsResolver* resolver = prDnsResolverCreate(PrDnsResolverBackend_Posix, &desc);
+    PrDnsResolver* resolver = prDnsResolverCreate(kBlocking, &desc);
     if (resolver == nullptr) {
         prNetDestroy(net);
         return;

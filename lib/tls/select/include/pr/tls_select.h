@@ -20,6 +20,7 @@ enum {
     PrTlsBackend_Apple,         // Network.framework
     PrTlsBackend_Schannel,
     PrTlsBackend_Openssl,
+    PrTlsBackend_Android,       // the system's SSLEngine, in Java
     PrTlsBackend_Count,
 };
 typedef uint8_t PrTlsBackend;
@@ -28,7 +29,8 @@ typedef uint8_t PrTlsBackend;
 const PrBackendInterface* prTlsSelectInterface(void);
 
 // Creates a TLS provider, which makes sessions over `net`, with `backend`. Each backend's header documents what its
-// sessions do. Returns null if the build does not include the backend. `net` must outlive the provider.
+// sessions do. Returns null if the build does not include the backend, or if it cannot run in this process. `net` must
+// outlive the provider.
 PrTls* PR_NULLABLE prTlsCreate(PrTlsBackend backend, PrNet* net);
 
 #if defined(__cplusplus)

@@ -583,13 +583,13 @@ bool start(void* context, PrApp* app) {
         PrFetchNetworkDesc remote{.net = r.net, .http = r.publicHttp, .compress = r.compress};
         r.remote = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &remote);
     }
+    r.host.net = r.net;
+    r.host.http = r.http;
     if (r.net == nullptr || r.tls == nullptr) {
         printError("courier: the build has no network or no TLS\n");
         prAppExit(app, 1);
         return false;
     }
-    r.host.net = r.net;
-    r.host.http = r.http;
     // A platform without a credential store keeps no secret, so each account says that it has none.
     r.credentials = prCredentialStoreCreate(PrCredentialBackend_Default, kCredentialService);
     r.host.credentials = r.credentials;
