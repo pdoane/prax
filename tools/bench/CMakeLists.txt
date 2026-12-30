@@ -106,7 +106,7 @@ pr_font_bundle_resources(doc_bench Complete)
 
 # What each drawing of draw_features costs to record and render with each backend, which needs the examples' drawings.
 # ./dev.sh bench draw runs it.
-if ((APPLE OR WIN32) AND PR_EXAMPLES)
+if ((APPLE OR WIN32 OR PR_LINUX_DESKTOP) AND PR_EXAMPLES)
     add_executable(draw_bench draw_bench.cpp)
     target_link_libraries(draw_bench PRIVATE prax::compress_select prax::image_select prax::gpu_select
                                              draw_features_drawings draw_gallery_scenes draw_renderers harness

@@ -11,6 +11,7 @@
 #include "pr/json.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 
 namespace viewer {

@@ -192,7 +192,15 @@ void chooseFormat(VulkanDevice* d, VulkanSwapChain* s, PrGpuSwapChainIntent inte
 
 // Returns the present mode that gives `sync` where `surface` has it, or FIFO, which every surface has, and writes the
 // sync that the mode gives to `given`.
-VkPresentModeKHR presentModeOf(VulkanDevice* d, VkSurfaceKHR surface, PrGpuSwapChainSync sync, PrGpuSwapChainSync* given) {
+//
+// Vsync is the newest frame (Latest) over a Wayland surface. A FIFO present waits, without a limit, for the
+// compositor's frame callbacks, which it sends none of for a surface that it does not show, so a present to a hidden
+// window would block its thread for good. Presenting the newest frame never waits, and what draws the window paces it
+// by the same callbacks.
+VkPresentModeKHR presentModeOf(VulkanDevice* d, VkSurfaceKHR surface, PrSurfaceKind kind, PrGpuSwapChainSync sync,
+        PrGpuSwapChainSync* given) {
+    if (kind == PrSurfaceKind_Wayland && sync == PrGpuSwapChainSync_Vsync)
+        sync = PrGpuSwapChainSync_Latest;
     *given = PrGpuSwapChainSync_Vsync;
     VkPresentModeKHR wanted = VK_PRESENT_MODE_FIFO_KHR;
     switch (sync) {
@@ -241,7 +249,7 @@ PrStatus swapChainCreate(PrGpuDevice* device, const PrSurface* surface, const Pr
     static_cast<PrGpuSwapChain&>(*s) = kSwapChainFunctions;
     gpuSharedSwapChainInit(s, device, surface, desc);
     s->nativeSurface = native;
-    s->presentMode = presentModeOf(d, native, desc->sync, &s->sync);
+    s->presentMode = presentModeOf(d, native, surface->kind, desc->sync, &s->sync);
     // A transparent swap chain presents premultiplied alpha where the surface composes it, and opaque elsewhere.
     s->compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     if ((desc->flags & PrGpuSwapChainFlag_Transparent) != 0 &&
