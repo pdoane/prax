@@ -861,10 +861,23 @@ double glyphWidth(const PrFont* font, uint16_t glyph) {
     return drawSharedRound(double(prFontGlyphAdvance(font, glyph, 0) / adjust * 1000), 2);
 }
 
+// The glyph that a font shows for characters that it has no glyph for, .notdef. No text of a PDF/A-4 or PDF/UA-2
+// document may refer to it (ISO 19005-4, 6.2.10.9; ISO 14289-2, 8.4.5.9), so the writer draws its outline in every
+// document.
+constexpr uint16_t kNotdef = 0;
+
+// Returns how many of the run's glyphs are .notdef.
+uint32_t notdefCount(const PrFontGlyphRun* run) {
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < run->glyphCount; ++i)
+        count += run->glyphs[i].id == kNotdef ? 1 : 0;
+    return count;
+}
+
 // Marks the run's glyphs as used, and records their characters in the font's map back to characters, each glyph's first
 // characters winning. Returns true if the map gives the run's text back, so that the run needs no replacement text. A
 // glyph that shows no characters of its own, as the second glyph of a cluster does, reads back only through replacement
-// text, since the map gives every glyph characters (completeMap).
+// text, since the map gives every glyph characters (completeMap), and so does .notdef, which is drawn as an outline.
 bool mapText(PdfWriter& p, PdfFont& font, const PrFontGlyphRun* run) {
     bool hasText = run->clusters != nullptr && run->text.size != 0;
     if (hasText)
@@ -873,6 +886,10 @@ bool mapText(PdfWriter& p, PdfFont& font, const PrFontGlyphRun* run) {
     uint32_t previous = 0;
     for (uint32_t i = 0; i < run->glyphCount; ++i) {
         uint16_t glyph = run->glyphs[i].id;
+        if (glyph == kNotdef) {
+            same = false;
+            continue;
+        }
         if (glyph >= font.used.count)
             continue;
         if (font.used.data[glyph] == 0) {
@@ -943,6 +960,19 @@ void glyphOutlines(PdfWriter& p, const PrFontGlyphRun* run, PrAffine2 transform,
             continue;
         pathOps(content(p), p.path, prAffine2Identity());
         operation(content(p), stroke != nullptr ? PrPdfOperator_S : PrPdfOperator_f);
+    }
+}
+
+// Draws the outlines of the run's .notdef glyphs, which showGlyphs leaves out, with the run's transform `toStream`, in
+// the paint and the graphics state that the stream has selected for the run's text. `paint` is the operator that fills
+// or strokes a path.
+void notdefOutlines(PdfWriter& p, const PrFontGlyphRun* run, PrAffine2 toStream, PrPdfOperator paint) {
+    for (uint32_t i = 0; i < run->glyphCount; ++i) {
+        prPathClear(p.path);
+        if (run->glyphs[i].id != kNotdef || !prDrawGlyphPath(run, i, nullptr, p.path))
+            continue;
+        pathOps(content(p), p.path, toStream);
+        operation(content(p), paint);
     }
 }
 
@@ -1058,7 +1088,7 @@ void addShown(PdfWriter& p) {
 // Shows the run's glyphs in the stream's text object, opening one if it has none, in the document's font `fontNumber`
 // and the rendering mode `mode`, with the run's transform `toStream`. The glyphs of a line are one TJ array, which
 // adjusts the text position only where a glyph's place differs from where the font's width leaves it, and a glyph off
-// the line starts another line by Td.
+// the line starts another line by Td. The run's .notdef glyphs are left out.
 void showGlyphs(PdfWriter& p, PdfFont& font, uint32_t fontNumber, const PrFontGlyphRun* run, PrAffine2 toStream, uint8_t mode) {
     PdfContentStream& s = current(p);
     PrTextBuffer& out = s.content;
@@ -1110,6 +1140,9 @@ void showGlyphs(PdfWriter& p, PdfFont& font, uint32_t fontNumber, const PrFontGl
     bool linear = false;
     double spacing = 0;                 // the character spacing, which follows each glyph on the line
     for (uint32_t i = 0; i < run->glyphCount; ++i) {
+        uint16_t glyph = run->glyphs[i].id;
+        if (glyph == kNotdef)
+            continue;
         PrDVec2 at{0, 0};
         bool moved = !linear;
         if (linear) {
@@ -1142,7 +1175,6 @@ void showGlyphs(PdfWriter& p, PdfFont& font, uint32_t fontNumber, const PrFontGl
             prPdfBuilderBeginArray(values);
             array = true;
         }
-        uint16_t glyph = run->glyphs[i].id;
         p.shown.push(uint8_t(glyph >> 8));
         p.shown.push(uint8_t(glyph));
         // A glyph that the font's widths do not list has the default width, 1000.
@@ -1155,9 +1187,10 @@ void showGlyphs(PdfWriter& p, PdfFont& font, uint32_t fontNumber, const PrFontGl
 void pdfGlyphs(void* PR_NULLABLE context, const PrFontGlyphRun* run, PrAffine2 transform,
         const PrDrawStroke* PR_NULLABLE stroke, const DrawSharedPaint* paint) {
     PdfWriter& p = *static_cast<PdfWriter*>(context);
-    PdfFont& font = fontOf(p, run->font);
     bool replaced = run->text.size != 0;
-    if (font.format == PrFontSubsetFormat_None) {
+    // A run that shows nothing else than .notdef has no text to show in its font.
+    uint32_t notdefs = notdefCount(run);
+    if (notdefs == run->glyphCount || prFontSubsetFormat(run->font) == PrFontSubsetFormat_None) {
         save(p);
         beginPainting(p);
         if (replaced)
@@ -1168,6 +1201,7 @@ void pdfGlyphs(void* PR_NULLABLE context, const PrFontGlyphRun* run, PrAffine2 t
         restore(p);
         return;
     }
+    PdfFont& font = fontOf(p, run->font);
     uint32_t fontNumber = uint32_t(&font - p.fonts.data);
     bool same = mapText(p, font, run);
     replaced = replaced && !same;
@@ -1183,6 +1217,8 @@ void pdfGlyphs(void* PR_NULLABLE context, const PrFontGlyphRun* run, PrAffine2 t
         state(p, 1, alpha, paint->blendMode);
         strokeState(p, content(p), stroke);
         showGlyphs(p, font, fontNumber, run, prAffine2Identity(), 1);
+        if (notdefs != 0)
+            notdefOutlines(p, run, prAffine2Identity(), PrPdfOperator_S);
         if (replaced)
             operation(content(p), PrPdfOperator_EMC);
         restore(p);
@@ -1194,6 +1230,8 @@ void pdfGlyphs(void* PR_NULLABLE context, const PrFontGlyphRun* run, PrAffine2 t
     float alpha = selectPaint(p, *paint, transform, false);
     state(p, alpha, 1, paint->blendMode);
     showGlyphs(p, font, fontNumber, run, transform, 0);
+    if (notdefs != 0)
+        notdefOutlines(p, run, transform, PrPdfOperator_f);
     if (replaced)
         operation(content(p), PrPdfOperator_EMC);
 }
