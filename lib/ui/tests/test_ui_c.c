@@ -38,28 +38,13 @@ int prTestUiCApi(void) {
     return result;
 }
 
-// What the builder's test builds with: the builder, the nodes that it checks, and how many times its memo built.
+// What the builder's test builds with: the builder, and the node that it checks.
 typedef struct BuilderTest {
     PrUiBuilder* builder;
     PrLayoutNode box;
-    PrLayoutNode memo;
-    int builds;
 } BuilderTest;
 
-// A memo of one number, which counts its builds and styles its root from it.
-static void buildMemo(void* context, PrUiBuilder* builder, PrLayoutNode root, const void* inputs, void* result) {
-    (void)root;
-    (void)result;
-    BuilderTest* test = (BuilderTest*)context;
-    ++test->builds;
-    float width = (float)*(const int*)inputs;
-    prUiBuilderWidth(builder, prLayoutLengthPx(width));
-    prUiBuilderHeight(builder, prLayoutLengthPx(10));
-}
-
-static const PrUiBuilderMemoType kMemo = {.build = buildMemo};
-
-// A row of 200 by 50 px holding a box of 40 px, styled by setters and a list of ops, and a memo of 30 px.
+// A row of 200 by 50 px holding a box of 40 px, styled by setters and a list of ops.
 static void buildRow(void* context, PrUi* ui, const PrUiRound* round) {
     (void)ui;
     (void)round;
@@ -77,12 +62,9 @@ static void buildRow(void* context, PrUi* ui, const PrUiRound* round) {
         prUiOpBackgroundColor(prColorFromHex(0xff0000)),
     };
     prUiBuilderOps(b, ops, 3);
-    int width = 30;
-    test->memo = prUiBuilderMemo(b, row,
-        (PrUiBuilderMemoDesc){.type = &kMemo, .context = test, .inputs = &width, .size = sizeof width, .key = 2});
 }
 
-// A builder creates and styles elements from C, and keeps a memo whose inputs hold.
+// A builder creates and styles elements from C.
 int prTestUiBuilderCApi(void) {
     PrLayoutTreeDesc desc = {.targetPixelRatio = 1};
     PrLayoutTree* tree = prLayoutTreeCreate(&desc);
@@ -100,12 +82,8 @@ int prTestUiBuilderCApi(void) {
         prUiFrame(ui, &frameDesc, buildRow, &test);
         prLayoutCompositorFrame(compositor);
         PrLayoutRect box = prLayoutNodeBounds(tree, test.box, PrLayoutCoordinates_Layout);
-        PrLayoutRect memo = prLayoutNodeBounds(tree, test.memo, PrLayoutCoordinates_Layout);
-        result = result || prLayoutUnitToPx(box.right) - prLayoutUnitToPx(box.left) != 40 ||
-            prLayoutUnitToPx(memo.right) - prLayoutUnitToPx(memo.left) != 30;
+        result = result || prLayoutUnitToPx(box.right) - prLayoutUnitToPx(box.left) != 40;
     }
-    // The second frame kept the memo.
-    result = result || test.builds != 1;
     prUiBuilderDestroy(test.builder);
     prUiDestroy(ui);
     prLayoutCompositorDestroy(compositor);

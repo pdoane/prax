@@ -489,8 +489,8 @@ enum {
     kPrF64PositionalMaxExponent = 21,
     kPrF64MaxDigits = 17,               // the number of significant digits that tells every double apart
 
-    // The most bytes that prF64FormatFixed writes: a sign, the digits below 10^kPrF64PositionalMaxExponent, a point and
-    // kPrF64MaxDigits places.
+    // The most bytes that prF64FormatFixed and prF64FormatPadded write: a sign, the digits below
+    // 10^kPrF64PositionalMaxExponent, a point and kPrF64MaxDigits places.
     kPrF64FixedMaxBytes = 1 + kPrF64PositionalMaxExponent + 1 + kPrF64MaxDigits,
 };
 
@@ -522,6 +522,10 @@ size_t prF64FormatSignificant(double value, uint32_t digits, char* out);
 // 10^kPrF64PositionalMaxExponent. `decimals` must be at most kPrF64MaxDigits. `out` must hold at least
 // kPrF64FixedMaxBytes bytes. The output is not terminated.
 size_t prF64FormatFixed(double value, uint32_t decimals, char* out);
+
+// Writes `value` to `out` as prF64FormatFixed does, with zeros after it up to `decimals` places, as a column of numbers
+// or a number field shows them: 2.5 to two places is "2.50", and 3 is "3.00".
+size_t prF64FormatPadded(double value, uint32_t decimals, char* out);
 
 #if defined(__cplusplus)
 }

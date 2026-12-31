@@ -1,11 +1,9 @@
-// The editor built with lib/ui's elements and memos (pr/ui_element.h) instead of Studio Kit's widgets: the same model,
-// panels and controls as editor_view.h, with the widgets of element_widgets.h in a look of their own. Its icons are
-// drawn by the host's kit.
+// The editor built with lib/ui's elements (pr/ui_element.h) instead of Studio Kit's widgets: the same model, panels and
+// controls as editor_view.h, with the widgets of element_widgets.h in a look of their own. Its icons are drawn by the
+// host's kit.
 //
 // Each round walks the model as the view shows it, as immediate mode does: the scene tree's rows in the window that its
-// scroll shows, the log, and the inspected entity's properties through the model's reflection. What the walk creates is
-// memoized on the values that it read, so a round keeps every part whose values are unchanged and that no input
-// reached, and builds the rest.
+// scroll shows, the log, and the inspected entity's properties through the model's reflection.
 
 #pragma once
 

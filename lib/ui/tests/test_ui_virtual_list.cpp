@@ -38,9 +38,7 @@ struct Scene {
     bool vertical = false;
     bool header = false;
     bool follows = false;
-    bool keeps = false;                    // the container's subtree is kept while nothing that it read changed
     float overscan = 0;                    // the px past the scrollport whose items the list creates too
-    uint32_t builds = 0;                   // the rounds that built the container's subtree
     PrLayoutNode container = kPrLayoutNodeNone;
     PrUiVirtualList* list = nullptr;       // the list of the last round
     PrUiVirtualListWindow window{};
@@ -82,11 +80,6 @@ struct Scene {
 
     void build() {
         container = prUiElement(f.ui, f.root, 0, containerStyle(), PrUiFlag_Scrollable);
-        if (keeps && prUiKeep(f.ui, container))
-            return;
-        ++builds;
-        if (keeps)
-            prUiTrackBegin(f.ui, container, nullptr, nullptr);
         PrLayoutNode body = kPrLayoutNodeNone;
         if (header) {
             UiElement top = builder.div(container, 1).sticky().bg(PrColor{1, 0, 0, 1});
@@ -127,8 +120,6 @@ struct Scene {
                 bottom.h(kFooter);
         }
         length = prLayoutVirtualListLength(prUiVirtualListSizes(list));
-        if (keeps)
-            prUiTrackEnd(f.ui, container);
     }
 
     void item(uint32_t i) {
@@ -571,27 +562,3 @@ TEST_CASE("a scroll to the end of a virtual list's range shows its end, as the l
     s.checkPlaced();
 }
 
-TEST_CASE("a kept virtual list is kept as a scroll moves within the items that it created, and built again past them") {
-    Scene s(1000);
-    s.keeps = true;
-    s.overscan = 100;
-    s.f.frame();
-    s.f.move(100, 150);
-    s.f.frame();
-    uint32_t builds = s.builds;
-    PrUiVirtualListWindow window = s.window;
-    s.f.wheel(100, 150, 0, 10);
-    s.f.frame();
-    CHECK(s.offset() == doctest::Approx(10));
-    CHECK(s.builds == builds);
-    // A scroll that no input routed, as the compositor's own, moves past the items that the list created, with the
-    // pointer away, so that no hover changes.
-    s.f.move(300, 350);
-    s.f.frame();
-    builds = s.builds;
-    prLayoutNodeSetScroll(s.f.tree, s.container, prLayoutScrollVecFromPx(PrDVec2{0, 3000}));
-    s.f.frame();
-    CHECK(s.builds > builds);
-    CHECK(s.window.first > window.end);
-    s.checkPlaced();
-}

@@ -2,6 +2,7 @@
 
 #include "pr/assert.h"
 #include "pr/bit_cast.h"
+#include "pr/count_of.h"
 #include "pr/float_convert.h"
 #include "pr/integer.h"
 #include "pr/mem.h"
@@ -212,4 +213,42 @@ size_t prF64FormatFixed(double value, uint32_t decimals, char* out) {
     length += size_t(count - from);
     PR_ASSERT(length <= kPrF64FixedMaxBytes);
     return length;
+}
+
+size_t prF64FormatPadded(double value, uint32_t decimals, char* out) {
+    static constexpr double kScales[] = {1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6};
+    double magnitude = prF64Abs(value);
+    double scaled = decimals < countOf(kScales) ? magnitude * kScales[decimals] : 0x1p40;
+    uint64_t units = scaled < 0x1p40 ? uint64_t(scaled) : 0;
+    double rest = scaled - double(units);
+    // Below 2^40, the product is within 2^-12 of the shortest decimal's, so it rounds as that does unless it is that
+    // close to a tie.
+    if (scaled < 0x1p40 && (rest < 0.5 - 0x1p-12 || rest > 0.5 + 0x1p-12)) {
+        units += rest > 0.5;
+        size_t size = 0;
+        if (value < 0 && units != 0)
+            out[size++] = '-';
+        char digits[kPrU64TextMaxBytes];
+        uint32_t count = uint32_t(prU64Format(units, digits, 10));
+        // Zeros before the digits make them one more than the places, so that one is before the point.
+        uint32_t zeros = count <= decimals ? decimals + 1 - count : 0;
+        uint32_t whole = zeros + count - decimals;
+        for (uint32_t i = 0; i < zeros + count; ++i) {
+            if (i == whole)
+                out[size++] = '.';
+            out[size++] = i < zeros ? '0' : digits[i - zeros];
+        }
+        return size;
+    }
+    size_t size = prF64FormatFixed(value, decimals, out);
+    if (decimals == 0)
+        return size;
+    size_t point = 0;
+    while (point < size && out[point] != '.')
+        ++point;
+    if (point == size)
+        out[size++] = '.';
+    while (size - point - 1 < decimals)
+        out[size++] = '0';
+    return size;
 }

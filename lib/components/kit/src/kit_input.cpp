@@ -3,7 +3,6 @@
 #include "pr/kit_input.h"
 
 #include "pr/float.h"
-#include "pr/float_convert.h"
 #include "pr/integer.h"
 #include "pr/kit_box.h"
 #include "pr/kit_menu.h"
@@ -807,48 +806,6 @@ NumberBounds boundsOf(const PrKitNumberRange& range, PrKitScalarKind kind) {
     return b;
 }
 
-// Writes `value` to `out`, which holds 64 bytes, with `precision` fraction digits. If the value is too large for that,
-// writes its shortest digits and an exponent instead. Returns the number of bytes written.
-uint32_t formatNumber(double value, uint32_t precision, char* out) {
-    if (!prF64IsFinite(value))
-        value = 0;
-    double magnitude = value < 0 ? -value : value;
-    precision = precision > 9 ? 9 : precision;
-    double scale = 1;
-    for (uint32_t i = 0; i < precision; ++i)
-        scale *= 10;
-    uint32_t size = 0;
-    if (magnitude * scale >= 1e18) {
-        PrF64Decimal d = prF64ShortestDecimal(value);
-        if (value < 0)
-            out[size++] = '-';
-        size += uint32_t(prU64Format(d.digits, out + size, 10));
-        out[size++] = 'e';
-        int32_t exponent = d.exponent;
-        if (exponent < 0) {
-            out[size++] = '-';
-            exponent = -exponent;
-        }
-        size += uint32_t(prU64Format(uint64_t(exponent), out + size, 10));
-        return size;
-    }
-    uint64_t scaled = uint64_t(magnitude * scale + 0.5);
-    char digits[kPrU64TextMaxBytes];
-    uint32_t count = uint32_t(prU64Format(scaled, digits, 10));
-    if (value < 0 && scaled != 0)
-        out[size++] = '-';
-    // The digits are padded with leading zeros to one more than the number of fraction digits, so that a whole digit
-    // leads.
-    uint32_t zeros = count <= precision ? precision + 1 - count : 0;
-    uint32_t total = zeros + count;
-    for (uint32_t i = 0; i < total; ++i) {
-        if (precision != 0 && i == total - precision)
-            out[size++] = '.';
-        out[size++] = i < zeros ? '0' : digits[i - zeros];
-    }
-    return size;
-}
-
 // Returns the modifiers of the last pointer event that the round routed to `node`, or none.
 PrAppModifierFlags pointerModifiers(const PrKit& kit, PrLayoutNode node) {
     PrUiEvents events = prUiEvents(kit.ui, node);
@@ -989,13 +946,17 @@ PrLayoutNode numberField(PrKit& kit, PrLayoutNode parent, const PrKitNumber& num
         PrKitTone tone = style.axisTone != PrKitTone_Auto ? style.axisTone : PrKitTone_Muted;
         textPart(kit, node, 0, PartRecipe{.part = Part_NumberAxis, .tone = tone}, number.axis);
     }
-    char text[64];
+    char text[kPrF64FixedMaxBytes];
     uint32_t precision = kDefaultPrecision;
     if (isIntegral(number.value.kind))
         precision = 0;
     else if (number.precision != 0)
         precision = number.precision;
-    uint32_t size = formatNumber(scalarLoad(number.value), precision, text);
+    double value = scalarLoad(number.value);
+    if (!prF64IsFinite(value))
+        value = 0;
+    precision = precision < kPrF64MaxDigits ? precision : uint32_t(kPrF64MaxDigits);
+    size_t size = prF64Abs(value) < 1e21 ? prF64FormatPadded(value, precision, text) : prF64Format(value, text);
     textPart(kit, node, 0, PartRecipe{.part = Part_NumberValue, .flags = uint8_t(disabled ? PartFlag_Disabled : 0)},
         PrStringView{text, size});
     if (number.unit.size != 0)

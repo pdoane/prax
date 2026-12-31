@@ -12,10 +12,8 @@
 // its text properties, as CSS's do. An element styled again after that opens again, at the cost of finding its record
 // once more. Text properties that it sets then do not reach the children that it already has.
 //
-// The record is found through the context's memo (pr/ui.h, Records), so an element whose style is unchanged since the
-// last frame costs one comparison of its style's bytes.
-//
-// A memo is a part of a build that a round keeps, unbuilt, while its inputs are unchanged (Memos, below).
+// The builder keeps the styles of its last build, so an element whose style is unchanged since the last frame costs one
+// comparison of its style's bytes.
 //
 // A builder is used from its PrUi's thread, during builds.
 
@@ -614,20 +612,11 @@ public:
 
     // --- Typography, which the element's descendants inherit ---
 
-    // The family that text is set in: one of the builder's resources, or the generic family without resources.
+    // The family that text is set in: any family, or one of the builder's resources' own.
     Self& font(PrFontFamily family) { return set(prUiBuilderFontFamilyOp(builder_, family)); }
-    Self& fontSans() {
-        PrUiResources* r = prUiBuilderResources(builder_);
-        return font(r != nullptr ? prUiResourcesSans(r) : prFontFamilyGeneric(PrFontGeneric_SystemUi));
-    }
-    Self& fontSerif() {
-        PrUiResources* r = prUiBuilderResources(builder_);
-        return font(r != nullptr ? prUiResourcesSerif(r) : prFontFamilyGeneric(PrFontGeneric_Serif));
-    }
-    Self& fontMono() {
-        PrUiResources* r = prUiBuilderResources(builder_);
-        return font(r != nullptr ? prUiResourcesMono(r) : prFontFamilyGeneric(PrFontGeneric_Monospace));
-    }
+    Self& fontSans() { return set(prUiOpFontSans()); }
+    Self& fontSerif() { return set(prUiOpFontSerif()); }
+    Self& fontMono() { return set(prUiOpFontMono()); }
 
     // A font size in px, and a scale of sizes, each with its line height.
     Self& textSize(float px) { return set(prUiOpFontSize(px)); }
@@ -1377,7 +1366,7 @@ protected:
             where_(where) {}
 
     Self& set(PrUiOp op) {
-        prUiBuilderStyle(builder_, node_, op.where == PrUiWhere_Always ? prUiOpWhere(op, where_) : op);
+        prUiBuilderPutOn(builder_, node_, op.where == PrUiWhere_Always ? prUiOpWhere(op, where_) : op);
         return self();
     }
 
@@ -1750,62 +1739,20 @@ private:
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Memos
+// Building
 //
 // A view is functions that walk the application's model in every round, as immediate mode does, over the part of it
-// that the view shows, and create elements of what they read. A function memoizes the part of its build that is worth
-// it: the part's inputs, as a struct that compares with ==, and a build of them, which creates what they show on a root
-// and under it. UiBuilder::memo creates the root and builds it, or keeps it as the last round built it. The struct is
-// often local to the function, which keeps it beside the code that it memoizes, and keeps its build to its inputs:
-//
-//     UiElement badge(UiBuilder& ui, PrLayoutNode parent, PrStringView text, PrColor color) {
-//         struct Memo {
-//             String text;
-//             PrColor color;
-//             bool operator==(const Memo&) const = default;
-//             void build(UiBuilder&, UiElement root) const { root.px(6).rounded(4).bg(color).text(text); }
-//         };
-//         return ui.memo(parent, Memo{.text = text, .color = color});
-//     }
-//
-// A round keeps a memo's subtree, unbuilt, while its inputs equal the last round's, its root inherits the same from its
-// parent, and lib/ui finds that nothing of the subtree has changed (prUiKeep): what the build asked about its own nodes
-// has the same answers, as their hover, focus, presses and extents, and nothing of them moves on with time. A kept
-// subtree costs a store for each of its nodes. Memos nest, and each decides on its own, so a change that reaches a memo
-// inside a kept one builds that memo alone, again from the inputs that it kept.
-//
-// A memo saves building the elements of what its inputs show, and the walk that computed the inputs runs as before. Its
-// build reads nothing but its inputs and the state of its own nodes, because a kept memo's build does not run, so what
-// the inputs hold is what decides when it builds again. What it shows from outside its subtree, such as whether another
-// node is focused or whether a time has passed, its inputs hold: lib/ui records no read of it. A part that changes by
-// itself at a known time says so on one of its nodes instead (prUiRequestMotionAt). A memo of a large part of the
-// model, whose walk would cost too much in every round, holds what tells that part's changes, such as a generation that
-// the model counts. Text that the inputs hold is a String that they own, or a view of static text, because the round
-// compares the next inputs with its copy of these. The root's style places the memo, as the build gives it, and as the
-// caller's calls on the root after memo give it.
-//
-// A build may return what happened to its part in the round, such as a click or an edit, which memo returns with the
-// root (UiResult). A kept memo had nothing happen to it, and memo returns the result's default. A build that memoizes a
-// part with a result depends on the part's root (prUiRead), so that input that reaches the part builds it too, and it
-// reads the result.
+// that the view shows, and create elements of what they read. A function that builds a part under a parent returns the
+// part's root, which the caller may style further, as where the part goes, and what happened to the part in the round
+// if it takes input (UiResult).
 
-// The type that the build of a memo of inputs `C` returns: what happened to its part in the round, or void.
-template <typename C>
-using UiMemoResult = decltype(declval<const C&>().build(declval<UiBuilder&>(), declval<UiElement>()));
-
-// The root of a part that a build created, and what the part's build returned: a click or an edit, as a build that
-// memoizes the part with UiBuilder::memo returns it.
+// The root of a part that a build created, and what happened to the part in the round, such as a click or an edit.
 template <typename R>
 struct UiResult : R {
     UiElement root;
 
     operator PrLayoutNode() const { return root; }
 };
-
-// What UiBuilder::memo returns for a memo of inputs `C`: its root, or for a build that returns a result, its root and
-// the result.
-template <typename C>
-using UiMemoReturn = Conditional<isSame<UiMemoResult<C>, void>, UiElement, UiResult<UiMemoResult<C>>>;
 
 // The owner of the state of type `T` that builders keep on nodes (UiBuilder::state), whose address tells apart the
 // states of different types on one node.
@@ -1940,8 +1887,7 @@ struct UiPopup {
 };
 
 // Creates elements on one context (PrUiBuilder). A builder is created and destroyed between rounds, and outlives no
-// context that it creates elements on. A context keeps the subtrees of a builder's memos while the builder lives. A
-// builder made over a handle uses the handle, which its owner destroys, as a memo's build gets it.
+// context that it creates elements on. A builder made over a handle uses the handle, which its owner destroys.
 class UiBuilder {
 public:
     explicit UiBuilder(const UiBuilderDesc& desc) : owned_(true) {
@@ -2041,25 +1987,11 @@ public:
         return element(prUiBuilderTooltip(builder_, anchor, key, &placement));
     }
 
-    // --- Memos ---
-
-    // Creates the root of a memo of `inputs` under `parent`, keyed by `key` among the parent's children if it is not
-    // zero, and keeps its subtree or builds it (Memos). Returns the root, or for a build that returns a result, the
-    // root and the result in a UiResult.
-    template <typename C>
-    UiMemoReturn<C> memo(PrLayoutNode parent, const C& inputs, PrUiKey key = 0) {
-        if constexpr (isSame<UiMemoResult<C>, void>) {
-            return memoBuild(parent, key, MemoTypeOf<C>::kType, &inputs, sizeof(C), nullptr);
-        } else {
-            UiMemoResult<C> result{};
-            UiElement root = memoBuild(parent, key, MemoTypeOf<C>::kType, &inputs, sizeof(C), &result);
-            return UiMemoReturn<C>{result, root};
-        }
-    }
+    // --- State ---
 
     // Returns the `T` kept on `node` under `key`, which starts zeroed and lasts while each round asks for it, as
-    // prUiState keeps state, and as long as a round keeps the node. A memo keeps what its inputs do not hold this way,
-    // such as where a drag began, on its root. No constructor or destructor runs, so `T` is trivial.
+    // prUiState keeps state. A part keeps what the model does not hold this way, such as where a drag began, on its
+    // root. No constructor or destructor runs, so `T` is trivial.
     template <typename T>
     T& state(PrLayoutNode node, uint64_t key = 0) {
         static_assert(isTriviallyCopyable<T> && isTriviallyDestructible<T>, "a node's state is plain data");
@@ -2113,43 +2045,6 @@ public:
 
 private:
     UiElement element(PrLayoutNode node) { return UiElement(builder_, node); }
-
-    // The type of memo of inputs `C`, as the builder's memo holds it (PrUiBuilderMemoType): the build, which runs on a
-    // builder over the handle, and C++'s ==, copy and destructor. A memo whose build returns nothing is given no
-    // result.
-    //
-    // The type is a static member of a class template, as pr::Function's operations are, not a member variable
-    // template: MSVC initializes a member variable template of this type at run time (C4268).
-    template <typename C>
-    struct MemoTypeOf {
-        static void build(void* PR_NULLABLE, PrUiBuilder* builder, PrLayoutNode root, const void* inputs,
-                void* PR_NULLABLE result) {
-            UiBuilder ui(builder);
-            const C& c = *static_cast<const C*>(inputs);
-            if constexpr (isSame<UiMemoResult<C>, void>) {
-                PR_ASSERT(result == nullptr);
-                c.build(ui, UiElement(builder, root));
-            } else {
-                UiMemoResult<C> out = c.build(ui, UiElement(builder, root));
-                if (result != nullptr)
-                    *static_cast<UiMemoResult<C>*>(result) = out;
-            }
-        }
-        static bool equal(const void* a, const void* b, uint32_t) {
-            return bool(*static_cast<const C*>(a) == *static_cast<const C*>(b));
-        }
-        static void copy(void* to, const void* from, uint32_t) { construct<C>(to, *static_cast<const C*>(from)); }
-        static void release(void* inputs) { destruct(static_cast<C*>(inputs)); }
-        static constexpr PrUiBuilderMemoType kType = {.build = build, .equal = equal, .copy = copy, .destroy = release};
-    };
-
-    // Creates a memo's root with the builder's memo (prUiBuilderMemo), and keeps its subtree or builds it from `inputs`
-    // of `type`, writing its result, which starts as nothing having happened, to `result` if it has one.
-    UiElement memoBuild(PrLayoutNode parent, PrUiKey key, const PrUiBuilderMemoType& type, const void* inputs,
-            uint32_t size, void* PR_NULLABLE result) {
-        return element(prUiBuilderMemo(builder_, parent,
-            {.type = &type, .inputs = inputs, .size = size, .result = result, .key = key}));
-    }
 
     PrUiBuilder* builder_;
     bool owned_;

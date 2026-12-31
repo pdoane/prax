@@ -9,6 +9,7 @@
 #include "pr/app_host.h"
 #include "pr/app_keymap.h"
 #include "pr/app_select.h"
+#include "pr/clock.h"
 #include "pr/command.h"
 #include "pr/compress_select.h"
 #include "pr/construct.h"
@@ -22,6 +23,7 @@
 #include "pr/font_bundle.h"
 #include "pr/font_set.h"
 #include "pr/forma.h"
+#include "pr/forma_checkbox.h"
 #include "pr/forma_registry.h"
 #include "pr/forma_segmented.h"
 #include "pr/forma_sidebar.h"
@@ -36,7 +38,6 @@
 #include "pr/print.h"
 #include "pr/resource_select.h"
 #include "pr/semantic.h"
-#include "pr/string.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
 #include "pr/text.h"
@@ -172,27 +173,6 @@ struct CommandContext {
     uint32_t index;
 };
 
-// What the window's commands report, which the registry hears of as it changes (prCommandRegistryStateChanged).
-struct Settings {
-    Page page;
-    bool navigation;
-    uint32_t scheme;
-    uint32_t density;
-    uint32_t direction;
-
-    bool operator==(const Settings&) const = default;
-};
-
-Settings settingsOf(const Model& m) {
-    return Settings{
-        .page = m.page,
-        .navigation = m.navigation,
-        .scheme = m.scheme,
-        .density = m.density,
-        .direction = m.direction,
-    };
-}
-
 // The model and everything main composes for its window. `pool` creates the GPU device, so that the window shows before
 // the device is ready.
 struct FormaFeatures {
@@ -204,7 +184,6 @@ struct FormaFeatures {
     PrCommandRegistry* commands = nullptr;
     PrAppKeymap* keymap = nullptr;
     CommandContext contexts[countOf(kCommands)] = {};
-    Settings settings{};              // what the commands reported, as the registry last heard
     PrNet* PR_NULLABLE net = nullptr; // only while automation is asked for
     PrCompressCodecSet* compress = nullptr;
     PrAppHost* host = nullptr;
@@ -224,13 +203,12 @@ struct FormaFeatures {
     PrForma* PR_NULLABLE forma = nullptr;
     Gpu gpu;
 
-    // How many frames the window made, the rounds that they ran, the frames that rendered, and the times that the page
-    // was built, as the window's title shows them, outside what the frames draw.
+    // How many frames the window made, the rounds that they ran and the frames that rendered, and when they were last
+    // printed, in the frames' time (printCounts).
     uint64_t frames = 0;
     uint64_t rounds = 0;
     uint64_t renders = 0;
-    uint64_t builds = 0;
-    PrLayoutNode pageRoot = kPrLayoutNodeNone; // the page memo's root, whose misses the window prints
+    PrClockTime printed{};
 };
 
 FormaFeatures& featuresOf(void* context) {
@@ -404,7 +382,8 @@ void buildTitle(Model& m, UiBuilder& ui, PrLayoutNode bar, PrLayoutNode sidebar)
         {.variant = PrFormaButtonVariant_Ghost, .size = PrFormaSize_Small});
 }
 
-// The bar above the page: the scheme, the density and the direction that every page shows in.
+// The bar above the page: the scheme, the density and the direction that every page shows in, and whether the window
+// prints the frames that it makes.
 void buildBar(Model& m, UiBuilder& ui, PrLayoutNode parent) {
     const PrFormaTokens& t = *prFormaTokensAt(ui.handle(), parent);
     UiElement bar = ui.div(parent).flexRow().flexWrap().itemsCenter().gap(20).px(24).py(10).bg(t.colors.surface)
@@ -415,6 +394,7 @@ void buildBar(Model& m, UiBuilder& ui, PrLayoutNode parent) {
     choose(ui, bar, "Scheme", kSchemes, countOf(kSchemes), &m.scheme);
     choose(ui, bar, "Density", kDensities, countOf(kDensities), &m.density);
     choose(ui, bar, "Direction", kDirections, countOf(kDirections), &m.direction);
+    prFormaCheckbox(ui.handle(), bar, {.value = &m.printsCounts, .label = "Print frame counts"});
 }
 
 void buildWindow(FormaFeatures& i, UiBuilder& ui) {
@@ -433,27 +413,10 @@ void buildWindow(FormaFeatures& i, UiBuilder& ui) {
     UiElement page = ui.div(main, i.model.page + 1).flex1().minH(0).overflowYScroll().flexCol().gap(16).p(24);
     if (i.model.direction == 1)
         page.rtl();
-    // The page builds in a memo of the whole model, by its bytes, so that a build that changes the model builds again
-    // in the next round, which sees what it changed.
-    PR_NO_PADDING_BEGIN
-    struct PageMemo {
-        FormaFeatures* features;
-        PR_PAD(0, 4)
-        Model model;
-
-        bool operator==(const PageMemo& other) const { return prMemEquals(this, &other, sizeof(PageMemo)); }
-        void build(UiBuilder& ui, UiElement root) const {
-            FormaFeatures& f = *features;
-            ++f.builds;
-            root.flexCol().gap(16);
-            for (const SidebarEntry& entry : kEntries) {
-                if (entry.page == f.model.page)
-                    entry.build(f.model, ui, root);
-            }
-        }
-    };
-    PR_NO_PADDING_END
-    i.pageRoot = ui.memo(page, PageMemo{.features = &i, .model = i.model}).node();
+    for (const SidebarEntry& entry : kEntries) {
+        if (entry.page == i.model.page)
+            entry.build(i.model, ui, page);
+    }
 
     Model& m = i.model;
     PrFormaRegistryPalette palette{
@@ -535,14 +498,9 @@ void build(void* context, PrUi*, const PrUiRound*) {
     buildWindow(i, *i.builder);
 }
 
-// Notes the day that is today, tells the registry if what the commands report changed, and sets the forma's theme to
-// the scheme and density that the bar chose, between rounds, if they changed.
+// Notes the day that is today, and sets the forma's theme to the scheme and density that the bar chose, between rounds,
+// if they changed.
 void followModel(FormaFeatures& i) {
-    Settings settings = settingsOf(i.model);
-    if (!(settings == i.settings)) {
-        i.settings = settings;
-        prCommandRegistryStateChanged(i.commands);
-    }
     PrTimeSystem now = prClockSystemNow(prAppClock(i.app));
     i.model.today = prDateTimeToDays(prTimeZoneDateTime(prFormaLocale(i.forma).timeZone, now));
     PrFormaTheme theme = prFormaTheme(i.forma);
@@ -560,6 +518,16 @@ PrAppOutput output(FormaFeatures& i) {
     PrAppOutput output = prUiOutput(i.ui);
     output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(i.textures));
     return output;
+}
+
+// Prints how many frames the window made, the rounds that they ran and the frames that rendered, at most once a second.
+// A window at rest makes no frames, and prints nothing.
+void printCounts(FormaFeatures& i, PrClockTime now) {
+    constexpr double kPrintMs = 1000;
+    if (!prClockTimeIsNone(i.printed) && now - i.printed < kPrintMs)
+        return;
+    i.printed = now;
+    print("{} frames, {} rounds, {} rendered\n", i.frames, i.rounds, i.renders);
 }
 
 // Runs the UI's rounds, and if they changed what the window shows, records the compositor's frame at the display's
@@ -584,9 +552,8 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     bool renders = fresh || f->capture || prLayoutCompositorWantsFrame(i.compositor);
     if (renders)
         ++i.renders;
-    String title = format("Forma Features: {} frames, {} rounds, {} rendered, {} page builds", i.frames, i.rounds,
-        i.renders, i.builds);
-    prAppWindowSetTitle(window, title);
+    if (i.model.printsCounts)
+        printCounts(i, f->time);
     if (!renders)
         return output(i);
     float ratio = f->display.pixelRatio;
@@ -603,15 +570,6 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     // else holds.
     prTextureCacheTrim(i.textures);
     return output(i);
-}
-
-// Prints why a round built the page again, which a page that nothing changed keeps.
-void keepMiss(void* context, PrUi*, const PrUiKeepMiss* miss) {
-    const FormaFeatures& i = featuresOf(context);
-    if (miss->node != i.pageRoot)
-        return;
-    printError("forma_features: frame {} built the page: {} at node {} reading node {}\n", i.frames,
-        prUiKeepMissName(miss->kind), prLayoutNodeSlot(miss->at), prLayoutNodeSlot(miss->read));
 }
 
 bool open(void*, PrAppWindow* window, const PrAppFrame*) {
@@ -698,7 +656,6 @@ bool start(void* context, PrApp* app) {
     i.list = prDrawListCreate();
     PrUiDesc uiDesc{.tree = i.tree, .compositor = i.compositor};
     i.ui = prUiCreate(&uiDesc);
-    prUiSetKeepMissFn(i.ui, keepMiss, &i);
     UiBuilderDesc builder{.ui = i.ui, .resources = i.uiResources};
     i.builder = create<UiBuilder>(builder);
     PrFormaTheme forma = prFormaThemeDefault();

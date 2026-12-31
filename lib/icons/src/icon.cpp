@@ -8,8 +8,8 @@ namespace {
 
 // One icon of the set: its name, its path data, and whether it is filled rather than stroked.
 struct IconData {
-    const char* name;
-    const char* path;
+    PrStringView name;
+    PrStringView path;
     bool filled;
 };
 
@@ -258,11 +258,11 @@ inline constexpr IconData kIconData[PrIconKind_Count] = {
 using namespace pr_impl;
 
 PrStringView prIconName(PrIconKind icon) {
-    return icon < PrIconKind_Count ? PrStringView(kIconData[icon].name) : PrStringView{};
+    return icon < PrIconKind_Count ? kIconData[icon].name : PrStringView{};
 }
 
 PrStringView prIconPathData(PrIconKind icon) {
-    return icon < PrIconKind_Count ? PrStringView(kIconData[icon].path) : PrStringView{};
+    return icon < PrIconKind_Count ? kIconData[icon].path : PrStringView{};
 }
 
 bool prIconIsFilled(PrIconKind icon) {

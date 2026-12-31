@@ -52,116 +52,6 @@ bool sameColor(PrColor16 a, PrColor b) {
     return wide.r == b.r && wide.g == b.g && wide.b == b.b && wide.a == b.a;
 }
 
-// How often each memo of the tests below was built.
-struct Builds {
-    uint32_t rows = 0;
-    uint32_t panels = 0;
-    uint32_t meters = 0;
-    uint32_t spinners = 0;
-};
-
-// A row that shows a label and is wider while it is hovered, and reports a click.
-struct TestRow {
-    Builds* builds;
-    uint32_t value;
-    bool operator==(const TestRow&) const = default;
-
-    struct Clicked {
-        bool clicked;
-    };
-
-    Clicked build(UiBuilder& ui, UiElement root) const {
-        ++builds->rows;
-        root.h(20).w(root.hovered() ? 200 : 100);
-        ui.div(root).w(float(value)).h(10);
-        return Clicked{.clicked = root.clicked()};
-    }
-};
-
-// A row that reports nothing, and is wider while it is hovered.
-struct TestCell {
-    Builds* builds;
-    uint32_t value;
-    bool operator==(const TestCell&) const = default;
-
-    void build(UiBuilder& ui, UiElement root) const {
-        ++builds->rows;
-        root.h(20).w(root.hovered() ? 200 : 100);
-        ui.div(root).w(float(value)).h(10);
-    }
-};
-
-// A panel of rows, whose last row shows `last`. Its rows report nothing, so it depends on none of them.
-struct TestPanel {
-    Builds* builds;
-    uint32_t last;
-    bool operator==(const TestPanel&) const = default;
-
-    void build(UiBuilder& ui, UiElement root) const {
-        ++builds->panels;
-        root.flexCol().w(400);
-        for (uint32_t i = 0; i < 3; ++i)
-            ui.memo(root, TestCell{.builds = builds, .value = i == 2 ? last : i});
-    }
-};
-
-// A panel whose trigger owns a popup of two cells below it, whose content it writes to `menu`.
-struct TestMenu {
-    Builds* builds;
-    PrLayoutNode* menu;
-    bool operator==(const TestMenu&) const = default;
-
-    void build(UiBuilder& ui, UiElement root) const {
-        ++builds->panels;
-        root.w(400).h(300);
-        UiElement trigger = ui.div(root).w(100).h(30);
-        UiElement content = ui.popup({
-            .from = trigger,
-            .key = 1,
-            .anchor = trigger,
-            .placement = {.side = PrAppPopupSide_Below, .align = PrAppPopupAlign_Start},
-        });
-        content.flexCol().w(200);
-        *menu = content.node();
-        for (uint32_t i = 0; i < 2; ++i)
-            ui.memo(content, TestCell{.builds = builds, .value = i});
-    }
-};
-
-// A box that fills its parent's width, and holds as many cells as fit across it at 100 px each.
-struct TestMeter {
-    Builds* builds;
-    bool operator==(const TestMeter&) const = default;
-
-    void build(UiBuilder& ui, UiElement root) const {
-        ++builds->meters;
-        root.wFull().h(10).flexRow();
-        PrVec2 extent{};
-        prUiExtent(ui.ui(), root, PrUiAxisFlag_X, &extent);
-        for (uint32_t i = 0; i < uint32_t(extent.x / 100); ++i)
-            ui.div(root).w(100).h(10);
-    }
-};
-
-// A spinner that turns four times a second, in a box.
-struct TestSpinner {
-    Builds* builds;
-    bool operator==(const TestSpinner&) const = default;
-
-    void build(UiBuilder& ui, UiElement root) const {
-        ++builds->spinners;
-        ui.div(root).size(10).animateSpin(4);
-    }
-};
-
-uint32_t childCount(PrLayoutTree* tree, PrLayoutNode node) {
-    uint32_t count = 0;
-    for (PrLayoutNode at = prLayoutNodeFirstChild(tree, node); at != kPrLayoutNodeNone;
-            at = prLayoutNodeNextSibling(tree, at))
-        ++count;
-    return count;
-}
-
 // An object that counts the times that it is made and destroyed.
 struct Counted {
     static inline uint32_t made = 0;
@@ -852,7 +742,7 @@ TEST_CASE("a style that gains a transition with a new value moves from the value
         else
             e.w(100);
         node = e;
-        // The record cache keeps the styles of elements that close before the frame's end.
+        // The element closes before the frame's end.
         f.builder.div(f.root).h(10);
     };
     f.frame();
@@ -910,245 +800,18 @@ TEST_CASE("a deferred call restyles an element that the build created, before th
     CHECK(prLayoutUnitToPx(prLayoutWordPxValue(f.box(owner.last).width.bits)) == 30);
 }
 
-TEST_CASE("a memo whose inputs are unchanged is kept unbuilt, and one whose inputs change is built again") {
-    ElementFixture f;
-    Builds builds;
-    uint32_t last = 2;
-    PrLayoutNode panel = kPrLayoutNodeNone;
-    f.build = [&] { panel = f.builder.memo(f.root, TestPanel{.builds = &builds, .last = last}); };
-    f.frame();
-    CHECK(builds.panels == 1);
-    CHECK(builds.rows == 3);
-    CHECK(f.bounds(panel).right == 400);
-    f.frame();
-    f.frame();
-    CHECK(builds.panels == 1);
-    CHECK(builds.rows == 3);
-    CHECK(prLayoutTreeStats(f.tree).frameNodesKept != 0);
-    CHECK(f.bounds(panel).right == 400);
-
-    // The panel's inputs change, so it builds again, and of its rows only the one whose inputs changed.
-    last = 50;
-    f.frame();
-    CHECK(builds.panels == 2);
-    CHECK(builds.rows == 4);
-}
-
-TEST_CASE("input that reaches a memo inside a kept one builds it alone, and its result builds the build around it") {
-    ElementFixture f;
-    Builds builds;
-    uint32_t clicks = 0;
-    f.build = [&] {
-        UiElement panel = f.builder.div(f.root).flexCol();
-        for (uint32_t i = 0; i < 2; ++i) {
-            if (f.builder.memo(panel, TestRow{.builds = &builds, .value = i}).clicked)
-                ++clicks;
-        }
-    };
-    f.frame();
-    CHECK(builds.rows == 2);
-    f.frame();
-    CHECK(builds.rows == 2);
-
-    // Hovering the first row builds it again, wider, and keeps the second.
-    f.move(10, 5);
-    f.frame();
-    CHECK(builds.rows == 3);
-    f.frame();
-    CHECK(builds.rows == 3);
-
-    // A click on it reports the click to the build around it.
-    f.press(10, 5);
-    f.frame();
-    CHECK(clicks == 1);
-}
-
-TEST_CASE("a memo keeps the popup that a node of it owns, and a memo in the popup is built alone as the pointer reaches it") {
-    ElementFixture f;
-    Builds builds;
-    PrLayoutNode menu = kPrLayoutNodeNone;
-    f.build = [&] { f.builder.memo(f.root, TestMenu{.builds = &builds, .menu = &menu}); };
-    f.frame();
-    f.frame();
-    f.frame();
-    CHECK(builds.panels == 1);
-    CHECK(builds.rows == 2);
-    CHECK(f.bounds(menu).top == 30);
-    CHECK(f.bounds(menu).left == 0);
-
-    // The pointer reaches the first cell, which builds again in its place in the popup, and the panel stays kept.
-    f.move(10, 35);
-    f.frame();
-    CHECK(builds.panels == 1);
-    CHECK(builds.rows == 3);
-    PrLayoutNode first = prLayoutNodeFirstChild(f.tree, menu);
-    CHECK(width(f.bounds(first)) == 200);
-    CHECK(f.bounds(menu).top == 30);
-}
-
-TEST_CASE("a row inside a kept panel is built alone from the inputs that it kept when the pointer reaches it") {
-    ElementFixture f;
-    Builds builds;
-    PrLayoutNode panel = kPrLayoutNodeNone;
-    f.build = [&] { panel = f.builder.memo(f.root, TestPanel{.builds = &builds, .last = 2}); };
-    f.frame();
-    f.frame();
-    CHECK(builds.panels == 1);
-    CHECK(builds.rows == 3);
-    f.move(10, 25);
-    f.frame();
-    // The panel reads no row's result, so it stays kept while the hovered row is built again in its place.
-    CHECK(builds.panels == 1);
-    CHECK(builds.rows == 4);
-    PrLayoutNode second = prLayoutNodeNextSibling(f.tree, prLayoutNodeFirstChild(f.tree, panel));
-    CHECK(width(f.bounds(second)) == 200);
-}
-
-TEST_CASE("a memo that read an extent is built again when the layout gives the extent another value") {
-    ElementFixture f;
-    Builds builds;
-    float width = 400;
-    PrLayoutNode meter = kPrLayoutNodeNone;
-    f.build = [&] {
-        UiElement box = f.builder.div(f.root).w(width);
-        meter = f.builder.memo(box, TestMeter{.builds = &builds});
-    };
-    f.frame();
-    CHECK(childCount(f.tree, meter) == 4);
-    uint32_t settled = builds.meters;
-    f.frame();
-    CHECK(builds.meters == settled);
-    width = 250;
-    f.frame();
-    CHECK(builds.meters > settled);
-    CHECK(childCount(f.tree, meter) == 2);
-}
-
-TEST_CASE("a memo kept under a parent whose text changed is built again, and inherits the new text") {
-    ElementFixture f;
-    Builds builds;
-    PrColor color{1, 0, 0, 1};
-    PrLayoutNode row = kPrLayoutNodeNone;
-    f.build = [&] {
-        UiElement box = f.builder.div(f.root).textColor(color);
-        row = f.builder.memo(box, TestRow{.builds = &builds, .value = 1});
-    };
-    f.frame();
-    f.frame();
-    CHECK(builds.rows == 1);
-    color = PrColor{0, 1, 0, 1};
-    f.frame();
-    CHECK(builds.rows == 2);
-    CHECK(sameColor(f.color(row).color, color));
-}
-
-TEST_CASE("a kept memo's root takes the caller's style after memo returns, as a built one does") {
-    ElementFixture f;
-    Builds builds;
-    PrLayoutNode row = kPrLayoutNodeNone;
-    f.build = [&] { row = f.builder.memo(f.root, TestRow{.builds = &builds, .value = 1}).root.ml(30); };
-    f.frame();
-    CHECK(f.bounds(row).left == 30);
-    f.frame();
-    f.frame();
-    CHECK(builds.rows == 1);
-    CHECK(f.bounds(row).left == 30);
-    CHECK(width(f.bounds(row)) == 100);
-}
-
-TEST_CASE("a memo may be a struct local to the function that memoizes part of its build with it") {
-    ElementFixture f;
-    uint32_t builds = 0;
-    uint32_t wide = 40;
-    PrLayoutNode node = kPrLayoutNodeNone;
-    f.build = [&] {
-        // The memo's build sees nothing of the function but its inputs.
-        struct Memo {
-            uint32_t* builds;
-            uint32_t wide;
-            bool operator==(const Memo&) const = default;
-
-            void build(UiBuilder& ui, UiElement root) const {
-                ++*builds;
-                root.flexRow().h(10);
-                ui.div(root).w(float(wide)).h(10);
-            }
-        };
-        node = f.builder.memo(f.root, Memo{.builds = &builds, .wide = wide});
-    };
-    f.frame();
-    f.frame();
-    CHECK(builds == 1);
-    wide = 60;
-    f.frame();
-    CHECK(builds == 2);
-    CHECK(width(f.bounds(prLayoutNodeFirstChild(f.tree, node))) == 60);
-}
-
-TEST_CASE("a memo whose element moves to a new value is kept in each frame of the move, which still moves it") {
-    ElementFixture f;
-    float target = 0;
-    uint32_t builds = 0;
-    PrLayoutNode node = kPrLayoutNodeNone;
-    f.build = [&] {
-        struct Memo {
-            float target;
-            uint32_t* builds;
-            bool operator==(const Memo&) const = default;
-
-            void build(UiBuilder& ui, UiElement root) const {
-                ++*builds;
-                ui.div(root).size(10).opacity(target).transition().duration(1000);
-            }
-        };
-        node = f.builder.memo(f.root, Memo{.target = target, .builds = &builds});
-    };
-    f.frame();
-    target = 1;
-    f.frame();
-    CHECK(builds == 2);
-    PrLayoutNode div = prLayoutNodeFirstChild(f.tree, node);
-    auto opacity = [&] { return prLayoutEffectStyleRecord(f.tree, f.record(div).groups[PrLayoutGroup_Effect]).opacity; };
-    f.frame(250);
-    float quarter = opacity();
-    f.frame(250);
-    float half = opacity();
-    CHECK(quarter > 0);
-    CHECK(half > quarter);
-    CHECK(half < 1);
-    CHECK(prUiOutput(f.ui).wantsFrame);
-    f.frame(1000);
-    CHECK(opacity() == 1);
-    CHECK(builds == 2);
-    // At rest, it asks for no more frames.
-    f.frame(100);
-    CHECK(!prUiOutput(f.ui).wantsFrame);
-}
-
-TEST_CASE("an element in a kept memo follows the text color that moves on the element above it") {
+TEST_CASE("an element follows the text color that moves on the element above it") {
     ElementFixture f;
     bool hot = false;
-    uint32_t builds = 0;
-    PrLayoutNode root = kPrLayoutNodeNone;
+    PrLayoutNode label = kPrLayoutNodeNone;
     f.build = [&] {
-        struct Memo {
-            bool hot;
-            uint32_t* builds;
-            bool operator==(const Memo&) const = default;
-
-            void build(UiBuilder& ui, UiElement root) const {
-                ++*builds;
-                UiElement panel = ui.div(root).textColor(hot ? PrColor{1, 0, 0, 1} : PrColor{0, 0, 1, 1})
-                    .transitionColors().duration(1000);
-                ui.span(panel).text("label");
-            }
-        };
-        root = f.builder.memo(f.root, Memo{.hot = hot, .builds = &builds});
+        UiElement panel = f.builder.div(f.root).textColor(hot ? PrColor{1, 0, 0, 1} : PrColor{0, 0, 1, 1})
+            .transitionColors().duration(1000);
+        label = f.builder.span(panel).text("label");
     };
     f.frame();
     hot = true;
     f.frame();
-    PrLayoutNode label = prLayoutNodeFirstChild(f.tree, prLayoutNodeFirstChild(f.tree, root));
     auto red = [&] {
         PrLayoutGroupIndex color = f.record(label).groups[PrLayoutGroup_Color];
         return float(prLayoutColorStyleRecord(f.tree, color).color.r);
@@ -1159,73 +822,9 @@ TEST_CASE("an element in a kept memo follows the text color that moves on the el
     CHECK(half < 1);
     f.frame(1000);
     CHECK(red() == 1);
-    CHECK(builds == 2);
-}
-
-TEST_CASE("a memo of elements with transitions that do not move is kept in the next frame, within their duration") {
-    ElementFixture f;
-    uint32_t builds = 0;
-    f.build = [&] {
-        struct Memo {
-            uint32_t* builds;
-            bool operator==(const Memo&) const = default;
-
-            void build(UiBuilder& ui, UiElement root) const {
-                ++*builds;
-                ui.div(root).size(10).opacity(0.5f).transition().duration(1000);
-            }
-        };
-        f.builder.memo(f.root, Memo{.builds = &builds});
-    };
-    f.frame();
+    // At rest, it asks for no more frames.
     f.frame(100);
-    CHECK(builds == 1);
-}
-
-TEST_CASE("a round's misses name the memo that it built again and the condition that failed") {
-    ElementFixture f;
-    struct Misses {
-        PrUiKeepMiss last;
-        uint32_t count;
-    } misses{};
-    prUiSetKeepMissFn(f.ui, [](void* context, PrUi*, const PrUiKeepMiss* miss) {
-        Misses& m = *static_cast<Misses*>(context);
-        m.last = *miss;
-        ++m.count;
-    }, &misses);
-    uint32_t wide = 40;
-    float opacity = 0;
-    PrLayoutNode node = kPrLayoutNodeNone;
-    f.build = [&] {
-        struct Memo {
-            uint32_t wide;
-            float opacity;
-            bool operator==(const Memo&) const = default;
-
-            void build(UiBuilder& ui, UiElement root) const {
-                ui.div(root).w(float(wide)).h(10).opacity(opacity).transition().duration(1000);
-            }
-        };
-        node = f.builder.memo(f.root, Memo{.wide = wide, .opacity = opacity});
-    };
-    f.frame();
-    CHECK(misses.last.kind == PrUiKeepMissKind_Unbuilt);
-    CHECK(misses.last.node == node);
-    misses.count = 0;
-    f.frame();
-    CHECK(misses.count == 0);
-    wide = 60;
-    f.frame();
-    CHECK(misses.count == 1);
-    CHECK(misses.last.kind == PrUiKeepMissKind_Inputs);
-    CHECK(prUiKeepMissName(misses.last.kind) == "Inputs");
-    // The opacity moves over a second, which the builder moves in each frame without building the memo again.
-    opacity = 1;
-    f.frame();
-    CHECK(misses.count == 2);
-    f.frame(500);
-    CHECK(misses.count == 2);
-    prUiSetKeepMissFn(f.ui, nullptr, nullptr);
+    CHECK(!prUiOutput(f.ui).wantsFrame);
 }
 
 TEST_CASE("resources keep copies of their families' names in place as styles name more families") {
@@ -1301,20 +900,8 @@ TEST_CASE("a path element whose data changes in every frame keeps the cache of p
     builderDesc.resources = resources;
     PrUiBuilder* made = prUiBuilderCreate(&builderDesc);
     UiBuilder builder(made);
-    // An icon built in every round, an icon in a memo that later rounds keep unbuilt, and a wire whose data changes.
-    struct Memo {
-        uint32_t* builds;
-        bool operator==(const Memo&) const = default;
-
-        void build(UiBuilder& ui, UiElement root) const {
-            ++*builds;
-            const UiPathPart part{.data = "M0 0H10V10Z"};
-            ui.path(root, UiPath{.parts = Span<const UiPathPart>(&part, 1), .viewBox = PrVec2{10, 10}}).size(10);
-        }
-    };
-    uint32_t builds = 0;
+    // An icon, and a wire whose data changes.
     PrLayoutNode icon = kPrLayoutNodeNone;
-    PrLayoutNode memo = kPrLayoutNodeNone;
     PrLayoutNode wire = kPrLayoutNodeNone;
     bool wired = true;
     String data;
@@ -1322,7 +909,6 @@ TEST_CASE("a path element whose data changes in every frame keeps the cache of p
     f.build = [&] {
         const UiPathPart iconPart{.data = "M2 2L22 22", .strokeWidth = 2};
         icon = builder.path(f.root, UiPath{.parts = Span<const UiPathPart>(&iconPart, 1), .viewBox = PrVec2{24, 24}}) .size(24);
-        memo = builder.memo(f.root, Memo{.builds = &builds});
         if (!wired)
             return;
         char digits[kPrU64TextMaxBytes];
@@ -1334,9 +920,8 @@ TEST_CASE("a path element whose data changes in every frame keeps the cache of p
     f.frame();
     auto idOf = [&](PrLayoutNode node) { return prPathId(prLayoutNodeContent(f.tree, node).path.parts[0].path); };
     uint64_t iconId = idOf(icon);
-    uint64_t memoId = idOf(prLayoutNodeFirstChild(f.tree, memo));
     uint32_t bound = prPathCacheCount(cache);
-    CHECK(bound == 3);
+    CHECK(bound == 2);
     for (step = 1; step <= 500; ++step) {
         f.frame();
         // Each frame's wire is a new path, and the cache keeps no more than the frame's content holds.
@@ -1344,18 +929,15 @@ TEST_CASE("a path element whose data changes in every frame keeps the cache of p
         const PrPath* drawn = prLayoutNodeContent(f.tree, wire).path.parts[0].path;
         CHECK(prPathPoints(drawn)[1].x == float(40 + step));
     }
-    CHECK(builds == 1);
-    // The icons' paths were parsed once, and a find gives them still.
+    // The icon's path was parsed once, and a find gives it still.
     CHECK(idOf(icon) == iconId);
-    CHECK(idOf(prLayoutNodeFirstChild(f.tree, memo)) == memoId);
     CHECK(prPathId(prUiResourcesPath(resources, "M2 2L22 22")) == iconId);
-    CHECK(prPathId(prUiResourcesPath(resources, "M0 0H10V10Z")) == memoId);
     // The frame that leaves the wire out removes its node as it ends, after the round's collection, and the next
     // frame's collection frees its path.
     wired = false;
     f.frame();
     f.frame();
-    CHECK(prPathCacheCount(cache) == 2);
+    CHECK(prPathCacheCount(cache) == 1);
     prUiBuilderDestroy(made);
     prUiResourcesDestroy(resources);
     prPathCacheDestroy(cache);
@@ -1969,28 +1551,6 @@ TEST_CASE("the space and the divide between children start each child's style af
     CHECK(f.bounds(children[1]).top == f.bounds(children[0]).top + 18);
 }
 
-TEST_CASE("a memo after the first child of a spaced parent takes the space, and is built again when it moves first") {
-    ElementFixture f;
-    Builds builds;
-    bool first = false;
-    PrLayoutNode cell = kPrLayoutNodeNone;
-    f.build = [&] {
-        UiElement list = f.builder.div(f.root).spaceY(8);
-        if (!first)
-            f.builder.div(list).h(10);
-        cell = f.builder.memo(list, TestCell{.builds = &builds, .value = 1}).node();
-    };
-    f.frame();
-    CHECK(f.box(cell).margin[PrRectSide_Top].bits == prLayoutLengthPx(8).bits);
-    uint32_t built = builds.rows;
-    f.frame();
-    CHECK(builds.rows == built);
-    first = true;
-    f.frame();
-    CHECK(builds.rows == built + 1);
-    CHECK(f.box(cell).margin[PrRectSide_Top].bits == prLayoutLengthPx(0).bits);
-}
-
 TEST_CASE("an element's ops for its place apply where it is first, last, odd or even among its parent's children") {
     ElementFixture f;
     PrLayoutNode children[4] = {};
@@ -2067,50 +1627,6 @@ TEST_CASE("an element's overflow and cursor apply where its place says, as its o
     CHECK(prUiOutput(f.ui).cursor == PrAppCursor_Arrow);
 }
 
-TEST_CASE("a kept memo's root takes the ops of its place as its siblings come and go, with no build") {
-    ElementFixture f;
-    Builds builds;
-    bool before = false;
-    bool after = false;
-    PrLayoutNode cell = kPrLayoutNodeNone;
-    f.build = [&] {
-        UiElement list = f.builder.div(f.root);
-        list.children().notFirst().mt(7);
-        list.children().notLast().borderB(2);
-        if (before)
-            f.builder.div(list).h(10);
-        cell = f.builder.memo(list, TestCell{.builds = &builds, .value = 1}, 1).node();
-        if (after)
-            f.builder.div(list).h(10);
-    };
-    f.frame();
-    CHECK(f.box(cell).margin[PrRectSide_Top].bits == prLayoutLengthPx(0).bits);
-    CHECK(f.box(cell).border[PrRectSide_Bottom].raw == 0);
-    uint32_t built = builds.rows;
-    before = true;
-    after = true;
-    f.frame();
-    CHECK(builds.rows == built);
-    CHECK(f.box(cell).margin[PrRectSide_Top].bits == prLayoutLengthPx(7).bits);
-    CHECK(f.box(cell).border[PrRectSide_Bottom].raw == prLayoutUnitFromPx(2).raw);
-    after = false;
-    f.frame();
-    CHECK(builds.rows == built);
-    CHECK(f.box(cell).border[PrRectSide_Bottom].raw == 0);
-}
-
-// A memo whose root holds a block that inherits the root's text.
-struct TestLabel {
-    Builds* builds;
-    uint32_t value;
-    bool operator==(const TestLabel&) const = default;
-
-    void build(UiBuilder& ui, UiElement root) const {
-        ++builds->rows;
-        ui.div(root).h(10);
-    }
-};
-
 TEST_CASE("an op for the last child reaches what the child's descendants inherit, as children come and go") {
     ElementFixture f;
     constexpr PrColor kRed{1, 0, 0, 1};
@@ -2134,44 +1650,6 @@ TEST_CASE("an op for the last child reaches what the child's descendants inherit
     count = 2;
     f.frame();
     CHECK(sameColor(f.color(inner[1]).color, kRed));
-}
-
-TEST_CASE("a kept memo whose place changes what its descendants inherit builds again, and one whose place does not is kept") {
-    ElementFixture f;
-    constexpr PrColor kRed{1, 0, 0, 1};
-    constexpr PrColor kBlue{0, 0, 1, 1};
-    Builds builds;
-    bool before = false;
-    bool after = false;
-    PrLayoutNode cell = kPrLayoutNodeNone;
-    f.build = [&] {
-        UiElement list = f.builder.div(f.root);
-        list.children().last().textColor(kRed);
-        list.children().first().mt(4);
-        if (before)
-            f.builder.div(list).h(10);
-        cell = f.builder.memo(list, TestLabel{.builds = &builds, .value = 1}, 1).node();
-        if (after)
-            f.builder.div(list).h(10);
-    };
-    auto label = [&] { return prLayoutNodeFirstChild(f.tree, cell); };
-    f.frame();
-    CHECK(sameColor(f.color(label()).color, kRed));
-    uint32_t built = builds.rows;
-    after = true;
-    f.frame();
-    CHECK(builds.rows == built + 1);
-    CHECK(sameColor(f.color(cell).color, kBlue));
-    CHECK(sameColor(f.color(label()).color, kBlue));
-    // A place that changes none of what the root's descendants inherit keeps the memo.
-    before = true;
-    f.frame();
-    CHECK(builds.rows == built + 1);
-    CHECK(f.box(cell).margin[PrRectSide_Top].bits == prLayoutLengthPx(0).bits);
-    after = false;
-    f.frame();
-    CHECK(builds.rows == built + 2);
-    CHECK(sameColor(f.color(label()).color, kRed));
 }
 
 TEST_CASE("backdrop filters apply in a fixed order, and a drop shadow follows the element's filters in its text color") {
@@ -2742,36 +2220,6 @@ TEST_CASE("an element animating in is a layer that the compositor moves from awa
     CHECK(prLayoutCompositorStats(f.compositor).sampled == 0);
 }
 
-TEST_CASE("a memo that animates in is kept while the compositor plays the animation") {
-    ElementFixture f;
-    uint32_t builds = 0;
-    PrClockTime start{};
-    bool started = false;
-    f.build = [&] {
-        if (!started)
-            start = prUiCurrentRound(f.ui)->time;
-        started = true;
-        struct Memo {
-            PrClockTime start;
-            uint32_t* builds;
-            bool operator==(const Memo&) const = default;
-
-            void build(UiBuilder& ui, UiElement root) const {
-                ++*builds;
-                ui.div(root).size(10).animateIn(UiAnimation{.start = start, .duration = 150}, UiAway{.opacity = 0});
-            }
-        };
-        f.builder.memo(f.root, Memo{.start = start, .builds = &builds});
-    };
-    f.frame();
-    f.frame(50);
-    CHECK(builds == 1);
-    CHECK(prLayoutCompositorStats(f.compositor).sampled == 1);
-    CHECK(prUiOutput(f.ui).wantsFrame);
-    f.frame(50);
-    CHECK(builds == 1);
-}
-
 TEST_CASE("an element animating out holds where it is away once the animation ends") {
     ElementFixture f;
     PrClockTime start{};
@@ -2788,20 +2236,16 @@ TEST_CASE("an element animating out holds where it is away once the animation en
     CHECK(prLayoutCompositorStats(f.compositor).sampled == 1);
 }
 
-TEST_CASE("a memo that spins at a frame rate keeps its animation, and wants frames only at its ticks") {
+TEST_CASE("an element that spins at a frame rate wants frames only at its ticks") {
     ElementFixture f;
-    Builds builds;
-    f.build = [&] { f.builder.memo(f.root, TestSpinner{.builds = &builds}); };
+    f.build = [&] { f.builder.div(f.root).size(10).animateSpin(4); };
     f.frame(10);
     f.frame(10);
-    uint32_t built = builds.spinners;
     // Between ticks of four a second, the context wants no frame until the next tick.
     PrAppOutput output = prUiOutput(f.ui);
     CHECK_FALSE(output.wantsFrame);
     CHECK(output.frameTime == prUiTimelineOrigin(f.ui) + 250);
-    // The frame at the tick keeps the memo, whose track the compositor still samples.
     f.frame(240);
-    CHECK(builds.spinners == built);
     CHECK(prLayoutCompositorStats(f.compositor).sampled == 1);
     CHECK(prUiOutput(f.ui).frameTime == prUiTimelineOrigin(f.ui) + 500);
 }

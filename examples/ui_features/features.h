@@ -62,7 +62,7 @@ enum {
     Page_Pointer,
     Page_Keys,
     Page_Editing,
-    Page_Memos,
+    Page_NodeState,
     Page_Time,
 };
 typedef uint32_t Page;
@@ -150,11 +150,7 @@ struct Features {
     String lines = "Several lines\nof text, which Return\nbreaks.";
     String secret = "hunter2";
 
-    // Memos: the input of the memoized part and the number of times that its build ran, the presses that a part with a
-    // result counted, and the tone that a group provides to its items.
-    uint32_t memoInput = 0;
-    uint32_t memoBuilds = 0;
-    uint32_t tally = 0;
+    // State and values: the tone that a group provides to its items.
     uint32_t provided = 0;
 
     // Time: when the samples of progress started.

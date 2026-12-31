@@ -6,10 +6,6 @@
 // checked, and runs the command by its id through the registry, as a scope of key bindings does (pr/ui_command.h). It
 // runs only a command that takes no required parameter (prCommandRegistryIsDirect), and shows one that takes one as
 // disabled. A command runs during the build of the round whose input asked for it.
-//
-// What a node provides holds the registry's state generation and the keymap's generation, so that a kept build that
-// shows entry points builds again as either changes. An application whose model changes what its commands' state
-// functions report says so (prCommandRegistryStateChanged).
 
 #pragma once
 

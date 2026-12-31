@@ -3,14 +3,14 @@
 //
 // A builder's setters apply to its open element: the element that it created last, or opened again, until it creates
 // the next one or the build returns. The element's style is complete when it closes, before its children are created,
-// so its children inherit its text properties, as CSS's do. An element opened again costs the search for its record
-// once more, and text properties that it sets then do not reach the children that it already has.
+// so its children inherit its text properties, as CSS's do. An element opened again is styled once more, and text
+// properties that it sets then do not reach the children that it already has.
 //
-// Each setter is an inline function that makes one op and appends it (prUiBuilderOp), so a call from C costs what a
+// Each setter is an inline function that makes one op and stores it (prUiBuilderPut), so a call from C costs what a
 // chained call from C++ costs. A list of ops is a style kept as data, which prUiBuilderOps appends at once.
 //
-// The builder finds an element's record through the context's record cache (pr/ui.h, Records), so an element whose
-// style is the same as at its place in the last frame costs one comparison of its ops' bytes.
+// The builder keeps the styles that its last build gave its elements, so an element whose style is the same as it was
+// there costs one comparison of its ops' bytes, and takes the record that it had.
 //
 // A builder is used from its context's thread, during builds.
 
@@ -107,7 +107,7 @@ typedef struct PrUiBuilderDesc {
 PrUiBuilderDesc prUiBuilderDescDefault(PrUi* ui);
 
 // Creates a builder, or frees one. A builder is created and destroyed between rounds, and outlives no context that it
-// creates elements on. A context keeps the subtrees of a builder's memos while the builder lives.
+// creates elements on.
 PrUiBuilder* prUiBuilderCreate(const PrUiBuilderDesc* desc);
 void prUiBuilderDestroy(PrUiBuilder* PR_NULLABLE builder);
 
@@ -212,8 +212,7 @@ typedef struct PrUiRows {
 // returns the rows that its scrollport shows, with `overscan` rows on either side. The content stands for every row:
 // the rows outside those it holds take its padding, so the container scrolls over all of them. A row's key is its index
 // or the caller's item, so that scrolling keeps its node. Before the container's first layout the rows are a guess, and
-// the round requests the frame that corrects them. The rows depend on the scroll offset and the scrollport's height, so
-// a memo around them builds again when either changes.
+// the round requests the frame that corrects them.
 PrUiRows prUiBuilderVisibleRows(PrUiBuilder* builder, PrLayoutNode scroll, uint32_t count, float rowHeight, uint32_t overscan);
 
 // A popup of a round: the element that it floats from, its key among the context's portals, the node that it floats
@@ -558,9 +557,8 @@ typedef uint8_t PrUiOpCode;
 //
 // Which child is the last is known only at the build's end, so a child takes its place as the last if it was the last
 // when the builder last created its parent's children. If another child is the last now, the build's end styles the two
-// again where they are, with no transition. A memo's root that a round keeps is styled again where it is now. If either
-// changes what the element's descendants inherit, its build runs again in another round of the frame
-// (prUiRequestRound), so that they inherit from its place.
+// again where they are, with no transition. If either changes what the element's descendants inherit, the frame runs
+// another round (prUiRequestRound), so that they inherit from its place.
 enum {
     PrUiWhere_Always,
     PrUiWhere_First,
@@ -593,6 +591,30 @@ void prUiBuilderOps(PrUiBuilder* builder, const PrUiOp* ops, uint32_t count);
 // Appends `op` to the style of `node`, an element that the builder created in this round, opening it again if another
 // element is open (prUiBuilderOpen).
 void prUiBuilderStyle(PrUiBuilder* builder, PrLayoutNode node, PrUiOp op);
+
+// What a builder starts with: the open element, or none, and the place of its style's next op, in room that ends at
+// `end`. It is for the inline calls below, which store an op there themselves.
+typedef struct PrUiBuilderHead {
+    PrLayoutNode open;
+    PrUiOp* PR_NULLABLE next;
+    PrUiOp* PR_NULLABLE end;
+} PrUiBuilderHead;
+
+// Do what prUiBuilderOp and prUiBuilderStyle do, inline.
+static inline void prUiBuilderPut(PrUiBuilder* builder, PrUiOp op) {
+    PrUiBuilderHead* head = (PrUiBuilderHead*)(void*)builder;
+    if (head->next != head->end)
+        *head->next++ = op;
+    else
+        prUiBuilderOp(builder, op);
+}
+static inline void prUiBuilderPutOn(PrUiBuilder* builder, PrLayoutNode node, PrUiOp op) {
+    PrUiBuilderHead* head = (PrUiBuilderHead*)(void*)builder;
+    if (head->open == node && head->next != head->end)
+        *head->next++ = op;
+    else
+        prUiBuilderStyle(builder, node, op);
+}
 
 // Return an op of `code` that holds a word, two words, a number, two numbers, two lengths, a color, or a pointer, with
 // the modifier `aux`.
@@ -857,104 +879,104 @@ static inline PrUiOp prUiOpZIndex(int32_t level) {
 
 // Append the ops above to the open element's style.
 static inline void prUiBuilderDisplay(PrUiBuilder* builder, PrLayoutDisplay display) {
-    prUiBuilderOp(builder, prUiOpDisplay(display));
+    prUiBuilderPut(builder, prUiOpDisplay(display));
 }
 static inline void prUiBuilderDisplayInside(PrUiBuilder* builder, PrLayoutDisplay inside) {
-    prUiBuilderOp(builder, prUiOpDisplayInside(inside));
+    prUiBuilderPut(builder, prUiOpDisplayInside(inside));
 }
 static inline void prUiBuilderPosition(PrUiBuilder* builder, PrLayoutPosition position) {
-    prUiBuilderOp(builder, prUiOpPosition(position));
+    prUiBuilderPut(builder, prUiOpPosition(position));
 }
 static inline void prUiBuilderFloat(PrUiBuilder* builder, PrLayoutFloat side) {
-    prUiBuilderOp(builder, prUiOpFloat(side));
+    prUiBuilderPut(builder, prUiOpFloat(side));
 }
 static inline void prUiBuilderClear(PrUiBuilder* builder, PrLayoutClear side) {
-    prUiBuilderOp(builder, prUiOpClear(side));
+    prUiBuilderPut(builder, prUiOpClear(side));
 }
 static inline void prUiBuilderColumnCount(PrUiBuilder* builder, uint32_t count) {
-    prUiBuilderOp(builder, prUiOpColumnCount(count));
+    prUiBuilderPut(builder, prUiOpColumnCount(count));
 }
 static inline void prUiBuilderColumnWidth(PrUiBuilder* builder, PrLayoutLength width) {
-    prUiBuilderOp(builder, prUiOpColumnWidth(width));
+    prUiBuilderPut(builder, prUiOpColumnWidth(width));
 }
 static inline void prUiBuilderColumnFill(PrUiBuilder* builder, PrLayoutColumnFill fill) {
-    prUiBuilderOp(builder, prUiOpColumnFill(fill));
+    prUiBuilderPut(builder, prUiOpColumnFill(fill));
 }
 static inline void prUiBuilderColumnSpan(PrUiBuilder* builder, PrLayoutColumnSpan span) {
-    prUiBuilderOp(builder, prUiOpColumnSpan(span));
+    prUiBuilderPut(builder, prUiOpColumnSpan(span));
 }
 static inline void prUiBuilderColumnRuleWidth(PrUiBuilder* builder, float width) {
-    prUiBuilderOp(builder, prUiOpColumnRuleWidth(width));
+    prUiBuilderPut(builder, prUiOpColumnRuleWidth(width));
 }
 static inline void prUiBuilderColumnRuleColor(PrUiBuilder* builder, PrColor color) {
-    prUiBuilderOp(builder, prUiOpColumnRuleColor(color));
+    prUiBuilderPut(builder, prUiOpColumnRuleColor(color));
 }
 static inline void prUiBuilderColumnRuleStyle(PrUiBuilder* builder, PrDrawBorderStyle style) {
-    prUiBuilderOp(builder, prUiOpColumnRuleStyle(style));
+    prUiBuilderPut(builder, prUiOpColumnRuleStyle(style));
 }
 static inline void prUiBuilderBreakBefore(PrUiBuilder* builder, PrLayoutBreak value) {
-    prUiBuilderOp(builder, prUiOpBreakBefore(value));
+    prUiBuilderPut(builder, prUiOpBreakBefore(value));
 }
 static inline void prUiBuilderBreakAfter(PrUiBuilder* builder, PrLayoutBreak value) {
-    prUiBuilderOp(builder, prUiOpBreakAfter(value));
+    prUiBuilderPut(builder, prUiOpBreakAfter(value));
 }
 static inline void prUiBuilderBreakInside(PrUiBuilder* builder, PrLayoutBreakInside value) {
-    prUiBuilderOp(builder, prUiOpBreakInside(value));
+    prUiBuilderPut(builder, prUiOpBreakInside(value));
 }
 static inline void prUiBuilderBoxDecorationBreak(PrUiBuilder* builder, PrLayoutBoxDecorationBreak value) {
-    prUiBuilderOp(builder, prUiOpBoxDecorationBreak(value));
+    prUiBuilderPut(builder, prUiOpBoxDecorationBreak(value));
 }
 static inline void prUiBuilderBoxSizing(PrUiBuilder* builder, PrLayoutBoxSizing sizing) {
-    prUiBuilderOp(builder, prUiOpBoxSizing(sizing));
+    prUiBuilderPut(builder, prUiOpBoxSizing(sizing));
 }
 static inline void prUiBuilderAspectRatio(PrUiBuilder* builder, float ratio) {
-    prUiBuilderOp(builder, prUiOpAspectRatio(ratio));
+    prUiBuilderPut(builder, prUiOpAspectRatio(ratio));
 }
 static inline void prUiBuilderContain(PrUiBuilder* builder, PrUiContainFlags flags) {
-    prUiBuilderOp(builder, prUiOpContain(flags));
+    prUiBuilderPut(builder, prUiOpContain(flags));
 }
 static inline void prUiBuilderContainerType(PrUiBuilder* builder, PrLayoutContainerType type) {
-    prUiBuilderOp(builder, prUiOpContainerType(type));
+    prUiBuilderPut(builder, prUiOpContainerType(type));
 }
 static inline void prUiBuilderContainIntrinsicSize(PrUiBuilder* builder, PrLayoutLength width, PrLayoutLength height) {
-    prUiBuilderOp(builder, prUiOpContainIntrinsicSize(width, height));
+    prUiBuilderPut(builder, prUiOpContainIntrinsicSize(width, height));
 }
 static inline void prUiBuilderIsolate(PrUiBuilder* builder, bool isolated) {
-    prUiBuilderOp(builder, prUiOpIsolate(isolated));
+    prUiBuilderPut(builder, prUiOpIsolate(isolated));
 }
 static inline void prUiBuilderObjectFit(PrUiBuilder* builder, PrLayoutObjectFit fit) {
-    prUiBuilderOp(builder, prUiOpObjectFit(fit));
+    prUiBuilderPut(builder, prUiOpObjectFit(fit));
 }
 static inline void prUiBuilderObjectPosition(PrUiBuilder* builder, PrLayoutLength x, PrLayoutLength y) {
-    prUiBuilderOp(builder, prUiOpObjectPosition(x, y));
+    prUiBuilderPut(builder, prUiOpObjectPosition(x, y));
 }
 static inline void prUiBuilderOverscroll(PrUiBuilder* builder, PrLayoutOverscroll x, PrLayoutOverscroll y) {
-    prUiBuilderOp(builder, prUiOpOverscrollX(x));
-    prUiBuilderOp(builder, prUiOpOverscrollY(y));
+    prUiBuilderPut(builder, prUiOpOverscrollX(x));
+    prUiBuilderPut(builder, prUiOpOverscrollY(y));
 }
 static inline void prUiBuilderOverflowClipMargin(PrUiBuilder* builder, PrUiSideFlags sides, PrLayoutVisualBox box, float px) {
-    prUiBuilderOp(builder, prUiOpOverflowClipMargin(sides, box, px));
+    prUiBuilderPut(builder, prUiOpOverflowClipMargin(sides, box, px));
 }
 static inline void prUiBuilderClipPathShape(PrUiBuilder* builder, const PrLayoutShape* shape, PrLayoutGeometryBox box) {
-    prUiBuilderOp(builder, prUiOpClipPathShape(prLayoutShapeIntern(prUiBuilderTree(builder), shape), box));
+    prUiBuilderPut(builder, prUiOpClipPathShape(prLayoutShapeIntern(prUiBuilderTree(builder), shape), box));
 }
 static inline void prUiBuilderClipPathBox(PrUiBuilder* builder, PrLayoutGeometryBox box) {
-    prUiBuilderOp(builder, prUiOpClipPathBox(box));
+    prUiBuilderPut(builder, prUiOpClipPathBox(box));
 }
 static inline void prUiBuilderInset(PrUiBuilder* builder, PrUiSideFlags sides, PrLayoutLength length) {
-    prUiBuilderOp(builder, prUiOpInset(sides, length));
+    prUiBuilderPut(builder, prUiOpInset(sides, length));
 }
 static inline void prUiBuilderVisibility(PrUiBuilder* builder, PrUiVisibility visibility) {
-    prUiBuilderOp(builder, prUiOpVisibility(visibility));
+    prUiBuilderPut(builder, prUiOpVisibility(visibility));
 }
 static inline void prUiBuilderZIndex(PrUiBuilder* builder, int32_t level) {
-    prUiBuilderOp(builder, prUiOpZIndex(level));
+    prUiBuilderPut(builder, prUiOpZIndex(level));
 }
 
 // Overflow along each axis.
 static inline void prUiBuilderOverflow(PrUiBuilder* builder, PrLayoutOverflow x, PrLayoutOverflow y) {
-    prUiBuilderOp(builder, prUiOpOverflowX(x));
-    prUiBuilderOp(builder, prUiOpOverflowY(y));
+    prUiBuilderPut(builder, prUiOpOverflowX(x));
+    prUiBuilderPut(builder, prUiOpOverflowY(y));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1107,96 +1129,96 @@ static inline PrUiOp prUiOpAlignSelf(PrLayoutAlignment alignment) {
 
 // Append the ops above to the open element's style.
 static inline void prUiBuilderFlexBasis(PrUiBuilder* builder, PrLayoutLength basis) {
-    prUiBuilderOp(builder, prUiOpFlexBasis(basis));
+    prUiBuilderPut(builder, prUiOpFlexBasis(basis));
 }
 static inline void prUiBuilderFlexDirection(PrUiBuilder* builder, PrLayoutFlexDirection direction) {
-    prUiBuilderOp(builder, prUiOpFlexDirection(direction));
+    prUiBuilderPut(builder, prUiOpFlexDirection(direction));
 }
 static inline void prUiBuilderFlexWrap(PrUiBuilder* builder, PrLayoutFlexWrap wrap) {
-    prUiBuilderOp(builder, prUiOpFlexWrap(wrap));
+    prUiBuilderPut(builder, prUiOpFlexWrap(wrap));
 }
 static inline void prUiBuilderFlexGrow(PrUiBuilder* builder, float factor) {
-    prUiBuilderOp(builder, prUiOpFlexGrow(factor));
+    prUiBuilderPut(builder, prUiOpFlexGrow(factor));
 }
 static inline void prUiBuilderFlexShrink(PrUiBuilder* builder, float factor) {
-    prUiBuilderOp(builder, prUiOpFlexShrink(factor));
+    prUiBuilderPut(builder, prUiOpFlexShrink(factor));
 }
 static inline void prUiBuilderOrder(PrUiBuilder* builder, int32_t order) {
-    prUiBuilderOp(builder, prUiOpOrder(order));
+    prUiBuilderPut(builder, prUiOpOrder(order));
 }
 static inline void prUiBuilderGridColumns(PrUiBuilder* builder, uint32_t count, PrUiGridTrack track) {
-    prUiBuilderOp(builder, prUiOpGridColumns(count, track));
+    prUiBuilderPut(builder, prUiOpGridColumns(count, track));
 }
 static inline void prUiBuilderGridColumnTracks(PrUiBuilder* builder, const PrLayoutGridTrackList* tracks) {
-    prUiBuilderOp(builder, prUiOpGridColumnTracks(prLayoutGridTracksIntern(prUiBuilderTree(builder), tracks)));
+    prUiBuilderPut(builder, prUiOpGridColumnTracks(prLayoutGridTracksIntern(prUiBuilderTree(builder), tracks)));
 }
 static inline void prUiBuilderGridRows(PrUiBuilder* builder, uint32_t count, PrUiGridTrack track) {
-    prUiBuilderOp(builder, prUiOpGridRows(count, track));
+    prUiBuilderPut(builder, prUiOpGridRows(count, track));
 }
 static inline void prUiBuilderGridRowTracks(PrUiBuilder* builder, const PrLayoutGridTrackList* tracks) {
-    prUiBuilderOp(builder, prUiOpGridRowTracks(prLayoutGridTracksIntern(prUiBuilderTree(builder), tracks)));
+    prUiBuilderPut(builder, prUiOpGridRowTracks(prLayoutGridTracksIntern(prUiBuilderTree(builder), tracks)));
 }
 static inline void prUiBuilderGridAreas(PrUiBuilder* builder, const PrLayoutGridAreas* areas) {
-    prUiBuilderOp(builder, prUiOpGridAreas(prLayoutGridAreasIntern(prUiBuilderTree(builder), areas)));
+    prUiBuilderPut(builder, prUiOpGridAreas(prLayoutGridAreasIntern(prUiBuilderTree(builder), areas)));
 }
 static inline void prUiBuilderGridColumnStart(PrUiBuilder* builder, PrLayoutGridLine line) {
-    prUiBuilderOp(builder, prUiOpGridColumnStart(line));
+    prUiBuilderPut(builder, prUiOpGridColumnStart(line));
 }
 static inline void prUiBuilderGridColumnEnd(PrUiBuilder* builder, PrLayoutGridLine line) {
-    prUiBuilderOp(builder, prUiOpGridColumnEnd(line));
+    prUiBuilderPut(builder, prUiOpGridColumnEnd(line));
 }
 static inline void prUiBuilderGridRowStart(PrUiBuilder* builder, PrLayoutGridLine line) {
-    prUiBuilderOp(builder, prUiOpGridRowStart(line));
+    prUiBuilderPut(builder, prUiOpGridRowStart(line));
 }
 static inline void prUiBuilderGridRowEnd(PrUiBuilder* builder, PrLayoutGridLine line) {
-    prUiBuilderOp(builder, prUiOpGridRowEnd(line));
+    prUiBuilderPut(builder, prUiOpGridRowEnd(line));
 }
 static inline void prUiBuilderGridAutoFlow(PrUiBuilder* builder, PrLayoutGridAutoFlowFlags flow) {
-    prUiBuilderOp(builder, prUiOpGridAutoFlow(flow));
+    prUiBuilderPut(builder, prUiOpGridAutoFlow(flow));
 }
 static inline void prUiBuilderGridAutoColumns(PrUiBuilder* builder, PrUiGridAuto track) {
-    prUiBuilderOp(builder, prUiOpGridAutoColumns(track));
+    prUiBuilderPut(builder, prUiOpGridAutoColumns(track));
 }
 static inline void prUiBuilderGridAutoColumnTracks(PrUiBuilder* builder, const PrLayoutGridTrackList* tracks) {
-    prUiBuilderOp(builder, prUiOpGridAutoColumnTracks(prLayoutGridTracksIntern(prUiBuilderTree(builder), tracks)));
+    prUiBuilderPut(builder, prUiOpGridAutoColumnTracks(prLayoutGridTracksIntern(prUiBuilderTree(builder), tracks)));
 }
 static inline void prUiBuilderGridAutoRows(PrUiBuilder* builder, PrUiGridAuto track) {
-    prUiBuilderOp(builder, prUiOpGridAutoRows(track));
+    prUiBuilderPut(builder, prUiOpGridAutoRows(track));
 }
 static inline void prUiBuilderGridAutoRowTracks(PrUiBuilder* builder, const PrLayoutGridTrackList* tracks) {
-    prUiBuilderOp(builder, prUiOpGridAutoRowTracks(prLayoutGridTracksIntern(prUiBuilderTree(builder), tracks)));
+    prUiBuilderPut(builder, prUiOpGridAutoRowTracks(prLayoutGridTracksIntern(prUiBuilderTree(builder), tracks)));
 }
 
 // Places the item in the area named `area` of its grid's template: every line of it is the area's edge.
 static inline void prUiBuilderGridArea(PrUiBuilder* builder, PrLayoutName area) {
-    prUiBuilderOp(builder, prUiOpGridRowStart(prUiGridNamedLine(area, 0)));
-    prUiBuilderOp(builder, prUiOpGridColumnStart(prUiGridNamedLine(area, 0)));
-    prUiBuilderOp(builder, prUiOpGridRowEnd(prUiGridNamedLine(area, 0)));
-    prUiBuilderOp(builder, prUiOpGridColumnEnd(prUiGridNamedLine(area, 0)));
+    prUiBuilderPut(builder, prUiOpGridRowStart(prUiGridNamedLine(area, 0)));
+    prUiBuilderPut(builder, prUiOpGridColumnStart(prUiGridNamedLine(area, 0)));
+    prUiBuilderPut(builder, prUiOpGridRowEnd(prUiGridNamedLine(area, 0)));
+    prUiBuilderPut(builder, prUiOpGridColumnEnd(prUiGridNamedLine(area, 0)));
 }
 static inline void prUiBuilderColumnGap(PrUiBuilder* builder, PrLayoutLength gap) {
-    prUiBuilderOp(builder, prUiOpColumnGap(gap));
+    prUiBuilderPut(builder, prUiOpColumnGap(gap));
 }
 static inline void prUiBuilderRowGap(PrUiBuilder* builder, PrLayoutLength gap) {
-    prUiBuilderOp(builder, prUiOpRowGap(gap));
+    prUiBuilderPut(builder, prUiOpRowGap(gap));
 }
 static inline void prUiBuilderJustifyContent(PrUiBuilder* builder, PrLayoutAlignment alignment) {
-    prUiBuilderOp(builder, prUiOpJustifyContent(alignment));
+    prUiBuilderPut(builder, prUiOpJustifyContent(alignment));
 }
 static inline void prUiBuilderJustifyItems(PrUiBuilder* builder, PrLayoutAlignment alignment) {
-    prUiBuilderOp(builder, prUiOpJustifyItems(alignment));
+    prUiBuilderPut(builder, prUiOpJustifyItems(alignment));
 }
 static inline void prUiBuilderJustifySelf(PrUiBuilder* builder, PrLayoutAlignment alignment) {
-    prUiBuilderOp(builder, prUiOpJustifySelf(alignment));
+    prUiBuilderPut(builder, prUiOpJustifySelf(alignment));
 }
 static inline void prUiBuilderAlignContent(PrUiBuilder* builder, PrLayoutAlignment alignment) {
-    prUiBuilderOp(builder, prUiOpAlignContent(alignment));
+    prUiBuilderPut(builder, prUiOpAlignContent(alignment));
 }
 static inline void prUiBuilderAlignItems(PrUiBuilder* builder, PrLayoutAlignment alignment) {
-    prUiBuilderOp(builder, prUiOpAlignItems(alignment));
+    prUiBuilderPut(builder, prUiOpAlignItems(alignment));
 }
 static inline void prUiBuilderAlignSelf(PrUiBuilder* builder, PrLayoutAlignment alignment) {
-    prUiBuilderOp(builder, prUiOpAlignSelf(alignment));
+    prUiBuilderPut(builder, prUiOpAlignSelf(alignment));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1221,16 +1243,16 @@ static inline PrUiOp prUiOpSpaceY(PrLayoutLength length) {
 
 // Append the ops above to the open element's style.
 static inline void prUiBuilderPadding(PrUiBuilder* builder, PrUiSideFlags sides, PrLayoutLength length) {
-    prUiBuilderOp(builder, prUiOpPadding(sides, length));
+    prUiBuilderPut(builder, prUiOpPadding(sides, length));
 }
 static inline void prUiBuilderMargin(PrUiBuilder* builder, PrUiSideFlags sides, PrLayoutLength length) {
-    prUiBuilderOp(builder, prUiOpMargin(sides, length));
+    prUiBuilderPut(builder, prUiOpMargin(sides, length));
 }
 static inline void prUiBuilderSpaceX(PrUiBuilder* builder, PrLayoutLength length) {
-    prUiBuilderOp(builder, prUiOpSpaceX(length));
+    prUiBuilderPut(builder, prUiOpSpaceX(length));
 }
 static inline void prUiBuilderSpaceY(PrUiBuilder* builder, PrLayoutLength length) {
-    prUiBuilderOp(builder, prUiOpSpaceY(length));
+    prUiBuilderPut(builder, prUiOpSpaceY(length));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1266,25 +1288,25 @@ static inline PrUiOp prUiOpIntrinsicCharacters(uint16_t count) {
 
 // Append the ops above to the open element's style.
 static inline void prUiBuilderWidth(PrUiBuilder* builder, PrLayoutLength width) {
-    prUiBuilderOp(builder, prUiOpWidth(width));
+    prUiBuilderPut(builder, prUiOpWidth(width));
 }
 static inline void prUiBuilderMinWidth(PrUiBuilder* builder, PrLayoutLength width) {
-    prUiBuilderOp(builder, prUiOpMinWidth(width));
+    prUiBuilderPut(builder, prUiOpMinWidth(width));
 }
 static inline void prUiBuilderMaxWidth(PrUiBuilder* builder, PrLayoutLength width) {
-    prUiBuilderOp(builder, prUiOpMaxWidth(width));
+    prUiBuilderPut(builder, prUiOpMaxWidth(width));
 }
 static inline void prUiBuilderHeight(PrUiBuilder* builder, PrLayoutLength height) {
-    prUiBuilderOp(builder, prUiOpHeight(height));
+    prUiBuilderPut(builder, prUiOpHeight(height));
 }
 static inline void prUiBuilderMinHeight(PrUiBuilder* builder, PrLayoutLength height) {
-    prUiBuilderOp(builder, prUiOpMinHeight(height));
+    prUiBuilderPut(builder, prUiOpMinHeight(height));
 }
 static inline void prUiBuilderMaxHeight(PrUiBuilder* builder, PrLayoutLength height) {
-    prUiBuilderOp(builder, prUiOpMaxHeight(height));
+    prUiBuilderPut(builder, prUiOpMaxHeight(height));
 }
 static inline void prUiBuilderIntrinsicCharacters(PrUiBuilder* builder, uint16_t count) {
-    prUiBuilderOp(builder, prUiOpIntrinsicCharacters(count));
+    prUiBuilderPut(builder, prUiOpIntrinsicCharacters(count));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1295,6 +1317,17 @@ static inline void prUiBuilderIntrinsicCharacters(PrUiBuilder* builder, uint16_t
 
 // The family that text is set in. The builder interns the family, so the op holds a small number.
 PrUiOp prUiBuilderFontFamilyOp(PrUiBuilder* builder, PrFontFamily family);
+
+// The family that text is set in, as one of the resources' own (PrUiResourcesDesc), which start their families.
+static inline PrUiOp prUiOpFontSans(void) {
+    return prUiOpFromValue(PrUiOpCode_FontFamily, 0, 0);
+}
+static inline PrUiOp prUiOpFontSerif(void) {
+    return prUiOpFromValue(PrUiOpCode_FontFamily, 1, 0);
+}
+static inline PrUiOp prUiOpFontMono(void) {
+    return prUiOpFromValue(PrUiOpCode_FontFamily, 2, 0);
+}
 
 // The font's size in px, its weight as CSS numbers it, its width as a percentage of its normal width, and its slant.
 static inline PrUiOp prUiOpFontSize(float px) {
@@ -1538,163 +1571,163 @@ static inline PrUiOp prUiOpTextOrientation(PrLayoutTextOrientation orientation) 
 
 // Append the ops above to the open element's style.
 static inline void prUiBuilderFontFamily(PrUiBuilder* builder, PrFontFamily family) {
-    prUiBuilderOp(builder, prUiBuilderFontFamilyOp(builder, family));
+    prUiBuilderPut(builder, prUiBuilderFontFamilyOp(builder, family));
 }
 static inline void prUiBuilderFontSize(PrUiBuilder* builder, float px) {
-    prUiBuilderOp(builder, prUiOpFontSize(px));
+    prUiBuilderPut(builder, prUiOpFontSize(px));
 }
 static inline void prUiBuilderFontWeight(PrUiBuilder* builder, float weight) {
-    prUiBuilderOp(builder, prUiOpFontWeight(weight));
+    prUiBuilderPut(builder, prUiOpFontWeight(weight));
 }
 static inline void prUiBuilderFontStretch(PrUiBuilder* builder, float percent) {
-    prUiBuilderOp(builder, prUiOpFontStretch(percent));
+    prUiBuilderPut(builder, prUiOpFontStretch(percent));
 }
 static inline void prUiBuilderFontItalic(PrUiBuilder* builder, bool italic) {
-    prUiBuilderOp(builder, prUiOpFontItalic(italic));
+    prUiBuilderPut(builder, prUiOpFontItalic(italic));
 }
 static inline void prUiBuilderFontVariation(PrUiBuilder* builder, uint32_t tag, float value) {
-    prUiBuilderOp(builder, prUiOpFontVariation(tag, value));
+    prUiBuilderPut(builder, prUiOpFontVariation(tag, value));
 }
 static inline void prUiBuilderLanguage(PrUiBuilder* builder, PrLocale locale) {
-    prUiBuilderOp(builder, prUiOpLanguage(locale));
+    prUiBuilderPut(builder, prUiOpLanguage(locale));
 }
 static inline void prUiBuilderFontFeature(PrUiBuilder* builder, uint32_t tag, uint32_t value) {
-    prUiBuilderOp(builder, prUiOpFontFeature(tag, value));
+    prUiBuilderPut(builder, prUiOpFontFeature(tag, value));
 }
 static inline void prUiBuilderFontVariantCaps(PrUiBuilder* builder, PrTextCaps caps) {
-    prUiBuilderOp(builder, prUiOpFontVariantCaps(caps));
+    prUiBuilderPut(builder, prUiOpFontVariantCaps(caps));
 }
 static inline void prUiBuilderFontVariantPosition(PrUiBuilder* builder, PrTextVariantPosition position) {
-    prUiBuilderOp(builder, prUiOpFontVariantPosition(position));
+    prUiBuilderPut(builder, prUiOpFontVariantPosition(position));
 }
 static inline void prUiBuilderFontKerning(PrUiBuilder* builder, PrTextKerning kerning) {
-    prUiBuilderOp(builder, prUiOpFontKerning(kerning));
+    prUiBuilderPut(builder, prUiOpFontKerning(kerning));
 }
 static inline void prUiBuilderFontSynthesis(PrUiBuilder* builder, PrTextSynthesisFlags synthesis) {
-    prUiBuilderOp(builder, prUiOpFontSynthesis(synthesis));
+    prUiBuilderPut(builder, prUiOpFontSynthesis(synthesis));
 }
 static inline void prUiBuilderNumericOrdinal(PrUiBuilder* builder, bool ordinal) {
-    prUiBuilderOp(builder, prUiOpNumericOrdinal(ordinal));
+    prUiBuilderPut(builder, prUiOpNumericOrdinal(ordinal));
 }
 static inline void prUiBuilderNumericSlashedZero(PrUiBuilder* builder, bool slashed) {
-    prUiBuilderOp(builder, prUiOpNumericSlashedZero(slashed));
+    prUiBuilderPut(builder, prUiOpNumericSlashedZero(slashed));
 }
 static inline void prUiBuilderNumericFigure(PrUiBuilder* builder, PrUiNumericFigure figure) {
-    prUiBuilderOp(builder, prUiOpNumericFigure(figure));
+    prUiBuilderPut(builder, prUiOpNumericFigure(figure));
 }
 static inline void prUiBuilderNumericSpacing(PrUiBuilder* builder, PrUiNumericSpacing spacing) {
-    prUiBuilderOp(builder, prUiOpNumericSpacing(spacing));
+    prUiBuilderPut(builder, prUiOpNumericSpacing(spacing));
 }
 static inline void prUiBuilderNumericFraction(PrUiBuilder* builder, PrUiNumericFraction fraction) {
-    prUiBuilderOp(builder, prUiOpNumericFraction(fraction));
+    prUiBuilderPut(builder, prUiOpNumericFraction(fraction));
 }
 static inline void prUiBuilderLetterSpacing(PrUiBuilder* builder, float px) {
-    prUiBuilderOp(builder, prUiOpLetterSpacing(px));
+    prUiBuilderPut(builder, prUiOpLetterSpacing(px));
 }
 static inline void prUiBuilderLetterSpacingEm(PrUiBuilder* builder, float em) {
-    prUiBuilderOp(builder, prUiOpLetterSpacingEm(em));
+    prUiBuilderPut(builder, prUiOpLetterSpacingEm(em));
 }
 static inline void prUiBuilderWordSpacing(PrUiBuilder* builder, float px) {
-    prUiBuilderOp(builder, prUiOpWordSpacing(px));
+    prUiBuilderPut(builder, prUiOpWordSpacing(px));
 }
 static inline void prUiBuilderWordSpacingEm(PrUiBuilder* builder, float em) {
-    prUiBuilderOp(builder, prUiOpWordSpacingEm(em));
+    prUiBuilderPut(builder, prUiOpWordSpacingEm(em));
 }
 static inline void prUiBuilderLineClamp(PrUiBuilder* builder, uint32_t lines) {
-    prUiBuilderOp(builder, prUiOpLineClamp(lines));
+    prUiBuilderPut(builder, prUiOpLineClamp(lines));
 }
 static inline void prUiBuilderLineHeight(PrUiBuilder* builder, float px) {
-    prUiBuilderOp(builder, prUiOpLineHeight(px));
+    prUiBuilderPut(builder, prUiOpLineHeight(px));
 }
 static inline void prUiBuilderLineHeightNumber(PrUiBuilder* builder, float factor) {
-    prUiBuilderOp(builder, prUiOpLineHeightNumber(factor));
+    prUiBuilderPut(builder, prUiOpLineHeightNumber(factor));
 }
 static inline void prUiBuilderTextAlign(PrUiBuilder* builder, PrLayoutTextAlign align) {
-    prUiBuilderOp(builder, prUiOpTextAlign(align));
+    prUiBuilderPut(builder, prUiOpTextAlign(align));
 }
 static inline void prUiBuilderTextAlignLast(PrUiBuilder* builder, PrLayoutTextAlign align) {
-    prUiBuilderOp(builder, prUiOpTextAlignLast(align));
+    prUiBuilderPut(builder, prUiOpTextAlignLast(align));
 }
 static inline void prUiBuilderTextJustify(PrUiBuilder* builder, PrLayoutTextJustify justify) {
-    prUiBuilderOp(builder, prUiOpTextJustify(justify));
+    prUiBuilderPut(builder, prUiOpTextJustify(justify));
 }
 static inline void prUiBuilderColor(PrUiBuilder* builder, PrColor color) {
-    prUiBuilderOp(builder, prUiOpColor(color));
+    prUiBuilderPut(builder, prUiOpColor(color));
 }
 static inline void prUiBuilderTextDecorationLine(PrUiBuilder* builder, PrLayoutTextDecorationLines lines) {
-    prUiBuilderOp(builder, prUiOpTextDecorationLine(lines));
+    prUiBuilderPut(builder, prUiOpTextDecorationLine(lines));
 }
 static inline void prUiBuilderTextDecorationColor(PrUiBuilder* builder, PrColor color) {
-    prUiBuilderOp(builder, prUiOpTextDecorationColor(color));
+    prUiBuilderPut(builder, prUiOpTextDecorationColor(color));
 }
 static inline void prUiBuilderTextDecorationStyle(PrUiBuilder* builder, PrDrawDecorationStyle style) {
-    prUiBuilderOp(builder, prUiOpTextDecorationStyle(style));
+    prUiBuilderPut(builder, prUiOpTextDecorationStyle(style));
 }
 static inline void prUiBuilderTextDecorationThickness(PrUiBuilder* builder, float px) {
-    prUiBuilderOp(builder, prUiOpTextDecorationThickness(px));
+    prUiBuilderPut(builder, prUiOpTextDecorationThickness(px));
 }
 static inline void prUiBuilderTextUnderlineOffset(PrUiBuilder* builder, float px) {
-    prUiBuilderOp(builder, prUiOpTextUnderlineOffset(px));
+    prUiBuilderPut(builder, prUiOpTextUnderlineOffset(px));
 }
 static inline void prUiBuilderTextDecorationInset(PrUiBuilder* builder, PrLayoutLength start, PrLayoutLength end) {
-    prUiBuilderOp(builder, prUiOpTextDecorationInset(start, end));
+    prUiBuilderPut(builder, prUiOpTextDecorationInset(start, end));
 }
 static inline void prUiBuilderTextTransform(PrUiBuilder* builder, PrTextTransform transform) {
-    prUiBuilderOp(builder, prUiOpTextTransform(transform));
+    prUiBuilderPut(builder, prUiOpTextTransform(transform));
 }
 static inline void prUiBuilderTextOverflow(PrUiBuilder* builder, PrLayoutTextOverflow overflow) {
-    prUiBuilderOp(builder, prUiOpTextOverflow(overflow));
+    prUiBuilderPut(builder, prUiOpTextOverflow(overflow));
 }
 static inline void prUiBuilderTextWrapMode(PrUiBuilder* builder, PrLayoutTextWrapMode mode) {
-    prUiBuilderOp(builder, prUiOpTextWrapMode(mode));
+    prUiBuilderPut(builder, prUiOpTextWrapMode(mode));
 }
 static inline void prUiBuilderTextWrapStyle(PrUiBuilder* builder, PrLayoutTextWrapStyle style) {
-    prUiBuilderOp(builder, prUiOpTextWrapStyle(style));
+    prUiBuilderPut(builder, prUiOpTextWrapStyle(style));
 }
 static inline void prUiBuilderTextIndent(PrUiBuilder* builder, PrLayoutLength indent, PrLayoutTextIndentFlags flags) {
-    prUiBuilderOp(builder, prUiOpTextIndent(indent, flags));
+    prUiBuilderPut(builder, prUiOpTextIndent(indent, flags));
 }
 static inline void prUiBuilderAlignmentBaseline(PrUiBuilder* builder, PrLayoutAlignmentBaseline baseline) {
-    prUiBuilderOp(builder, prUiOpAlignmentBaseline(baseline));
+    prUiBuilderPut(builder, prUiOpAlignmentBaseline(baseline));
 }
 static inline void prUiBuilderBaselineShift(PrUiBuilder* builder, PrLayoutBaselineShift shift) {
-    prUiBuilderOp(builder, prUiOpBaselineShift(shift));
+    prUiBuilderPut(builder, prUiOpBaselineShift(shift));
 }
 static inline void prUiBuilderBaselineSource(PrUiBuilder* builder, PrLayoutBaselineSource source) {
-    prUiBuilderOp(builder, prUiOpBaselineSource(source));
+    prUiBuilderPut(builder, prUiOpBaselineSource(source));
 }
 static inline void prUiBuilderDominantBaseline(PrUiBuilder* builder, PrLayoutDominantBaseline baseline) {
-    prUiBuilderOp(builder, prUiOpDominantBaseline(baseline));
+    prUiBuilderPut(builder, prUiOpDominantBaseline(baseline));
 }
 static inline void prUiBuilderWhiteSpaceCollapse(PrUiBuilder* builder, PrLayoutWhiteSpaceCollapse collapse) {
-    prUiBuilderOp(builder, prUiOpWhiteSpaceCollapse(collapse));
+    prUiBuilderPut(builder, prUiOpWhiteSpaceCollapse(collapse));
 }
 static inline void prUiBuilderWordBreak(PrUiBuilder* builder, PrTextWordBreak value) {
-    prUiBuilderOp(builder, prUiOpWordBreak(value));
+    prUiBuilderPut(builder, prUiOpWordBreak(value));
 }
 static inline void prUiBuilderOverflowWrap(PrUiBuilder* builder, PrTextOverflowWrap value) {
-    prUiBuilderOp(builder, prUiOpOverflowWrap(value));
+    prUiBuilderPut(builder, prUiOpOverflowWrap(value));
 }
 static inline void prUiBuilderHyphens(PrUiBuilder* builder, PrTextHyphens hyphens) {
-    prUiBuilderOp(builder, prUiOpHyphens(hyphens));
+    prUiBuilderPut(builder, prUiOpHyphens(hyphens));
 }
 static inline void prUiBuilderOrphans(PrUiBuilder* builder, uint32_t lines) {
-    prUiBuilderOp(builder, prUiOpOrphans(lines));
+    prUiBuilderPut(builder, prUiOpOrphans(lines));
 }
 static inline void prUiBuilderWidows(PrUiBuilder* builder, uint32_t lines) {
-    prUiBuilderOp(builder, prUiOpWidows(lines));
+    prUiBuilderPut(builder, prUiOpWidows(lines));
 }
 static inline void prUiBuilderDirection(PrUiBuilder* builder, PrTextDirection direction) {
-    prUiBuilderOp(builder, prUiOpDirection(direction));
+    prUiBuilderPut(builder, prUiOpDirection(direction));
 }
 static inline void prUiBuilderUnicodeBidi(PrUiBuilder* builder, PrTextBidi bidi) {
-    prUiBuilderOp(builder, prUiOpUnicodeBidi(bidi));
+    prUiBuilderPut(builder, prUiOpUnicodeBidi(bidi));
 }
 static inline void prUiBuilderWritingMode(PrUiBuilder* builder, PrLayoutWritingMode mode) {
-    prUiBuilderOp(builder, prUiOpWritingMode(mode));
+    prUiBuilderPut(builder, prUiOpWritingMode(mode));
 }
 static inline void prUiBuilderTextOrientation(PrUiBuilder* builder, PrLayoutTextOrientation orientation) {
-    prUiBuilderOp(builder, prUiOpTextOrientation(orientation));
+    prUiBuilderPut(builder, prUiOpTextOrientation(orientation));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1767,44 +1800,44 @@ static inline PrUiOp prUiOpBackgroundBlend(PrDrawBlendMode mode) {
 
 // Append the ops above to the open element's style.
 static inline void prUiBuilderBackgroundColor(PrUiBuilder* builder, PrColor color) {
-    prUiBuilderOp(builder, prUiOpBackgroundColor(color));
+    prUiBuilderPut(builder, prUiOpBackgroundColor(color));
 }
 static inline void prUiBuilderBackgroundLayer(PrUiBuilder* builder) {
-    prUiBuilderOp(builder, prUiOpBackgroundLayer());
+    prUiBuilderPut(builder, prUiOpBackgroundLayer());
 }
 static inline void prUiBuilderBackgroundImage(PrUiBuilder* builder, const PrTextureSource* image) {
-    prUiBuilderOp(builder, prUiOpBackgroundImage(image));
+    prUiBuilderPut(builder, prUiOpBackgroundImage(image));
 }
 static inline void prUiBuilderBackgroundGradient(PrUiBuilder* builder, PrLayoutGradientKind kind, float degrees,
         bool repeating) {
-    prUiBuilderOp(builder, prUiOpBackgroundGradient(kind, degrees, repeating));
+    prUiBuilderPut(builder, prUiOpBackgroundGradient(kind, degrees, repeating));
 }
 static inline void prUiBuilderBackgroundGradientToCorner(PrUiBuilder* builder, PrLayoutGradientCorner corner,
         bool repeating) {
-    prUiBuilderOp(builder, prUiOpBackgroundGradientToCorner(corner, repeating));
+    prUiBuilderPut(builder, prUiOpBackgroundGradientToCorner(corner, repeating));
 }
 static inline void prUiBuilderBackgroundAttachment(PrUiBuilder* builder, PrLayoutBackgroundAttachment attachment) {
-    prUiBuilderOp(builder, prUiOpBackgroundAttachment(attachment));
+    prUiBuilderPut(builder, prUiOpBackgroundAttachment(attachment));
 }
 static inline void prUiBuilderBackgroundClip(PrUiBuilder* builder, PrLayoutBackgroundClip clip) {
-    prUiBuilderOp(builder, prUiOpBackgroundClip(clip));
+    prUiBuilderPut(builder, prUiOpBackgroundClip(clip));
 }
 static inline void prUiBuilderBackgroundOrigin(PrUiBuilder* builder, PrLayoutVisualBox origin) {
-    prUiBuilderOp(builder, prUiOpBackgroundOrigin(origin));
+    prUiBuilderPut(builder, prUiOpBackgroundOrigin(origin));
 }
 static inline void prUiBuilderBackgroundPosition(PrUiBuilder* builder, PrLayoutLength x, PrLayoutLength y) {
-    prUiBuilderOp(builder, prUiOpBackgroundPosition(x, y));
+    prUiBuilderPut(builder, prUiOpBackgroundPosition(x, y));
 }
 static inline void prUiBuilderBackgroundRepeat(PrUiBuilder* builder, PrLayoutBackgroundRepeat x,
         PrLayoutBackgroundRepeat y) {
-    prUiBuilderOp(builder, prUiOpBackgroundRepeat(x, y));
+    prUiBuilderPut(builder, prUiOpBackgroundRepeat(x, y));
 }
 static inline void prUiBuilderBackgroundSize(PrUiBuilder* builder, PrLayoutBackgroundSize size, PrLayoutLength x,
         PrLayoutLength y) {
-    prUiBuilderOp(builder, prUiOpBackgroundSize(size, x, y));
+    prUiBuilderPut(builder, prUiOpBackgroundSize(size, x, y));
 }
 static inline void prUiBuilderBackgroundBlend(PrUiBuilder* builder, PrDrawBlendMode mode) {
-    prUiBuilderOp(builder, prUiOpBackgroundBlend(mode));
+    prUiBuilderPut(builder, prUiOpBackgroundBlend(mode));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1866,26 +1899,26 @@ static inline PrUiOp prUiOpGradientCenter(PrUiGradientTarget target, PrLayoutLen
 // Append the ops above to the open element's style.
 static inline void prUiBuilderGradientStop(PrUiBuilder* builder, PrUiGradientTarget target, PrColor color,
         float position) {
-    prUiBuilderOp(builder, prUiOpGradientStop(target, color, position));
+    prUiBuilderPut(builder, prUiOpGradientStop(target, color, position));
 }
 static inline void prUiBuilderGradientHint(PrUiBuilder* builder, PrUiGradientTarget target, float position) {
-    prUiBuilderOp(builder, prUiOpGradientHint(target, position));
+    prUiBuilderPut(builder, prUiOpGradientHint(target, position));
 }
 static inline void prUiBuilderGradientInterpolation(PrUiBuilder* builder, PrUiGradientTarget target,
         PrColorSpace space, PrColorHueMethod hue) {
-    prUiBuilderOp(builder, prUiOpGradientInterpolation(target, space, hue));
+    prUiBuilderPut(builder, prUiOpGradientInterpolation(target, space, hue));
 }
 static inline void prUiBuilderGradientShape(PrUiBuilder* builder, PrUiGradientTarget target, PrLayoutRadialShape shape,
         PrLayoutRadialExtent extent) {
-    prUiBuilderOp(builder, prUiOpGradientShape(target, shape, extent));
+    prUiBuilderPut(builder, prUiOpGradientShape(target, shape, extent));
 }
 static inline void prUiBuilderGradientRadii(PrUiBuilder* builder, PrUiGradientTarget target, PrLayoutLength x,
         PrLayoutLength y) {
-    prUiBuilderOp(builder, prUiOpGradientRadii(target, x, y));
+    prUiBuilderPut(builder, prUiOpGradientRadii(target, x, y));
 }
 static inline void prUiBuilderGradientCenter(PrUiBuilder* builder, PrUiGradientTarget target, PrLayoutLength x,
         PrLayoutLength y) {
-    prUiBuilderOp(builder, prUiOpGradientCenter(target, x, y));
+    prUiBuilderPut(builder, prUiOpGradientCenter(target, x, y));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1942,40 +1975,40 @@ static inline PrUiOp prUiOpOutlineStyle(PrDrawBorderStyle style) {
 
 // Append the ops above to the open element's style.
 static inline void prUiBuilderBorderRadius(PrUiBuilder* builder, PrUiCornerFlags corners, float radius) {
-    prUiBuilderOp(builder, prUiOpBorderRadius(corners, radius));
+    prUiBuilderPut(builder, prUiOpBorderRadius(corners, radius));
 }
 static inline void prUiBuilderCornerShape(PrUiBuilder* builder, PrUiCornerFlags corners, float k) {
-    prUiBuilderOp(builder, prUiOpCornerShape(corners, k));
+    prUiBuilderPut(builder, prUiOpCornerShape(corners, k));
 }
 static inline void prUiBuilderBorderWidth(PrUiBuilder* builder, PrUiSideFlags sides, float width) {
-    prUiBuilderOp(builder, prUiOpBorderWidth(sides, width));
+    prUiBuilderPut(builder, prUiOpBorderWidth(sides, width));
 }
 static inline void prUiBuilderBorderColor(PrUiBuilder* builder, PrUiSideFlags sides, PrColor color) {
-    prUiBuilderOp(builder, prUiOpBorderColor(sides, color));
+    prUiBuilderPut(builder, prUiOpBorderColor(sides, color));
 }
 static inline void prUiBuilderBorderStyle(PrUiBuilder* builder, PrUiSideFlags sides, PrDrawBorderStyle style) {
-    prUiBuilderOp(builder, prUiOpBorderStyle(sides, style));
+    prUiBuilderPut(builder, prUiOpBorderStyle(sides, style));
 }
 static inline void prUiBuilderDivideX(PrUiBuilder* builder, float width) {
-    prUiBuilderOp(builder, prUiOpDivideX(width));
+    prUiBuilderPut(builder, prUiOpDivideX(width));
 }
 static inline void prUiBuilderDivideY(PrUiBuilder* builder, float width) {
-    prUiBuilderOp(builder, prUiOpDivideY(width));
+    prUiBuilderPut(builder, prUiOpDivideY(width));
 }
 static inline void prUiBuilderDivideColor(PrUiBuilder* builder, PrColor color) {
-    prUiBuilderOp(builder, prUiOpDivideColor(color));
+    prUiBuilderPut(builder, prUiOpDivideColor(color));
 }
 static inline void prUiBuilderDivideStyle(PrUiBuilder* builder, PrDrawBorderStyle style) {
-    prUiBuilderOp(builder, prUiOpDivideStyle(style));
+    prUiBuilderPut(builder, prUiOpDivideStyle(style));
 }
 static inline void prUiBuilderOutline(PrUiBuilder* builder, float width, float offset) {
-    prUiBuilderOp(builder, prUiOpOutline(width, offset));
+    prUiBuilderPut(builder, prUiOpOutline(width, offset));
 }
 static inline void prUiBuilderOutlineColor(PrUiBuilder* builder, PrColor color) {
-    prUiBuilderOp(builder, prUiOpOutlineColor(color));
+    prUiBuilderPut(builder, prUiOpOutlineColor(color));
 }
 static inline void prUiBuilderOutlineStyle(PrUiBuilder* builder, PrDrawBorderStyle style) {
-    prUiBuilderOp(builder, prUiOpOutlineStyle(style));
+    prUiBuilderPut(builder, prUiOpOutlineStyle(style));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2063,74 +2096,74 @@ static inline PrUiOp prUiOpMaskSize(PrLayoutBackgroundSize size, PrLayoutLength 
 
 // Append the ops above to the open element's style.
 static inline void prUiBuilderShadowOffset(PrUiBuilder* builder, PrVec2 offset, bool inset) {
-    prUiBuilderOp(builder, prUiOpShadowOffset(offset, inset));
+    prUiBuilderPut(builder, prUiOpShadowOffset(offset, inset));
 }
 static inline void prUiBuilderShadowBlur(PrUiBuilder* builder, float blur, float spread) {
-    prUiBuilderOp(builder, prUiOpShadowBlur(blur, spread));
+    prUiBuilderPut(builder, prUiOpShadowBlur(blur, spread));
 }
 static inline void prUiBuilderShadowColor(PrUiBuilder* builder, PrColor color) {
-    prUiBuilderOp(builder, prUiOpShadowColor(color));
+    prUiBuilderPut(builder, prUiOpShadowColor(color));
 }
 static inline void prUiBuilderTextShadowOffset(PrUiBuilder* builder, PrVec2 offset) {
-    prUiBuilderOp(builder, prUiOpTextShadowOffset(offset));
+    prUiBuilderPut(builder, prUiOpTextShadowOffset(offset));
 }
 static inline void prUiBuilderTextShadowBlur(PrUiBuilder* builder, float blur) {
-    prUiBuilderOp(builder, prUiOpTextShadowBlur(blur));
+    prUiBuilderPut(builder, prUiOpTextShadowBlur(blur));
 }
 static inline void prUiBuilderTextShadowColor(PrUiBuilder* builder, PrColor color) {
-    prUiBuilderOp(builder, prUiOpTextShadowColor(color));
+    prUiBuilderPut(builder, prUiOpTextShadowColor(color));
 }
 static inline void prUiBuilderOpacity(PrUiBuilder* builder, float opacity) {
-    prUiBuilderOp(builder, prUiOpOpacity(opacity));
+    prUiBuilderPut(builder, prUiOpOpacity(opacity));
 }
 static inline void prUiBuilderMixBlend(PrUiBuilder* builder, PrDrawBlendMode mode, PrDrawComposite composite) {
-    prUiBuilderOp(builder, prUiOpMixBlend(mode, composite));
+    prUiBuilderPut(builder, prUiOpMixBlend(mode, composite));
 }
 static inline void prUiBuilderMaskLayer(PrUiBuilder* builder) {
-    prUiBuilderOp(builder, prUiOpMaskLayer());
+    prUiBuilderPut(builder, prUiOpMaskLayer());
 }
 static inline void prUiBuilderMaskImage(PrUiBuilder* builder, const PrTextureSource* image) {
-    prUiBuilderOp(builder, prUiOpMaskImage(image));
+    prUiBuilderPut(builder, prUiOpMaskImage(image));
 }
 static inline void prUiBuilderMaskGradient(PrUiBuilder* builder, PrLayoutGradientKind kind, float degrees,
         bool repeating) {
-    prUiBuilderOp(builder, prUiOpMaskGradient(kind, degrees, repeating));
+    prUiBuilderPut(builder, prUiOpMaskGradient(kind, degrees, repeating));
 }
 static inline void prUiBuilderMaskGradientToCorner(PrUiBuilder* builder, PrLayoutGradientCorner corner, bool repeating) {
-    prUiBuilderOp(builder, prUiOpMaskGradientToCorner(corner, repeating));
+    prUiBuilderPut(builder, prUiOpMaskGradientToCorner(corner, repeating));
 }
 static inline void prUiBuilderMaskMode(PrUiBuilder* builder, PrLayoutMaskMode mode) {
-    prUiBuilderOp(builder, prUiOpMaskMode(mode));
+    prUiBuilderPut(builder, prUiOpMaskMode(mode));
 }
 static inline void prUiBuilderMaskComposite(PrUiBuilder* builder, PrDrawComposite composite) {
-    prUiBuilderOp(builder, prUiOpMaskComposite(composite));
+    prUiBuilderPut(builder, prUiOpMaskComposite(composite));
 }
 static inline void prUiBuilderMaskOrigin(PrUiBuilder* builder, PrLayoutVisualBox origin) {
-    prUiBuilderOp(builder, prUiOpMaskOrigin(origin));
+    prUiBuilderPut(builder, prUiOpMaskOrigin(origin));
 }
 static inline void prUiBuilderMaskClip(PrUiBuilder* builder, PrLayoutVisualBox clip) {
-    prUiBuilderOp(builder, prUiOpMaskClip(clip));
+    prUiBuilderPut(builder, prUiOpMaskClip(clip));
 }
 static inline void prUiBuilderMaskNoClip(PrUiBuilder* builder) {
-    prUiBuilderOp(builder, prUiOpMaskNoClip());
+    prUiBuilderPut(builder, prUiOpMaskNoClip());
 }
 static inline void prUiBuilderMaskPosition(PrUiBuilder* builder, PrLayoutLength x, PrLayoutLength y) {
-    prUiBuilderOp(builder, prUiOpMaskPosition(x, y));
+    prUiBuilderPut(builder, prUiOpMaskPosition(x, y));
 }
 static inline void prUiBuilderMaskRepeat(PrUiBuilder* builder, PrLayoutBackgroundRepeat x, PrLayoutBackgroundRepeat y) {
-    prUiBuilderOp(builder, prUiOpMaskRepeat(x, y));
+    prUiBuilderPut(builder, prUiOpMaskRepeat(x, y));
 }
 static inline void prUiBuilderMaskSize(PrUiBuilder* builder, PrLayoutBackgroundSize size, PrLayoutLength x,
         PrLayoutLength y) {
-    prUiBuilderOp(builder, prUiOpMaskSize(size, x, y));
+    prUiBuilderPut(builder, prUiOpMaskSize(size, x, y));
 }
 
 // A box shadow, as its three ops make it.
 static inline void prUiBuilderBoxShadow(PrUiBuilder* builder, PrVec2 offset, float blur, float spread, PrColor color,
         bool inset) {
-    prUiBuilderOp(builder, prUiOpShadowOffset(offset, inset));
-    prUiBuilderOp(builder, prUiOpShadowBlur(blur, spread));
-    prUiBuilderOp(builder, prUiOpShadowColor(color));
+    prUiBuilderPut(builder, prUiOpShadowOffset(offset, inset));
+    prUiBuilderPut(builder, prUiOpShadowBlur(blur, spread));
+    prUiBuilderPut(builder, prUiOpShadowColor(color));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2209,60 +2242,60 @@ static inline PrUiOp prUiOpBackdropSepia(float amount) {
 
 // Append the ops above to the open element's style.
 static inline void prUiBuilderBlur(PrUiBuilder* builder, float px) {
-    prUiBuilderOp(builder, prUiOpBlur(px));
+    prUiBuilderPut(builder, prUiOpBlur(px));
 }
 static inline void prUiBuilderBrightness(PrUiBuilder* builder, float amount) {
-    prUiBuilderOp(builder, prUiOpBrightness(amount));
+    prUiBuilderPut(builder, prUiOpBrightness(amount));
 }
 static inline void prUiBuilderContrast(PrUiBuilder* builder, float amount) {
-    prUiBuilderOp(builder, prUiOpContrast(amount));
+    prUiBuilderPut(builder, prUiOpContrast(amount));
 }
 static inline void prUiBuilderDropShadow(PrUiBuilder* builder, PrVec2 offset, float blur, PrColor color) {
-    prUiBuilderOp(builder, prUiOpDropShadowOffset(offset));
-    prUiBuilderOp(builder, prUiOpDropShadowBlur(blur));
-    prUiBuilderOp(builder, prUiOpDropShadowColor(color));
+    prUiBuilderPut(builder, prUiOpDropShadowOffset(offset));
+    prUiBuilderPut(builder, prUiOpDropShadowBlur(blur));
+    prUiBuilderPut(builder, prUiOpDropShadowColor(color));
 }
 static inline void prUiBuilderGrayscale(PrUiBuilder* builder, float amount) {
-    prUiBuilderOp(builder, prUiOpGrayscale(amount));
+    prUiBuilderPut(builder, prUiOpGrayscale(amount));
 }
 static inline void prUiBuilderHueRotate(PrUiBuilder* builder, float degrees) {
-    prUiBuilderOp(builder, prUiOpHueRotate(degrees));
+    prUiBuilderPut(builder, prUiOpHueRotate(degrees));
 }
 static inline void prUiBuilderInvert(PrUiBuilder* builder, float amount) {
-    prUiBuilderOp(builder, prUiOpInvert(amount));
+    prUiBuilderPut(builder, prUiOpInvert(amount));
 }
 static inline void prUiBuilderSaturate(PrUiBuilder* builder, float amount) {
-    prUiBuilderOp(builder, prUiOpSaturate(amount));
+    prUiBuilderPut(builder, prUiOpSaturate(amount));
 }
 static inline void prUiBuilderSepia(PrUiBuilder* builder, float amount) {
-    prUiBuilderOp(builder, prUiOpSepia(amount));
+    prUiBuilderPut(builder, prUiOpSepia(amount));
 }
 static inline void prUiBuilderBackdropBlur(PrUiBuilder* builder, float px) {
-    prUiBuilderOp(builder, prUiOpBackdropBlur(px));
+    prUiBuilderPut(builder, prUiOpBackdropBlur(px));
 }
 static inline void prUiBuilderBackdropBrightness(PrUiBuilder* builder, float amount) {
-    prUiBuilderOp(builder, prUiOpBackdropBrightness(amount));
+    prUiBuilderPut(builder, prUiOpBackdropBrightness(amount));
 }
 static inline void prUiBuilderBackdropContrast(PrUiBuilder* builder, float amount) {
-    prUiBuilderOp(builder, prUiOpBackdropContrast(amount));
+    prUiBuilderPut(builder, prUiOpBackdropContrast(amount));
 }
 static inline void prUiBuilderBackdropGrayscale(PrUiBuilder* builder, float amount) {
-    prUiBuilderOp(builder, prUiOpBackdropGrayscale(amount));
+    prUiBuilderPut(builder, prUiOpBackdropGrayscale(amount));
 }
 static inline void prUiBuilderBackdropHueRotate(PrUiBuilder* builder, float degrees) {
-    prUiBuilderOp(builder, prUiOpBackdropHueRotate(degrees));
+    prUiBuilderPut(builder, prUiOpBackdropHueRotate(degrees));
 }
 static inline void prUiBuilderBackdropInvert(PrUiBuilder* builder, float amount) {
-    prUiBuilderOp(builder, prUiOpBackdropInvert(amount));
+    prUiBuilderPut(builder, prUiOpBackdropInvert(amount));
 }
 static inline void prUiBuilderBackdropOpacity(PrUiBuilder* builder, float amount) {
-    prUiBuilderOp(builder, prUiOpBackdropOpacity(amount));
+    prUiBuilderPut(builder, prUiOpBackdropOpacity(amount));
 }
 static inline void prUiBuilderBackdropSaturate(PrUiBuilder* builder, float amount) {
-    prUiBuilderOp(builder, prUiOpBackdropSaturate(amount));
+    prUiBuilderPut(builder, prUiOpBackdropSaturate(amount));
 }
 static inline void prUiBuilderBackdropSepia(PrUiBuilder* builder, float amount) {
-    prUiBuilderOp(builder, prUiOpBackdropSepia(amount));
+    prUiBuilderPut(builder, prUiOpBackdropSepia(amount));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2298,22 +2331,22 @@ static inline PrUiOp prUiOpEmptyCells(PrLayoutEmptyCells cells) {
 
 // Append the ops above to the open element's style.
 static inline void prUiBuilderBorderCollapse(PrUiBuilder* builder, PrLayoutBorderCollapse collapse) {
-    prUiBuilderOp(builder, prUiOpBorderCollapse(collapse));
+    prUiBuilderPut(builder, prUiOpBorderCollapse(collapse));
 }
 static inline void prUiBuilderBorderSpacing(PrUiBuilder* builder, float x, float y) {
-    prUiBuilderOp(builder, prUiOpBorderSpacing(x, y));
+    prUiBuilderPut(builder, prUiOpBorderSpacing(x, y));
 }
 static inline void prUiBuilderTableLayout(PrUiBuilder* builder, PrLayoutTableLayout layout) {
-    prUiBuilderOp(builder, prUiOpTableLayout(layout));
+    prUiBuilderPut(builder, prUiOpTableLayout(layout));
 }
 static inline void prUiBuilderCaptionSide(PrUiBuilder* builder, PrLayoutCaptionSide side) {
-    prUiBuilderOp(builder, prUiOpCaptionSide(side));
+    prUiBuilderPut(builder, prUiOpCaptionSide(side));
 }
 static inline void prUiBuilderTableSpan(PrUiBuilder* builder, uint32_t columns, uint32_t rows) {
-    prUiBuilderOp(builder, prUiOpTableSpan(columns, rows));
+    prUiBuilderPut(builder, prUiOpTableSpan(columns, rows));
 }
 static inline void prUiBuilderEmptyCells(PrUiBuilder* builder, PrLayoutEmptyCells cells) {
-    prUiBuilderOp(builder, prUiOpEmptyCells(cells));
+    prUiBuilderPut(builder, prUiOpEmptyCells(cells));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2351,16 +2384,16 @@ static inline PrUiOp prUiOpTransitionDelay(float milliseconds) {
 
 // Append the ops above to the open element's style.
 static inline void prUiBuilderTransitionProperty(PrUiBuilder* builder, PrUiTransitionFlags properties) {
-    prUiBuilderOp(builder, prUiOpTransitionProperty(properties));
+    prUiBuilderPut(builder, prUiOpTransitionProperty(properties));
 }
 static inline void prUiBuilderTransitionDuration(PrUiBuilder* builder, float milliseconds) {
-    prUiBuilderOp(builder, prUiOpTransitionDuration(milliseconds));
+    prUiBuilderPut(builder, prUiOpTransitionDuration(milliseconds));
 }
 static inline void prUiBuilderTransitionEase(PrUiBuilder* builder, PrLayoutEasing easing) {
-    prUiBuilderOp(builder, prUiOpTransitionEase(easing));
+    prUiBuilderPut(builder, prUiOpTransitionEase(easing));
 }
 static inline void prUiBuilderTransitionDelay(PrUiBuilder* builder, float milliseconds) {
-    prUiBuilderOp(builder, prUiOpTransitionDelay(milliseconds));
+    prUiBuilderPut(builder, prUiOpTransitionDelay(milliseconds));
 }
 
 // Animates an effect of the open element as the compositor plays it (prUiAnimate), and makes the element paint as a
@@ -2491,58 +2524,58 @@ static inline PrUiOp prUiOpTranslateZ(float px) {
 
 // Append the ops above to the open element's style.
 static inline void prUiBuilderBackfaceHidden(PrUiBuilder* builder, bool hidden) {
-    prUiBuilderOp(builder, prUiOpBackfaceHidden(hidden));
+    prUiBuilderPut(builder, prUiOpBackfaceHidden(hidden));
 }
 static inline void prUiBuilderPerspective(PrUiBuilder* builder, float px) {
-    prUiBuilderOp(builder, prUiOpPerspective(px));
+    prUiBuilderPut(builder, prUiOpPerspective(px));
 }
 static inline void prUiBuilderPerspectiveOrigin(PrUiBuilder* builder, PrLayoutLength x, PrLayoutLength y) {
-    prUiBuilderOp(builder, prUiOpPerspectiveOrigin(x, y));
+    prUiBuilderPut(builder, prUiOpPerspectiveOrigin(x, y));
 }
 static inline void prUiBuilderTransformStyle3d(PrUiBuilder* builder, bool preserve) {
-    prUiBuilderOp(builder, prUiOpTransformStyle3d(preserve));
+    prUiBuilderPut(builder, prUiOpTransformStyle3d(preserve));
 }
 static inline void prUiBuilderTransformBox(PrUiBuilder* builder, PrLayoutTransformBox box) {
-    prUiBuilderOp(builder, prUiOpTransformBox(box));
+    prUiBuilderPut(builder, prUiOpTransformBox(box));
 }
 static inline void prUiBuilderRotate(PrUiBuilder* builder, float degrees) {
-    prUiBuilderOp(builder, prUiOpRotate(degrees));
+    prUiBuilderPut(builder, prUiOpRotate(degrees));
 }
 static inline void prUiBuilderRotateX(PrUiBuilder* builder, float degrees) {
-    prUiBuilderOp(builder, prUiOpRotateX(degrees));
+    prUiBuilderPut(builder, prUiOpRotateX(degrees));
 }
 static inline void prUiBuilderRotateY(PrUiBuilder* builder, float degrees) {
-    prUiBuilderOp(builder, prUiOpRotateY(degrees));
+    prUiBuilderPut(builder, prUiOpRotateY(degrees));
 }
 static inline void prUiBuilderRotateZ(PrUiBuilder* builder, float degrees) {
-    prUiBuilderOp(builder, prUiOpRotateZ(degrees));
+    prUiBuilderPut(builder, prUiOpRotateZ(degrees));
 }
 static inline void prUiBuilderScaleX(PrUiBuilder* builder, float factor) {
-    prUiBuilderOp(builder, prUiOpScaleX(factor));
+    prUiBuilderPut(builder, prUiOpScaleX(factor));
 }
 static inline void prUiBuilderScaleY(PrUiBuilder* builder, float factor) {
-    prUiBuilderOp(builder, prUiOpScaleY(factor));
+    prUiBuilderPut(builder, prUiOpScaleY(factor));
 }
 static inline void prUiBuilderScaleZ(PrUiBuilder* builder, float factor) {
-    prUiBuilderOp(builder, prUiOpScaleZ(factor));
+    prUiBuilderPut(builder, prUiOpScaleZ(factor));
 }
 static inline void prUiBuilderSkewX(PrUiBuilder* builder, float degrees) {
-    prUiBuilderOp(builder, prUiOpSkewX(degrees));
+    prUiBuilderPut(builder, prUiOpSkewX(degrees));
 }
 static inline void prUiBuilderSkewY(PrUiBuilder* builder, float degrees) {
-    prUiBuilderOp(builder, prUiOpSkewY(degrees));
+    prUiBuilderPut(builder, prUiOpSkewY(degrees));
 }
 static inline void prUiBuilderTransformOrigin(PrUiBuilder* builder, PrLayoutLength x, PrLayoutLength y) {
-    prUiBuilderOp(builder, prUiOpTransformOrigin(x, y));
+    prUiBuilderPut(builder, prUiOpTransformOrigin(x, y));
 }
 static inline void prUiBuilderTranslateX(PrUiBuilder* builder, PrLayoutLength x) {
-    prUiBuilderOp(builder, prUiOpTranslateX(x));
+    prUiBuilderPut(builder, prUiOpTranslateX(x));
 }
 static inline void prUiBuilderTranslateY(PrUiBuilder* builder, PrLayoutLength y) {
-    prUiBuilderOp(builder, prUiOpTranslateY(y));
+    prUiBuilderPut(builder, prUiOpTranslateY(y));
 }
 static inline void prUiBuilderTranslateZ(PrUiBuilder* builder, float px) {
-    prUiBuilderOp(builder, prUiOpTranslateZ(px));
+    prUiBuilderPut(builder, prUiOpTranslateZ(px));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2635,52 +2668,52 @@ static inline PrUiOp prUiOpSelectionColor(PrColor color) {
 
 // Append the ops above to the open element's style.
 static inline void prUiBuilderPointerEvents(PrUiBuilder* builder, PrLayoutPointerEvents events) {
-    prUiBuilderOp(builder, prUiOpPointerEvents(events));
+    prUiBuilderPut(builder, prUiOpPointerEvents(events));
 }
 static inline void prUiBuilderCursor(PrUiBuilder* builder, PrAppCursor cursor) {
-    prUiBuilderOp(builder, prUiOpCursor(cursor));
+    prUiBuilderPut(builder, prUiOpCursor(cursor));
 }
 static inline void prUiBuilderScrollMargin(PrUiBuilder* builder, PrUiSideFlags sides, PrLayoutLength length) {
-    prUiBuilderOp(builder, prUiOpScrollMargin(sides, length));
+    prUiBuilderPut(builder, prUiOpScrollMargin(sides, length));
 }
 static inline void prUiBuilderScrollPadding(PrUiBuilder* builder, PrUiSideFlags sides, PrLayoutLength length) {
-    prUiBuilderOp(builder, prUiOpScrollPadding(sides, length));
+    prUiBuilderPut(builder, prUiOpScrollPadding(sides, length));
 }
 static inline void prUiBuilderScrollSnapType(PrUiBuilder* builder, PrUiAxisFlags axes, PrUiSnapStrictness strictness) {
-    prUiBuilderOp(builder, prUiOpScrollSnapType(axes, strictness));
+    prUiBuilderPut(builder, prUiOpScrollSnapType(axes, strictness));
 }
 static inline void prUiBuilderScrollSnapAlign(PrUiBuilder* builder, PrUiSnapAlign block, PrUiSnapAlign inlineAxis) {
-    prUiBuilderOp(builder, prUiOpScrollSnapAlign(block, inlineAxis));
+    prUiBuilderPut(builder, prUiOpScrollSnapAlign(block, inlineAxis));
 }
 static inline void prUiBuilderScrollSnapStop(PrUiBuilder* builder, bool always) {
-    prUiBuilderOp(builder, prUiOpScrollSnapStop(always));
+    prUiBuilderPut(builder, prUiOpScrollSnapStop(always));
 }
 static inline void prUiBuilderOverflowAnchor(PrUiBuilder* builder, PrLayoutOverflowAnchor anchor) {
-    prUiBuilderOp(builder, prUiOpOverflowAnchor(anchor));
+    prUiBuilderPut(builder, prUiOpOverflowAnchor(anchor));
 }
 static inline void prUiBuilderScrollbarWidth(PrUiBuilder* builder, PrLayoutScrollbarWidth width) {
-    prUiBuilderOp(builder, prUiOpScrollbarWidth(width));
+    prUiBuilderPut(builder, prUiOpScrollbarWidth(width));
 }
 static inline void prUiBuilderScrollbarGutter(PrUiBuilder* builder, PrLayoutScrollbarGutter gutter) {
-    prUiBuilderOp(builder, prUiOpScrollbarGutter(gutter));
+    prUiBuilderPut(builder, prUiOpScrollbarGutter(gutter));
 }
 static inline void prUiBuilderScrollbarThumbColor(PrUiBuilder* builder, PrColor color) {
-    prUiBuilderOp(builder, prUiOpScrollbarThumbColor(color));
+    prUiBuilderPut(builder, prUiOpScrollbarThumbColor(color));
 }
 static inline void prUiBuilderScrollbarTrackColor(PrUiBuilder* builder, PrColor color) {
-    prUiBuilderOp(builder, prUiOpScrollbarTrackColor(color));
+    prUiBuilderPut(builder, prUiOpScrollbarTrackColor(color));
 }
 static inline void prUiBuilderWillChange(PrUiBuilder* builder, bool layer) {
-    prUiBuilderOp(builder, prUiOpWillChange(layer));
+    prUiBuilderPut(builder, prUiOpWillChange(layer));
 }
 static inline void prUiBuilderUserSelect(PrUiBuilder* builder, PrUiUserSelect select) {
-    prUiBuilderOp(builder, prUiOpUserSelect(select));
+    prUiBuilderPut(builder, prUiOpUserSelect(select));
 }
 static inline void prUiBuilderCaretColor(PrUiBuilder* builder, PrColor color) {
-    prUiBuilderOp(builder, prUiOpCaretColor(color));
+    prUiBuilderPut(builder, prUiOpCaretColor(color));
 }
 static inline void prUiBuilderSelectionColor(PrUiBuilder* builder, PrColor color) {
-    prUiBuilderOp(builder, prUiOpSelectionColor(color));
+    prUiBuilderPut(builder, prUiOpSelectionColor(color));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2716,50 +2749,15 @@ PrUiBuilderEditDesc prUiBuilderEditDescDefault(PrStringView value);
 bool prUiBuilderEdit(PrUiBuilder* builder, PrLayoutNode node, PrUiBuilderEditDesc desc, PrStringView* changed);
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Memos
-//
-// A memo is a part of a build that a round keeps, unbuilt, while its inputs are unchanged (prUiMemo). The builder adds
-// to a memo's inputs what its root inherits from its parent, the text and the space and divide rules of the parent's
-// children, so a change of that builds it too, and keeps the style that its build gave the root, which a call on a kept
-// root starts from.
-
-// A memo's type: the build of its part from its inputs on its open root, writing what happened to the part to `result`
-// if it is not null; and how inputs of `size` bytes compare, copy into storage of that size, and release a copy. Null
-// members compare and copy bytes, and release nothing.
-typedef struct PrUiBuilderMemoType {
-    void (*build)(void* PR_NULLABLE context, PrUiBuilder* builder, PrLayoutNode root, const void* inputs,
-        void* PR_NULLABLE result);
-    bool (*PR_NULLABLE equal)(const void* a, const void* b, uint32_t size);
-    void (*PR_NULLABLE copy)(void* to, const void* from, uint32_t size);
-    void (*PR_NULLABLE destroy)(void* inputs);
-} PrUiBuilderMemoType;
-
-// A memo of a round: its type and the context that its build takes, which must outlive what the context keeps of it,
-// its inputs of `size` bytes, the result that its build writes if it has one, and its root's key, or 0.
-typedef struct PrUiBuilderMemoDesc {
-    const PrUiBuilderMemoType* type;
-    void* PR_NULLABLE context;
-    const void* inputs;
-    uint32_t size;
-    void* PR_NULLABLE result;
-    PrUiKey key;
-} PrUiBuilderMemoDesc;
-
-// Creates a memo's root under `parent`, and keeps its subtree as the last round built it or builds it. Returns the
-// root. A kept memo had nothing happen to it, and leaves its result as the caller gave it.
-PrLayoutNode prUiBuilderMemo(PrUiBuilder* builder, PrLayoutNode parent, PrUiBuilderMemoDesc desc);
-
-// ---------------------------------------------------------------------------------------------------------------------
 // Time
 
-// The round's time. A kept memo's build does not run, so a memo whose part shows what the time decides holds that in
-// its inputs, or says when it changes on a node of its part (prUiRequestMotionAt).
+// The round's time.
 PrClockTime prUiBuilderTime(PrUiBuilder* builder);
 
 // Returns the eased progress of `animation` at the round's time: 0 before it starts, rising to 1 over each iteration,
 // and where its last iteration left it once it ends. `node` shows the animation: while the animation runs, or waits out
-// its delay, the context has frames for it, and the build that owns the node builds again in each (prUiRequestMotion).
-// An animation of an element's opacity and transform that the compositor plays (prUiBuilderAnimateIn) costs no build.
+// its delay, the context has frames for it (prUiRequestMotion). An animation of an element's opacity and transform that
+// the compositor plays (prUiBuilderAnimateIn) needs no frames.
 float prUiBuilderProgress(PrUiBuilder* builder, PrLayoutNode node, PrUiAnimation animation);
 
 #if defined(__cplusplus)
