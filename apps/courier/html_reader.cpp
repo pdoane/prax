@@ -138,7 +138,7 @@ PrLayoutNode htmlReaderPlace(HtmlReader* reader, PrKit* kit, PrLayoutNode parent
     prHtmlViewFlush(r.view);
     // The page receives pointer and wheel input over it, and key input once a press focuses it, such as to copy a
     // selection.
-    prUiSetFlags(kit->ui, r.node, PrUiFlag_Pressable | PrUiFlag_Focusable | PrUiFlag_Wheel);
+    prUiSetFlags(kit->ui, r.node, PrUiFlag_Pressable | PrUiFlag_Focusable | PrUiFlag_Wheel | PrUiFlag_TouchDrag);
     routeInput(r, kit->ui);
     prUiSetCursor(kit->ui, r.node, prHtmlViewOutput(r.view).cursor);
     return r.node;
@@ -164,9 +164,11 @@ PrHtmlPage* htmlReaderPage(HtmlReader* reader) {
     return prHtmlMailPage(reader->mail);
 }
 
-void htmlReaderSetDisplay(HtmlReader* reader, const PrAppDisplay& display, const PrAppUserPreferences& preferences) {
+void htmlReaderSetDisplay(HtmlReader* reader, const PrAppDisplay& display, const PrAppUserPreferences& preferences,
+        PrAppPointers pointers) {
     prHtmlViewSetDisplay(reader->view, &display);
     prHtmlViewSetUserPreferences(reader->view, &preferences);
+    prHtmlViewSetPointers(reader->view, pointers);
 }
 
 } // namespace courier

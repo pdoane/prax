@@ -9,6 +9,7 @@ pr_library(app INCLUDE include
     src/app_keymap.cpp
     src/app_mac_keys.cpp
     src/app_menu.cpp
+    src/app_pan.cpp
     src/app_popup.cpp
     src/app_shell.cpp
     src/app_user_preferences.cpp
@@ -60,7 +61,8 @@ pr_backend(app uikit SHARED shared INCLUDE backends/uikit/include SOURCES ${uiki
 if (TARGET pr_app_uikit)
     set_source_files_properties(${uikit_sources} PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     target_link_libraries(pr_app_uikit PUBLIC "-framework UIKit" "-framework QuartzCore" "-framework UniformTypeIdentifiers"
-                                 "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications")
+                                 "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications"
+                                 "-framework GameController")
     # tvOS has no motion sensors.
     if (NOT PR_TVOS)
         target_link_libraries(pr_app_uikit PUBLIC "-framework CoreMotion")
@@ -174,6 +176,7 @@ if (PR_DEVELOP)
         tests/test_app_c.c
         tests/test_app_keymap.cpp
         tests/test_app_menu.cpp
+        tests/test_app_pan.cpp
         tests/test_app_popup.cpp
     )
     target_link_libraries(app_tests PRIVATE prax::command prax::surface)

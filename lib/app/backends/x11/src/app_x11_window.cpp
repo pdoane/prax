@@ -184,6 +184,7 @@ PrAppFrame frameAt(X11Window* window, PrClockTime now) {
     frame.extent = PrVec2{float(window->width) / app->scale, float(window->height) / app->scale};
     frame.display = x11DisplayOf(app);
     frame.preferences = app->preferences;
+    frame.pointers = app->pointers;
     if (window->decoration == PrAppWindowDecoration_Custom && !window->fullscreen && !window->overrideRedirect)
         frame.titleBar = PrAppTitleBar{.height = kCustomTitleBarHeight, .flags = PrAppTitleBarFlag_ProgramButtons};
     // A window of a visual with alpha shows what is behind it where a compositing manager composes it, and blurs none.

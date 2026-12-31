@@ -486,6 +486,7 @@ void Conversation::makePage() {
     view = prHtmlViewCreate(&desc);
     prHtmlViewSetDisplay(view, &display);
     prHtmlViewSetUserPreferences(view, &preferences);
+    prHtmlViewSetPointers(view, pointers);
     prHtmlViewSetWindow(view, window);
     shownKey = ~uint64_t(0);
     ++revision;
@@ -553,14 +554,16 @@ void Conversation::setTheme(const PrKitTheme& theme) {
     ++revision;
 }
 
-void Conversation::setDisplay(const PrAppDisplay& to, const PrAppUserPreferences& preferred) {
-    if (to.pixelRatio == display.pixelRatio && preferred.colorScheme == preferences.colorScheme)
+void Conversation::setDisplay(const PrAppDisplay& to, const PrAppUserPreferences& preferred, PrAppPointers has) {
+    if (to.pixelRatio == display.pixelRatio && preferred.colorScheme == preferences.colorScheme && has == pointers)
         return;
     display = to;
     preferences = preferred;
+    pointers = has;
     if (view != nullptr) {
         prHtmlViewSetDisplay(view, &display);
         prHtmlViewSetUserPreferences(view, &preferences);
+        prHtmlViewSetPointers(view, pointers);
     }
     ++revision;
 }
@@ -587,7 +590,7 @@ PrLayoutNode Conversation::place(PrKit* kit, PrLayoutNode parent, PrUiKey key) {
     }
     // The page takes the pointer over it, the wheel, and the keys once a press focuses it, Tab among them for its own
     // focus.
-    prUiSetFlags(kit->ui, node, PrUiFlag_Pressable | PrUiFlag_Focusable | PrUiFlag_Wheel);
+    prUiSetFlags(kit->ui, node, PrUiFlag_Pressable | PrUiFlag_Focusable | PrUiFlag_Wheel | PrUiFlag_TouchDrag);
     prUiKeyPressed(kit->ui, node, PrAppKey_Tab, 0);
     prUiKeyPressed(kit->ui, node, PrAppKey_Tab, PrAppModifierFlag_Shift);
     if (view != nullptr) {

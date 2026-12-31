@@ -75,7 +75,8 @@ PrLayoutNode prFormaResizable(PrUiBuilder* builder, PrLayoutNode parent, PrForma
 
         // The handle takes one px of the panes' length, and a press reaches a few px either side of its rule.
         UiElement handle = ui.div(e, 0x10000 + i).relative().flex().itemsCenter().justifyCenter().shrink0().z(1)
-            .cursor(across ? PrAppCursor_ResizeX : PrAppCursor_ResizeY).pressable().focusable();
+            .cursor(across ? PrAppCursor_ResizeX : PrAppCursor_ResizeY).pressable().focusable()
+            .touchDrags(across ? PrUiFlag_TouchDragX : PrUiFlag_TouchDragY);
         if (across)
             handle.w(1 + 2 * kReach).mx(-kReach);
         else

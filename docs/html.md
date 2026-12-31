@@ -210,6 +210,12 @@ generator takes them from WHATWG's `entities.json`.
   when it takes the compositor's scrolls, gliding on from where the container is heading if the compositor would have
   glided. A composited animation on a progress-based timeline keeps its layer while it plays or finished, so that a
   scroll alone brings it back into effect on the compositor. Keys and scrollbars scroll in the document always.
+- A finger scrolls through a pan (`pr/app_pan.h`), in the ways that the `touch-action` of the elements under it and
+  the scroll containers around it allow. A document hears its fingers as pointer events and as touch events. Canceling
+  `touchstart`, or a `touchmove` before the pan sets out, keeps the drag the document's. Once the pan sets out, it takes
+  the fingers: `pointercancel` ends their pointers, the touch events that follow cannot be canceled, and the document
+  scrolls with no `wheel` events, then coasts. A finger that lifts without a pan is a tap, and only a tap fires the
+  mouse events and `click`.
 - Input reaches into frames. The view hit tests through a frame's content box into the frame's document, so the
   pointer and the wheel go to that document's elements, and keys go to the focused frame's focused element. A scroll
   that a frame's document cannot take passes on to the containers around the frame, unless its root's

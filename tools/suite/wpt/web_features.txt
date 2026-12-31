@@ -625,6 +625,7 @@ title-attr                                       build
 toggleevent-source                               build
 top-level-await                                  js
 touch-action                                     build
+touch-events                                     build
 transferable-streams                             build
 transform-box                                    build
 transforms2d                                     build

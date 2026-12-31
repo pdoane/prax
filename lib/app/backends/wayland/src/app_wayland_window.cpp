@@ -77,6 +77,7 @@ PrAppFrame frameAt(WaylandWindow* window, PrClockTime now) {
     frame.display = prAppDisplayDefault();
     frame.display.pixelRatio = waylandScaleOf(window);
     frame.preferences = app->preferences;
+    frame.pointers = app->pointers;
     if (window->decoration == PrAppWindowDecoration_Custom && !window->fullscreen && window->frame != nullptr)
         frame.titleBar = PrAppTitleBar{.height = kCustomTitleBarHeight, .flags = PrAppTitleBarFlag_ProgramButtons};
     // A transparent window's buffers carry alpha, which the compositor composes over what is behind it, and blurs none.

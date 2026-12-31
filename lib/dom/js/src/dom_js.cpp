@@ -241,6 +241,7 @@ constexpr PrJsHostClass kFocusEventClass = eventClass("FocusEvent", &kUiEventCla
 constexpr PrJsHostClass kMouseEventClass = eventClass("MouseEvent", &kUiEventClass);
 constexpr PrJsHostClass kWheelEventClass = eventClass("WheelEvent", &kMouseEventClass);
 constexpr PrJsHostClass kPointerEventClass = eventClass("PointerEvent", &kMouseEventClass);
+constexpr PrJsHostClass kTouchEventClass = eventClass("TouchEvent", &kUiEventClass);
 constexpr PrJsHostClass kKeyboardEventClass = eventClass("KeyboardEvent", &kUiEventClass);
 constexpr PrJsHostClass kInputEventClass = eventClass("InputEvent", &kUiEventClass);
 constexpr PrJsHostClass kCompositionEventClass = eventClass("CompositionEvent", &kUiEventClass);
@@ -262,6 +263,8 @@ constexpr const PrJsHostClass* PR_NONNULL eventKindClass(PrDomEventKind kind) {
             return &kWheelEventClass;
         case PrDomEventKind_Pointer:
             return &kPointerEventClass;
+        case PrDomEventKind_Touch:
+            return &kTouchEventClass;
         case PrDomEventKind_Keyboard:
             return &kKeyboardEventClass;
         case PrDomEventKind_Composition:
@@ -280,6 +283,27 @@ constexpr PrJsHostClass kDataTransferClass = {
     .name = "DataTransfer",
     .retainFn = [](void* handle) { prDomDataTransferRetain(static_cast<PrDomDataTransfer*>(handle)); },
     .releaseFn = [](void* handle) { prDomDataTransferRelease(static_cast<PrDomDataTransfer*>(handle)); },
+};
+
+// A touch, which each of its wrappers holds a reference to (touch-events/#touch-interface).
+constexpr PrJsHostClass kTouchClass = {
+    .name = "Touch",
+    .retainFn = [](void* handle) { prDomTouchRetain(static_cast<PrDomTouch*>(handle)); },
+    .releaseFn = [](void* handle) { prDomTouchRelease(static_cast<PrDomTouch*>(handle)); },
+};
+
+// A list of touches, whose indexed properties are its touches (touch-events/#touchlist-interface).
+constexpr PrJsHostClass kTouchListClass = {
+    .name = "TouchList",
+    .retainFn = [](void* handle) { prDomTouchListRetain(static_cast<PrDomTouchList*>(handle)); },
+    .releaseFn = [](void* handle) { prDomTouchListRelease(static_cast<PrDomTouchList*>(handle)); },
+    .indexFn = [](PrJsRealm* realm, void* handle, uint32_t index, PrJsValue* out) {
+        PrDomTouch* touch = prDomTouchListItem(static_cast<PrDomTouchList*>(handle), index);
+        if (touch == nullptr)
+            return false;
+        *out = prJsObjectValue(prJsWrap(realm, &kTouchClass, touch));
+        return true;
+    },
 };
 
 // Returns the wrapper class for an event: the class that a library chooses, or the DOM's own of its kind.
@@ -902,6 +926,34 @@ using InputEventTraits = EventKindTraits<PrDomInputEvent, prDomInputEventQuery, 
 using CompositionEventTraits =
     EventKindTraits<PrDomCompositionEvent, prDomCompositionEventQuery, &kCompositionEventClass>;
 using ClipboardEventTraits = EventKindTraits<PrDomClipboardEvent, prDomClipboardEventQuery, &kClipboardEventClass>;
+using TouchEventTraits = EventKindTraits<PrDomTouchEvent, prDomTouchEventQuery, &kTouchEventClass>;
+
+// The objects of Touch and of TouchList.
+struct TouchTraits : WebIdlJsTraits {
+    using Native = PrDomTouch*;
+    static const PrJsHostClass* hostClass() {
+        return &kTouchClass;
+    }
+    static PrDomTouch* fromHandle(void* handle) {
+        return static_cast<PrDomTouch*>(handle);
+    }
+    static PrJsValue toValue(void* PR_NULLABLE context, PrDomTouch* touch) {
+        return prJsObjectValue(prJsWrap(bindingOf(context)->realm, &kTouchClass, touch));
+    }
+};
+
+struct TouchListTraits : WebIdlJsTraits {
+    using Native = PrDomTouchList*;
+    static const PrJsHostClass* hostClass() {
+        return &kTouchListClass;
+    }
+    static PrDomTouchList* fromHandle(void* handle) {
+        return static_cast<PrDomTouchList*>(handle);
+    }
+    static PrJsValue toValue(void* PR_NULLABLE context, PrDomTouchList* list) {
+        return prJsObjectValue(prJsWrap(bindingOf(context)->realm, &kTouchListClass, list));
+    }
+};
 
 // The objects of DataTransfer, which a clipboard event's data is.
 struct DataTransferTraits : WebIdlJsTraits {
@@ -1258,6 +1310,152 @@ bool clipboardEventConstruct(void* PR_NULLABLE context, PrJsCall* call) {
         return false;
     return resultEvent(bindingOf(context), call, &kClipboardEventClass,
         prDomClipboardEventAsEvent(prDomClipboardEventCreate(type, &init.event, PrStringView{})));
+}
+
+// A sequence<Touch> member, as a new list of its touches, or null where the dictionary does not give it. The caller
+// releases the list.
+bool dictTouches(PrJsRealm* realm, PrJsValue dictionary, PrStringView name, PrDomTouchList* PR_NULLABLE* out) {
+    PrJsValue value = prJsUndefined();
+    if (!prJsValueProperty(realm, dictionary, name, &value))
+        return false;
+    if (prJsValueIsUndefined(value))
+        return true;
+    // Each touch is held while the sequence's iterator runs script, which may drop its wrapper.
+    struct Gather {
+        PrJsRealm* realm;
+        RawArray<PrDomTouch*> touches;
+    } gather = {realm, {}};
+    bool ok = prJsValueSequence(realm, value, [](void* PR_NULLABLE context, PrJsValue item) {
+        Gather* into = static_cast<Gather*>(context);
+        PrDomTouch* touch = static_cast<PrDomTouch*>(prJsValueHandle(item, &kTouchClass));
+        if (touch == nullptr)
+            return prJsThrowError(into->realm, PrJsErrorKind_TypeError, "the sequence holds what is not a Touch");
+        prDomTouchRetain(touch);
+        into->touches.push(touch);
+        return true;
+    }, &gather);
+    if (ok)
+        *out = prDomTouchListCreate(gather.touches.data, gather.touches.count);
+    for (PrDomTouch* touch : gather.touches)
+        prDomTouchRelease(touch);
+    gather.touches.reset();
+    return ok;
+}
+
+// TouchEvent's constructor (touch-events/#touchevent-interface): the members of TouchEventInit
+// (touch-events/#dom-toucheventinit), after those of EventModifierInit, in lexicographic order.
+bool touchEventConstruct(void* PR_NULLABLE context, PrJsCall* call) {
+    PrJsRealm* realm = prJsCallRealm(call);
+    PrStringView type = {};
+    PrJsValue dictionary = prJsUndefined();
+    PrDomTouchEventInit init = prDomTouchEventInitDefault();
+    if (!eventArguments(call, &type, &dictionary) || !uiInitRead(realm, dictionary, &init.ui))
+        return false;
+    bool ok = prJsValueObject(dictionary) == nullptr || (modifiersRead(realm, dictionary, &init.modifiers) &&
+        dictTouches(realm, dictionary, "changedTouches", &init.changedTouches) &&
+        dictTouches(realm, dictionary, "targetTouches", &init.targetTouches) &&
+        dictTouches(realm, dictionary, "touches", &init.touches));
+    PrDomTouchEvent* event = ok ? prDomTouchEventCreate(type, &init) : nullptr;
+    prDomTouchListRelease(init.changedTouches);
+    prDomTouchListRelease(init.targetTouches);
+    prDomTouchListRelease(init.touches);
+    return ok && resultEvent(bindingOf(context), call, &kTouchEventClass, prDomTouchEventAsEvent(event));
+}
+
+// A float member that is not unrestricted (webidl/#js-float): a finite double that a float holds without overflow.
+bool dictFloat(PrJsRealm* realm, PrJsValue dictionary, PrStringView name, float* out) {
+    double number = double(*out);
+    if (!dictFinite(realm, dictionary, name, &number, nullptr))
+        return false;
+    *out = float(number);
+    return prF64IsFinite(double(*out)) || prJsThrowError(realm, PrJsErrorKind_TypeError, "the member is too large for a float");
+}
+
+// Touch's constructor (touch-events/#touch-interface): the members of TouchInit (touch-events/#dom-touchinit), in
+// lexicographic order, of which identifier and target are required.
+bool touchConstruct(void* PR_NULLABLE context, PrJsCall* call) {
+    PrJsRealm* realm = prJsCallRealm(call);
+    if (!prJsCallIsConstruct(call))
+        return prJsThrowError(realm, PrJsErrorKind_TypeError, "Touch must be called with new");
+    PrJsValue dictionary = prJsCallArg(call, 0);
+    if (prJsValueObject(dictionary) == nullptr && !prJsValueIsUndefined(dictionary) && !prJsValueIsNull(dictionary))
+        return prJsThrowError(realm, PrJsErrorKind_TypeError, "the init is not a dictionary");
+    if (prJsValueObject(dictionary) == nullptr)
+        return prJsThrowError(realm, PrJsErrorKind_TypeError, "a TouchInit needs an identifier and a target");
+    PrDomTouchInit init = {.touchType = PrDomTouchType_Direct};
+    bool identified = false;
+    PrJsValue target = prJsUndefined();
+    PrStringView touchType = "direct";
+    double altitude = 0;
+    double azimuth = 0;
+    if (!dictFinite(realm, dictionary, "altitudeAngle", &altitude, nullptr) ||
+            !dictFinite(realm, dictionary, "azimuthAngle", &azimuth, nullptr) ||
+            !dictFinite(realm, dictionary, "clientX", &init.clientX, nullptr) ||
+            !dictFinite(realm, dictionary, "clientY", &init.clientY, nullptr) ||
+            !dictFloat(realm, dictionary, "force", &init.force) ||
+            !dictLong(realm, dictionary, "identifier", &init.identifier, &identified))
+        return false;
+    if (!identified)
+        return prJsThrowError(realm, PrJsErrorKind_TypeError, "a TouchInit needs an identifier");
+    if (!dictFinite(realm, dictionary, "pageX", &init.pageX, nullptr) ||
+            !dictFinite(realm, dictionary, "pageY", &init.pageY, nullptr) ||
+            !dictFloat(realm, dictionary, "radiusX", &init.radiusX) ||
+            !dictFloat(realm, dictionary, "radiusY", &init.radiusY) ||
+            !dictFloat(realm, dictionary, "rotationAngle", &init.rotationAngle) ||
+            !dictFinite(realm, dictionary, "screenX", &init.screenX, nullptr) ||
+            !dictFinite(realm, dictionary, "screenY", &init.screenY, nullptr) ||
+            !prJsValueProperty(realm, dictionary, "target", &target))
+        return false;
+    if (prJsValueIsUndefined(target))
+        return prJsThrowError(realm, PrJsErrorKind_TypeError, "a TouchInit needs a target");
+    PrDomEventTarget* eventTarget = static_cast<PrDomEventTarget*>(prJsValueHandle(target, &kDomJsEventTargetClass));
+    if (eventTarget == nullptr)
+        return prJsThrowError(realm, PrJsErrorKind_TypeError, "the target is not an EventTarget");
+    if (!dictText(realm, dictionary, "touchType", &touchType))
+        return false;
+    if (touchType == "stylus")
+        init.touchType = PrDomTouchType_Stylus;
+    else if (touchType != "direct")
+        return prJsThrowError(realm, PrJsErrorKind_TypeError, "the touchType is not a TouchType");
+    // The angles are doubles in the dictionary and floats in the attributes that report them.
+    init.altitudeAngle = float(altitude);
+    init.azimuthAngle = float(azimuth);
+    init.target = eventTarget;
+    PrDomTouch* touch = prDomTouchCreate(&init);
+    PrJsObject* wrapper = prJsWrap(bindingOf(context)->realm, &kTouchClass, touch);
+    prDomTouchRelease(touch);
+    return prJsCallReturn(call, prJsObjectValue(wrapper));
+}
+
+// A member of a touch, which the touch reports in one structure, with the floats as doubles.
+template <typename T, T PrDomTouchInit::* Field>
+T touchMember(PrDomTouch* touch) {
+    return prDomTouchMembers(touch).*Field;
+}
+
+template <float PrDomTouchInit::* Field>
+double touchFloat(PrDomTouch* touch) {
+    return double(prDomTouchMembers(touch).*Field);
+}
+
+PrDomEventTarget* touchTarget(PrDomTouch* touch) {
+    return prDomTouchMembers(touch).target;
+}
+
+PrStringView touchType(PrDomTouch* touch) {
+    return prDomTouchMembers(touch).touchType == PrDomTouchType_Stylus ? "stylus" : "direct";
+}
+
+// Whether a touch event's modifier `Modifier` was active, and getModifierState
+// (touch-events/#dom-touchevent-getmodifierstate).
+template <PrDomModifiers Modifier>
+bool touchModifier(PrDomTouchEvent* event) {
+    return (prDomTouchEventModifiers(event) & Modifier) != 0;
+}
+
+bool touchGetModifierState(PrDomTouchEvent* event, PrStringView key) {
+    PrDomModifiers modifier = prDomModifiersFromKey(key);
+    return modifier != 0 && (prDomTouchEventModifiers(event) & modifier) != 0;
 }
 
 // A member of a pointer event, which the event reports in one structure, with the floats as doubles.
@@ -3288,6 +3486,40 @@ constexpr PrJsMember kPointerEventMembers[] = {
     jsOperation("getPredictedEvents", 0, pointerEvents<prDomPointerEventPredicted>),
 };
 
+constexpr PrJsMember kTouchEventMembers[] = {
+    jsAttribute("touches", jsBind<prDomTouchEventTouches, TouchListTraits, TouchEventTraits>),
+    jsAttribute("targetTouches", jsBind<prDomTouchEventTargetTouches, TouchListTraits, TouchEventTraits>),
+    jsAttribute("changedTouches", jsBind<prDomTouchEventChangedTouches, TouchListTraits, TouchEventTraits>),
+    jsAttribute("altKey", jsBind<touchModifier<PrDomModifier_Alt>, idl::Boolean, TouchEventTraits>),
+    jsAttribute("metaKey", jsBind<touchModifier<PrDomModifier_Meta>, idl::Boolean, TouchEventTraits>),
+    jsAttribute("ctrlKey", jsBind<touchModifier<PrDomModifier_Control>, idl::Boolean, TouchEventTraits>),
+    jsAttribute("shiftKey", jsBind<touchModifier<PrDomModifier_Shift>, idl::Boolean, TouchEventTraits>),
+    jsOperation("getModifierState", 1, jsBind<touchGetModifierState, idl::Boolean, TouchEventTraits, idl::DomString>),
+};
+
+constexpr PrJsMember kTouchMembers[] = {
+    jsAttribute("identifier", jsBind<touchMember<int32_t, &PrDomTouchInit::identifier>, idl::Long, TouchTraits>),
+    jsAttribute("target", jsBind<touchTarget, EventTargetTraits, TouchTraits>),
+    jsAttribute("screenX", jsBind<touchMember<double, &PrDomTouchInit::screenX>, idl::Double, TouchTraits>),
+    jsAttribute("screenY", jsBind<touchMember<double, &PrDomTouchInit::screenY>, idl::Double, TouchTraits>),
+    jsAttribute("clientX", jsBind<touchMember<double, &PrDomTouchInit::clientX>, idl::Double, TouchTraits>),
+    jsAttribute("clientY", jsBind<touchMember<double, &PrDomTouchInit::clientY>, idl::Double, TouchTraits>),
+    jsAttribute("pageX", jsBind<touchMember<double, &PrDomTouchInit::pageX>, idl::Double, TouchTraits>),
+    jsAttribute("pageY", jsBind<touchMember<double, &PrDomTouchInit::pageY>, idl::Double, TouchTraits>),
+    jsAttribute("radiusX", jsBind<touchFloat<&PrDomTouchInit::radiusX>, idl::Double, TouchTraits>),
+    jsAttribute("radiusY", jsBind<touchFloat<&PrDomTouchInit::radiusY>, idl::Double, TouchTraits>),
+    jsAttribute("rotationAngle", jsBind<touchFloat<&PrDomTouchInit::rotationAngle>, idl::Double, TouchTraits>),
+    jsAttribute("force", jsBind<touchFloat<&PrDomTouchInit::force>, idl::Double, TouchTraits>),
+    jsAttribute("altitudeAngle", jsBind<touchFloat<&PrDomTouchInit::altitudeAngle>, idl::Double, TouchTraits>),
+    jsAttribute("azimuthAngle", jsBind<touchFloat<&PrDomTouchInit::azimuthAngle>, idl::Double, TouchTraits>),
+    jsAttribute("touchType", jsBind<touchType, idl::DomString, TouchTraits>),
+};
+
+constexpr PrJsMember kTouchListMembers[] = {
+    jsAttribute("length", jsBind<prDomTouchListLength, idl::UnsignedLong, TouchListTraits>),
+    jsOperation("item", 1, jsBind<prDomTouchListItem, idl::Nullable<TouchTraits>, TouchListTraits, idl::UnsignedLong>),
+};
+
 constexpr PrJsMember kKeyboardEventMembers[] = {
     jsConstant("DOM_KEY_LOCATION_STANDARD", PrDomKeyLocation_Standard),
     jsConstant("DOM_KEY_LOCATION_LEFT", PrDomKeyLocation_Left),
@@ -3360,6 +3592,7 @@ constexpr PrJsClassDesc kFocusEvent = eventDesc(&kFocusEventClass, uiEventConstr
 constexpr PrJsClassDesc kMouseEvent = eventDesc(&kMouseEventClass, mouseEventConstruct, kMouseEventMembers);
 constexpr PrJsClassDesc kWheelEvent = eventDesc(&kWheelEventClass, wheelEventConstruct, kWheelEventMembers);
 constexpr PrJsClassDesc kPointerEvent = eventDesc(&kPointerEventClass, pointerEventConstruct, kPointerEventMembers);
+constexpr PrJsClassDesc kTouchEvent = eventDesc(&kTouchEventClass, touchEventConstruct, kTouchEventMembers);
 constexpr PrJsClassDesc kKeyboardEvent = eventDesc(&kKeyboardEventClass, keyboardEventConstruct, kKeyboardEventMembers);
 constexpr PrJsClassDesc kInputEvent = eventDesc(&kInputEventClass, inputEventConstruct, kInputEventMembers);
 constexpr PrJsClassDesc kCompositionEvent =
@@ -3371,6 +3604,21 @@ constexpr PrJsClassDesc kDataTransfer = {
     .hostClass = &kDataTransferClass,
     .members = kDataTransferMembers,
     .memberCount = countOf(kDataTransferMembers),
+};
+constexpr PrJsClassDesc kTouch = {
+    .name = "Touch",
+    .hostClass = &kTouchClass,
+    .constructor = touchConstruct,
+    .length = 1,
+    .members = kTouchMembers,
+    .memberCount = countOf(kTouchMembers),
+};
+constexpr PrJsClassDesc kTouchList = {
+    .name = "TouchList",
+    .hostClass = &kTouchListClass,
+    .members = kTouchListMembers,
+    .memberCount = countOf(kTouchListMembers),
+    .flags = PrJsClassFlag_Iterable,
 };
 
 constexpr PrJsClassDesc kNode = {
@@ -3916,7 +4164,8 @@ constexpr PrJsClassDesc kMutationObserver = {
 // The interfaces in the order that the realm defines them, each after the interface that it inherits.
 constexpr const PrJsClassDesc* kInterfaces[] = {
     &kEventTarget, &kEvent, &kCustomEvent, &kUiEvent, &kFocusEvent, &kMouseEvent, &kWheelEvent, &kPointerEvent,
-    &kKeyboardEvent, &kInputEvent, &kCompositionEvent, &kClipboardEvent, &kDataTransfer, &kNode, &kDocument,
+    &kTouchEvent, &kTouch, &kTouchList, &kKeyboardEvent, &kInputEvent, &kCompositionEvent, &kClipboardEvent,
+    &kDataTransfer, &kNode, &kDocument,
     &kDocumentType, &kImplementation, &kDocumentFragment,
     &kElement, &kAttr,
     &kCharacterData, &kText, &kCdataSection, &kComment, &kProcessingInstruction, &kNamedNodeMap,

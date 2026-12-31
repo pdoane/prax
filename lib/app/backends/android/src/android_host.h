@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "pr/app_pointers.h"
 #include "pr/base.h"
 #include "pr/raw_array.h"
 #include "pr/raw_string.h"
@@ -33,6 +34,8 @@ struct AndroidConfiguration {
     float potentialHeadroom;
     bool wideGamut;
     bool extendedRange;
+
+    PrAppPointers pointers;
 };
 
 // The kinds of text of the input method, as ContentView has them.

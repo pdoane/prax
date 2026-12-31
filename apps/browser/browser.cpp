@@ -253,7 +253,7 @@ FrameCauses frameCausesOf(Browser& b, const PrAppFrame& f) {
         causes |= frameCauseBit(FrameCause_Statistics);
     const FrameState& framed = b.framedState;
     if (!b.framed || f.extent.x != framed.extent.x || f.extent.y != framed.extent.y || !(f.display == framed.display) ||
-            !(f.preferences == framed.preferences))
+            !(f.preferences == framed.preferences) || !(f.pointers == framed.pointers))
         causes |= frameCauseBit(FrameCause_Window);
     // The window's compositor wants a frame for a commit that changed what it shows, of the chrome or of a page, a
     // scroll or an animation, which its counts tell apart.
@@ -325,6 +325,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
         .extent = f->extent,
         .display = f->display,
         .preferences = f->preferences,
+        .pointers = f->pointers,
         .occluded = prAppWindowIsOccluded(window),
         .textureGeneration = prTextureCacheGeneration(b.textures),
         .compositor = b.compositor,
@@ -447,6 +448,10 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
             b.pointer = e->pointer.position;
             toPageToo = (b.pageButtons & (1u << e->pointer.button)) != 0;
             b.pageButtons &= ~(1u << e->pointer.button);
+            break;
+        case PrAppEventKind_PointerCancel:
+            toPageToo = b.pageButtons != 0;
+            b.pageButtons = 0;
             break;
         case PrAppEventKind_Scroll:
             if (view != nullptr && overPage(b, e->scroll.position)) {

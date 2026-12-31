@@ -129,6 +129,30 @@ struct DomPointerEventData {
     bool isPrimary;
 };
 
+// A touch (touch-events/#touch-interface). Its init holds the target that it was created with, which is its unadjusted
+// target (touch-events/#retargeting), and `target` is that target retargeted by the last dispatch of an event that
+// holds the touch. It holds a reference to each.
+struct DomTouch {
+    uint32_t references;
+    PrDomTouchInit init;
+    PrDomEventTarget* PR_NULLABLE target;
+};
+
+// A touch list (touch-events/#touchlist-interface), which holds a reference to each of its touches.
+struct DomTouchList {
+    uint32_t references;
+    RawArray<PrDomTouch*> items;
+};
+
+// The data that a TouchEvent carries beyond a UIEvent (touch-events/#touchevent-interface). It holds a reference to
+// each of its lists.
+struct DomTouchEventData {
+    PrDomTouchList* touches;
+    PrDomTouchList* targetTouches;
+    PrDomTouchList* changedTouches;
+    PrDomModifiers modifiers;
+};
+
 // The data that a KeyboardEvent carries beyond a UIEvent (uievents/#interface-keyboardevent), with the legacy codes
 // (uievents/#legacy-interface-KeyboardEvent).
 struct DomKeyboardEventData {
@@ -191,6 +215,7 @@ struct DomEvent {
     DomMouseEventData* PR_NULLABLE mouse;         // data of a MouseEvent, or null for one that createEvent made
     DomWheelEventData* PR_NULLABLE wheel;         // data of a WheelEvent, or null for any other event
     DomPointerEventData* PR_NULLABLE pointer;     // data of a PointerEvent, or null for any other event
+    DomTouchEventData* PR_NULLABLE touch;         // data of a TouchEvent, or null for any other event
     DomKeyboardEventData* PR_NULLABLE keyboard;   // data of a KeyboardEvent, or null for one that createEvent made
     PrRawString composition;                      // data attribute of a CompositionEvent or an InputEvent
     PrRawString inputType;                        // inputType attribute of an InputEvent
@@ -359,6 +384,9 @@ struct PrDomFocusEvent : PrDomUiEvent {};
 struct PrDomMouseEvent : PrDomUiEvent {};
 struct PrDomWheelEvent : PrDomMouseEvent {};
 struct PrDomPointerEvent : PrDomMouseEvent {};
+struct PrDomTouchEvent : PrDomUiEvent {};
+struct PrDomTouch : pr_impl::DomTouch {};
+struct PrDomTouchList : pr_impl::DomTouchList {};
 struct PrDomKeyboardEvent : PrDomUiEvent {};
 struct PrDomCompositionEvent : PrDomUiEvent {};
 struct PrDomInputEvent : PrDomUiEvent {};

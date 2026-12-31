@@ -679,3 +679,17 @@ TEST_CASE("assigning an interface object's property through the WindowProxy or a
     CHECK(b.evaluate("var heir = Object.create(window); heir.Location = 2; "
         "[heir.Location, typeof window.Location, heir.propertyIsEnumerable('Location')].join()") == "2,function,true");
 }
+
+TEST_CASE("a window and its frames say which pointers the device has, as a mouse comes and goes") {
+    Browser b;
+    REQUIRE(prHtmlPageLoad(b.page, "<iframe srcdoc=x></iframe>", "https://a.test/", nullptr) == PrStatus_Ok);
+    b.settle();
+    constexpr PrStringView kSaid = "[window, frames[0]].map(w => [w.navigator.maxTouchPoints, "
+        "w.matchMedia('(pointer: fine)').matches, w.matchMedia('(any-pointer: coarse)').matches, "
+        "w.matchMedia('(hover)').matches].join()).join(' ')";
+    CHECK(b.evaluate(kSaid) == "0,true,false,true 0,true,false,true");
+    prHtmlPageSetPointers(b.page, PrAppPointers{.touchPoints = 5, .mouse = false});
+    CHECK(b.evaluate(kSaid) == "5,false,true,false 5,false,true,false");
+    prHtmlPageSetPointers(b.page, PrAppPointers{.touchPoints = 5, .mouse = true});
+    CHECK(b.evaluate(kSaid) == "5,true,true,true 5,true,true,true");
+}

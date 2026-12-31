@@ -357,7 +357,7 @@ PrLayoutNode prKitTimeline(PrKit* kit, PrLayoutNode parent, PrKitTimeline timeli
     prLayoutTreeFrameElement(k.tree, header, 0, kitStyle(k, GutterBox{}, GutterFlex{}, gutterRule));
     PrLayoutNode ruler = prLayoutTreeFrameElement(k.tree, header, 0, kitStyle(k, LaneBox{}, KitGrow{}));
     if (editable && t.playhead != nullptr)
-        prUiSetFlags(ui, ruler, PrUiFlag_Pressable);
+        prUiSetFlags(ui, ruler, PrUiFlag_Pressable | PrUiFlag_TouchDragX);
     TimelineSpan span{.start = t.view->start, .seconds = t.view->end - t.view->start, .width = kitExtent(k, ruler).x};
 
     // The wheel pans the view, and with Command or Control zooms it about the pointer.
@@ -514,7 +514,7 @@ PrLayoutNode prKitTimeline(PrKit* kit, PrLayoutNode parent, PrKitTimeline timeli
             }
             if (!editable)
                 continue;
-            prUiSetFlags(ui, node, PrUiFlag_Pressable);
+            prUiSetFlags(ui, node, PrUiFlag_Pressable | PrUiFlag_TouchDrag);
             float width = kitExtent(k, node).x;
             PrVec2 pointer{};
             PrVec2 local{};

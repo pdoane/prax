@@ -1911,6 +1911,7 @@ void attachFrame(PrHtmlPage* page, PrDomElement* element, PrStringView source, P
     child->interceptContext = page->interceptContext;
     prHtmlPageSetDisplay(child, &page->display);
     prHtmlPageSetUserPreferences(child, &page->preferences);
+    prHtmlPageSetPointers(child, page->devicePointers);
     // A page whose languages the host has not set gives none, so that the host's first set is the first for each frame.
     if (!prRawStringIsNull(&page->languages))
         prHtmlPageSetLanguages(child, prRawStringView(&page->languages));
@@ -5821,6 +5822,7 @@ PrHtmlPage* htmlPageCreate(const PrHtmlHost* host, const HtmlPageOptions* PR_NUL
     cssMediaEnvironmentInit(&page->window->media, page->host.execute != nullptr);
     page->defaultCharset = PrCharset_Windows1252;
     page->display = prAppDisplayDefault();
+    page->devicePointers = prAppPointersDefault();
     page->visibility = PrHtmlVisibility_Visible;
     cssMediaEnvironmentSetDisplay(&page->window->media, page->display);
     prHtmlPageSetViewport(page, PrVec2{800, 600});
@@ -6211,6 +6213,18 @@ void prHtmlPageSetUserPreferences(PrHtmlPage* page, const PrAppUserPreferences* 
         taken.colorScheme = child->preferences.colorScheme;
         prHtmlPageSetUserPreferences(child, &taken);
     }
+}
+
+void prHtmlPageSetPointers(PrHtmlPage* page, PrAppPointers pointers) {
+    page->devicePointers = pointers;
+    if (cssMediaEnvironmentSetPointers(&page->window->media, pointers))
+        cssPresentationDocumentMediaChanged(page->window->document);
+    for (uint32_t i = 0; i < page->children.count; ++i)
+        prHtmlPageSetPointers(page->children.data[i], pointers);
+}
+
+PrAppPointers prHtmlPagePointers(const PrHtmlPage* page) {
+    return page->devicePointers;
 }
 
 void prHtmlPageSetLanguages(PrHtmlPage* page, PrStringView languages) {

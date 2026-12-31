@@ -13,7 +13,7 @@ bool frameShowsSame(const FrameState* PR_NULLABLE shown, const FrameState& next,
         shown->pageExtent.x == next.pageExtent.x && shown->pageExtent.y == next.pageExtent.y &&
         (!next.showsPage || shown->zoom == next.zoom);
     return page && shown->extent.x == next.extent.x && shown->extent.y == next.extent.y &&
-        shown->display == next.display && shown->preferences == next.preferences &&
+        shown->display == next.display && shown->preferences == next.preferences && shown->pointers == next.pointers &&
         shown->textureGeneration == next.textureGeneration;
 }
 

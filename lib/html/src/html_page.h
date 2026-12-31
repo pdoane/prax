@@ -445,11 +445,12 @@ struct HtmlPage {
     // updates (html_view.h), or null if none does. A context has one view at most.
     HtmlView* PR_NULLABLE view;
 
-    // The display that the window is shown on and the user's preferences, which its media features describe and its
-    // frames take. A frame's preferred color scheme is the scheme that its iframe element uses instead, which the frame
-    // follows as its parent's layout gives it (css-color-adjust-1/#color-scheme-page).
+    // The display that the window is shown on, the user's preferences and the device's pointers, which its media
+    // features describe and its frames take. A frame's preferred color scheme is the scheme that its iframe element
+    // uses instead, which the frame follows as its parent's layout gives it (css-color-adjust-1/#color-scheme-page).
     PrAppDisplay display;
     PrAppUserPreferences preferences;
+    PrAppPointers devicePointers;
 
     PrHtmlVisibility visibility;    // whether the page is shown to the user (html/#system-visibility-state)
 

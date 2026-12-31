@@ -261,6 +261,25 @@ void setMouseMembers(PrDomEvent* event, const PrDomMouseEventInit& init) {
     domEventTargetAssign(&event->relatedTarget, event->related);
 }
 
+// Gives a new TouchEvent the members of `init` beyond those of UIEvent: a reference to each of its lists, or a new
+// empty list for a list that `init` leaves null.
+void setTouchMembers(PrDomEvent* event, const PrDomTouchEventInit& init) {
+    auto take = [](PrDomTouchList* PR_NULLABLE list) {
+        if (list == nullptr)
+            return prDomTouchListCreate(nullptr, 0);
+        prDomTouchListRetain(list);
+        return list;
+    };
+    PR_ASSERT(event->touch == nullptr);
+    event->touch = alloc<DomTouchEventData>();
+    *event->touch = DomTouchEventData{
+        .touches = take(init.touches),
+        .targetTouches = take(init.targetTouches),
+        .changedTouches = take(init.changedTouches),
+        .modifiers = init.modifiers,
+    };
+}
+
 // Returns the data of a KeyboardEvent, which an event that createEvent made gains as it is first initialized.
 DomKeyboardEventData* keyboardOf(PrDomEvent* event) {
     if (event->keyboard == nullptr) {
@@ -362,7 +381,7 @@ PrStatus prDomEventCreateUninitialized(PrDomEventKind kind, PrClockTime timeStam
     // An event of any other kind holds data that only its constructor provides.
     if (kind != PrDomEventKind_Event && kind != PrDomEventKind_Custom && kind != PrDomEventKind_Ui &&
             kind != PrDomEventKind_Focus && kind != PrDomEventKind_Mouse && kind != PrDomEventKind_Keyboard &&
-            kind != PrDomEventKind_Composition && kind != PrDomEventKind_BeforeUnload)
+            kind != PrDomEventKind_Composition && kind != PrDomEventKind_Touch && kind != PrDomEventKind_BeforeUnload)
         return PrStatus_NotSupported;
     switch (kind) {
         case PrDomEventKind_Custom: *out = domEventCreateUninitialized<PrDomCustomEvent>(kind); break;
@@ -371,6 +390,12 @@ PrStatus prDomEventCreateUninitialized(PrDomEventKind kind, PrClockTime timeStam
         case PrDomEventKind_Mouse: *out = domEventCreateUninitialized<PrDomMouseEvent>(kind); break;
         case PrDomEventKind_Keyboard: *out = domEventCreateUninitialized<PrDomKeyboardEvent>(kind); break;
         case PrDomEventKind_Composition: *out = domEventCreateUninitialized<PrDomCompositionEvent>(kind); break;
+        case PrDomEventKind_Touch: {
+            PrDomTouchEvent* event = domEventCreateUninitialized<PrDomTouchEvent>(kind);
+            setTouchMembers(event, prDomTouchEventInitDefault());
+            *out = event;
+            break;
+        }
         default: *out = domEventCreateUninitialized(kind); break;
     }
     // A BeforeUnloadEvent's returnValue starts empty.
@@ -400,6 +425,7 @@ bool prDomEventKindFromInterface(PrStringView interface, PrDomEventKind* out) {
         {"mouseevent", PrDomEventKind_Mouse},
         {"mouseevents", PrDomEventKind_Mouse},
         {"svgevents", PrDomEventKind_Event},
+        {"touchevent", PrDomEventKind_Touch},
         {"uievent", PrDomEventKind_Ui},
         {"uievents", PrDomEventKind_Ui},
     };
@@ -531,7 +557,8 @@ PrDomUiEvent* PR_NULLABLE prDomUiEventQuery(PrDomEvent* PR_NULLABLE object) {
     bool ui = object != nullptr && (object->kind == PrDomEventKind_Ui || object->kind == PrDomEventKind_Focus ||
         object->kind == PrDomEventKind_Mouse || object->kind == PrDomEventKind_Wheel ||
         object->kind == PrDomEventKind_Pointer || object->kind == PrDomEventKind_Input ||
-        object->kind == PrDomEventKind_Keyboard || object->kind == PrDomEventKind_Composition);
+        object->kind == PrDomEventKind_Keyboard || object->kind == PrDomEventKind_Composition ||
+        object->kind == PrDomEventKind_Touch);
     return ui ? static_cast<PrDomUiEvent*>(object) : nullptr;
 }
 
@@ -773,6 +800,95 @@ PrDomPointerEvent* PR_NONNULL const* PR_NULLABLE prDomPointerEventCoalesced(cons
 PrDomPointerEvent* PR_NONNULL const* PR_NULLABLE prDomPointerEventPredicted(const PrDomPointerEvent* event, uint32_t* count) {
     *count = event->pointer->predicted.count;
     return event->pointer->predicted.data;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Touch, TouchList, and TouchEvent
+
+PrDomTouch* prDomTouchCreate(const PrDomTouchInit* init) {
+    PrDomTouch* touch = allocZeroed<PrDomTouch>();
+    touch->references = 1;
+    touch->init = *init;
+    domEventTargetRetain(init->target);
+    domEventTargetAssign(&touch->target, init->target);
+    return touch;
+}
+
+void prDomTouchRetain(PrDomTouch* touch) {
+    ++touch->references;
+}
+
+void prDomTouchRelease(PrDomTouch* PR_NULLABLE touch) {
+    if (touch == nullptr || --touch->references != 0)
+        return;
+    domEventTargetRelease(touch->target);
+    domEventTargetRelease(touch->init.target);
+    prMemoryFree(touch);
+}
+
+PrDomTouchInit prDomTouchMembers(const PrDomTouch* touch) {
+    PrDomTouchInit members = touch->init;
+    members.target = touch->target;
+    return members;
+}
+
+PrDomTouchList* prDomTouchListCreate(PrDomTouch* PR_NONNULL const* PR_NULLABLE touches, uint32_t count) {
+    PrDomTouchList* list = allocZeroed<PrDomTouchList>();
+    list->references = 1;
+    for (uint32_t i = 0; i < count; ++i) {
+        prDomTouchRetain(touches[i]);
+        list->items.push(touches[i]);
+    }
+    return list;
+}
+
+void prDomTouchListRetain(PrDomTouchList* list) {
+    ++list->references;
+}
+
+void prDomTouchListRelease(PrDomTouchList* PR_NULLABLE list) {
+    if (list == nullptr || --list->references != 0)
+        return;
+    for (PrDomTouch* touch : list->items)
+        prDomTouchRelease(touch);
+    list->items.reset();
+    prMemoryFree(list);
+}
+
+uint32_t prDomTouchListLength(const PrDomTouchList* list) {
+    return list->items.count;
+}
+
+PrDomTouch* PR_NULLABLE prDomTouchListItem(const PrDomTouchList* list, uint32_t index) {
+    return index < list->items.count ? list->items.data[index] : nullptr;
+}
+
+PrDomTouchEvent* PR_NULLABLE prDomTouchEventQuery(PrDomEvent* PR_NULLABLE object) {
+    return object != nullptr && object->kind == PrDomEventKind_Touch ? static_cast<PrDomTouchEvent*>(object) : nullptr;
+}
+
+PrDomTouchEvent* prDomTouchEventCreate(PrStringView type, const PrDomTouchEventInit* PR_NULLABLE init) {
+    PrDomTouchEventInit values = init != nullptr ? *init : prDomTouchEventInitDefault();
+    PrDomTouchEvent* event = domEventCreate<PrDomTouchEvent>(type, values.ui.event, PrDomEventKind_Touch);
+    setUiMembers(event, values.ui);
+    setTouchMembers(event, values);
+    return event;
+}
+
+PrDomTouchList* prDomTouchEventTouches(const PrDomTouchEvent* event) {
+    return event->touch->touches;
+}
+
+PrDomTouchList* prDomTouchEventTargetTouches(const PrDomTouchEvent* event) {
+    return event->touch->targetTouches;
+}
+
+PrDomTouchList* prDomTouchEventChangedTouches(const PrDomTouchEvent* event) {
+    return event->touch->changedTouches;
+}
+
+PrDomModifiers prDomTouchEventModifiers(const PrDomTouchEvent* event) {
+    return event->touch->modifiers;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

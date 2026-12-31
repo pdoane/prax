@@ -610,6 +610,8 @@ void wheelDown(Viewed& page, PrVec2 point, float pixels) {
 struct PointerLog {
     Array<String> log;
     bool cancelDown = false;
+    const char* PR_NULLABLE cancel = nullptr;   // the type of the events to cancel
+    bool innermost = false;                     // hears an event only at its target or nearest listener
     PrDomElement* capture = nullptr;
 
     static void record(void* context, PrDomEvent* event) {
@@ -618,8 +620,10 @@ struct PointerLog {
         PrDomElement* element = prDomElementQuery(prDomEventCurrentTarget(event));
         PrStringView id = element != nullptr ? prDomElementGetAttribute(element, "id") : PrStringView{"?"};
         self.log.push(format("{}@{}", type, id));
-        if (type == "pointerdown" && self.cancelDown)
+        if ((type == "pointerdown" && self.cancelDown) || (self.cancel != nullptr && type == self.cancel))
             prDomEventPreventDefault(event);
+        if (self.innermost)
+            prDomEventStopPropagation(event);
         if (type == "pointerdown" && self.capture != nullptr) {
             PrDomPointerEvent* pointer = prDomPointerEventQuery(event);
             prHtmlElementSetPointerCapture(self.capture, prDomPointerEventMembers(pointer).pointerId);
@@ -860,6 +864,56 @@ Array<uint8_t> composited(Viewed& page) {
     prDrawListRelease(list);
     return drawn;
 }
+
+// Fingers on a page, whose events the elements of the page hear.
+struct Fingers {
+    Viewed& page;
+    PointerLog log{};
+    PrDomEventListener listener{PointerLog::record, &log, 1, nullptr, nullptr};
+
+    explicit Fingers(Viewed& page) : page(page) {
+        prHtmlViewFlush(page.view);
+        log.innermost = true;
+    }
+
+    void hear(const char* id, Span<const char* const> types) {
+        for (const char* type : types)
+            prDomEventTargetAddEventListener(prDomElementAsEventTarget(page.byId(id)), type, &listener, nullptr);
+    }
+
+    // Sends a finger's event, and returns what the elements heard.
+    String send(PrAppEventKind kind, float x, float y, uint32_t id = 7) {
+        page.now += 10;
+        PrAppPointerEvent pointer{.position = PrVec2{x, y}, .type = PrAppPointerType_Touch, .id = id};
+        page.input(PrAppEvent{.kind = kind, .pointer = pointer});
+        return log.take();
+    }
+    String down(float x, float y, uint32_t id = 7) { return send(PrAppEventKind_PointerDown, x, y, id); }
+    String move(float x, float y, uint32_t id = 7) { return send(PrAppEventKind_PointerMove, x, y, id); }
+    String up(float x, float y, uint32_t id = 7) { return send(PrAppEventKind_PointerUp, x, y, id); }
+
+    // Drags a finger from one point to another, rests, and lifts it.
+    void drag(PrVec2 from, PrVec2 to) {
+        down(from.x, from.y);
+        for (int i = 1; i <= 8; ++i)
+            move(from.x + (to.x - from.x) * float(i) / 8, from.y + (to.y - from.y) * float(i) / 8);
+        page.now += 200;
+        up(to.x, to.y);
+        page.frame();
+    }
+
+    PrVec2 scrolled(const char* id) {
+        return PrVec2{float(prCssElementScrollLeft(page.byId(id))), float(prCssElementScrollTop(page.byId(id)))};
+    }
+};
+
+const char* const kFingerTypes[] = {
+    "pointerdown", "pointermove", "pointerup", "pointercancel", "touchstart", "touchmove", "touchend", "touchcancel",
+    "mousemove", "mousedown", "mouseup", "click",
+};
+
+const char* const kScroller = "<style>body { margin: 0 } #s { width: 30px; height: 30px; overflow: scroll;"
+    " scrollbar-width: none } #c { width: 300px; height: 300px }</style><div id=s><div id=c></div></div>";
 
 } // namespace
 
@@ -7237,4 +7291,119 @@ TEST_CASE("the selection of a document's text is painted in the ::selection colo
     input.press(caretPoint(p, 0));
     page.settle();
     CHECK(rgbAt(page.paint(), x, y) != 0x0000ff);
+}
+
+TEST_CASE("a finger's tap fires its pointer and touch events, and then the mouse's and the click") {
+    Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div>");
+    Fingers fingers(page);
+    fingers.hear("a", Span(kFingerTypes));
+    CHECK(fingers.down(10, 10) == "pointerdown@a touchstart@a ");
+    CHECK(fingers.move(12, 10) == "pointermove@a touchmove@a ");
+    CHECK(fingers.up(12, 10) == "pointerup@a touchend@a mousemove@a mousedown@a mouseup@a click@a ");
+    // The mouse stays where the tap put it.
+    CHECK(page.matches("a", ":hover"));
+    // A finger that moved away does not tap, and neither do two together.
+    fingers.down(10, 10);
+    fingers.move(10, 30);
+    CHECK(fingers.up(10, 10) == "pointerup@a touchend@a ");
+    fingers.down(10, 10);
+    fingers.down(30, 10, 8);
+    CHECK(fingers.up(10, 10) == "pointerup@a touchend@a ");
+    CHECK(fingers.up(30, 10, 8) == "pointerup@a touchend@a ");
+}
+
+TEST_CASE("a canceled touch does not tap, and a canceled pointerdown takes only the mouse events") {
+    Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div>");
+    Fingers fingers(page);
+    fingers.hear("a", Span(kFingerTypes));
+    fingers.log.cancel = "touchstart";
+    fingers.down(10, 10);
+    CHECK(fingers.up(10, 10) == "pointerup@a touchend@a ");
+    fingers.log.cancel = "touchend";
+    fingers.down(10, 10);
+    CHECK(fingers.up(10, 10) == "pointerup@a touchend@a ");
+    fingers.log.cancel = "pointerdown";
+    fingers.down(10, 10);
+    CHECK(fingers.up(10, 10) == "pointerup@a touchend@a click@a ");
+}
+
+TEST_CASE("a finger's drag scrolls, which cancels its pointer and leaves the page its touches") {
+    Viewed page(kScroller);
+    Fingers fingers(page);
+    fingers.hear("s", Span(kFingerTypes));
+    CHECK(fingers.down(20, 25) == "pointerdown@s touchstart@s ");
+    CHECK(fingers.move(20, 21) == "pointermove@s touchmove@s ");
+    CHECK(fingers.move(20, 5) == "pointermove@s touchmove@s pointercancel@s ");
+    CHECK(fingers.move(20, 0) == "touchmove@s ");
+    page.now += 200;
+    CHECK(fingers.up(20, 0) == "touchend@s ");
+    page.frame();
+    CHECK(fingers.scrolled("s").x == 0);
+    CHECK(fingers.scrolled("s").y == 25 - prAppPanOptionsDefault().slop);
+    CHECK_FALSE(prHtmlPageRendersNext(page.page));
+}
+
+TEST_CASE("a flicked page coasts to rest, and a finger that stops it does not tap") {
+    Viewed page(kScroller);
+    Fingers fingers(page);
+    auto flick = [&] {
+        fingers.down(20, 25);
+        fingers.move(20, 10);
+        fingers.move(20, 5);
+        fingers.up(20, 5);
+        page.frame();
+    };
+    flick();
+    float lifted = fingers.scrolled("s").y;
+    CHECK(prHtmlPageRendersNext(page.page));
+    page.now += 50;
+    page.frame();
+    float coasted = fingers.scrolled("s").y;
+    CHECK(coasted > lifted);
+    fingers.hear("s", Span(kFingerTypes));
+    CHECK(fingers.down(20, 20) == "pointerdown@s touchstart@s ");
+    page.now += 50;
+    page.frame();
+    CHECK(fingers.up(20, 20) == "pointerup@s touchend@s ");
+    page.frame();
+    CHECK(fingers.scrolled("s").y == coasted);
+}
+
+TEST_CASE("a page that cancels its touches keeps them from scrolling") {
+    const char* const kCanceled[] = {"touchstart", "touchmove"};
+    for (const char* type : kCanceled) {
+        CAPTURE(type);
+        Viewed page(kScroller);
+        Fingers fingers(page);
+        fingers.hear("s", Span(kFingerTypes));
+        fingers.log.cancel = type;
+        fingers.drag(PrVec2{20, 25}, PrVec2{20, 0});
+        CHECK(fingers.scrolled("s").y == 0);
+    }
+}
+
+TEST_CASE("touch-action keeps a finger from scrolling, through each element out to the one that scrolls") {
+    struct Case {
+        const char* scroller;
+        const char* content;
+        PrVec2 scrolled;        // along each axis, whether a drag along it scrolls
+    };
+    const Case kCases[] = {
+        {"auto", "auto", {1, 1}},        {"auto", "none", {0, 0}},      {"none", "auto", {0, 0}},
+        {"pan-x", "auto", {1, 0}},       {"pan-x", "pan-x", {1, 0}},    {"pan-x", "pan-y", {0, 0}},
+        {"manipulation", "auto", {1, 1}}, {"auto", "pan-down", {0, 1}}, {"auto", "pan-up pan-right", {1, 0}},
+    };
+    for (const Case& c : kCases) {
+        CAPTURE(c.scroller);
+        CAPTURE(c.content);
+        String html = format("{}<style>#s {{ touch-action: {} }} #c {{ touch-action: {} }}</style>", kScroller,
+            c.scroller, c.content);
+        Viewed page(html);
+        Fingers fingers(page);
+        fingers.drag(PrVec2{25, 25}, PrVec2{25, 0});
+        fingers.drag(PrVec2{25, 25}, PrVec2{0, 25});
+        PrVec2 scrolled = fingers.scrolled("s");
+        CHECK((scrolled.x > 0) == (c.scrolled.x > 0));
+        CHECK((scrolled.y > 0) == (c.scrolled.y > 0));
+    }
 }

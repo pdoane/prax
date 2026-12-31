@@ -297,12 +297,16 @@ enum {
     PrUiFlag_FocusActivates = 1u << 13,     // a focus group that activates the item that its keys move focus to
     PrUiFlag_FocusDefault = 1u << 14,       // the node that focus enters its focus group or its portal at
     PrUiFlag_ContextMenu = 1u << 15,        // offers a context menu, which a request within it asks of it
+    PrUiFlag_TouchDragX = 1u << 16,         // a finger that moves horizontally from a press within it drags it, as a
+                                            // slider, and does not scroll what is around it
+    PrUiFlag_TouchDragY = 1u << 17,         // a finger that moves vertically from a press within it drags it
+    PrUiFlag_TouchDrag = PrUiFlag_TouchDragX | PrUiFlag_TouchDragY,
 
     // Content that still shows but takes no input, such as a menu while it animates out (prUiPresence): the pointer
     // passes through it, and it takes no presses, focus or keys.
     PrUiFlag_Inert = PrUiFlag_Disabled | PrUiFlag_SubtreeTransparent,
 };
-typedef uint16_t PrUiFlags;
+typedef uint32_t PrUiFlags;
 
 // Sets the input flags of a node created in the current round. Flags do not carry over between rounds: a node has no
 // flags until the round that creates it sets them. A node created under a disabled node takes PrUiFlag_Disabled as

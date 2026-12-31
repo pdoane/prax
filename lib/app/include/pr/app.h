@@ -10,6 +10,8 @@
 #include "pr/app_input.h"
 #include "pr/app_keymap.h"
 #include "pr/app_menu.h"
+#include "pr/app_pan.h"
+#include "pr/app_pointers.h"
 #include "pr/app_shell.h"
 #include "pr/app_user_preferences.h"
 #include "pr/app_window.h"

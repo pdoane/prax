@@ -1600,6 +1600,11 @@ public:
     UiElement& pressable() { return addFlags(PrUiFlag_Pressable); }
     UiElement& focusable() { return addFlags(PrUiFlag_Focusable); }
 
+    // Makes a finger that moves along `axes` from a press within the element drag it, and not scroll what is around it:
+    // PrUiFlag_TouchDragX, PrUiFlag_TouchDragY or both. A slider takes the one that its knob moves along, and leaves
+    // the page the other.
+    UiElement& touchDrags(PrUiFlags axes = PrUiFlag_TouchDrag) { return addFlags(axes & PrUiFlag_TouchDrag); }
+
     // Makes the element a region that takes focus from a press inside it, unless the press lands on something focusable
     // inside it. Tab traversal skips the element (PrUiFlag_PressFocus). A panel whose keys apply while focus is within
     // it uses this.

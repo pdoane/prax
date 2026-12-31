@@ -144,6 +144,7 @@ void openPage(Browser& b, Tab& tab, const PrAppFrame& window, bool shown, const 
     prHtmlPageSetViewport(tab.page, window.extent);
     prHtmlPageSetDisplay(tab.page, &window.display);
     prHtmlPageSetUserPreferences(tab.page, &window.preferences);
+    prHtmlPageSetPointers(tab.page, window.pointers);
     prHtmlPageSetLanguages(tab.page, b.languages);
     prHtmlPageSetVisibility(tab.page, visibilityOf(shown));
     PrHtmlViewDesc view{.page = tab.page, .compositor = b.compositor, .embed = tabId(tab)};

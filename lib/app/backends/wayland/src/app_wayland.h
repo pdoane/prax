@@ -100,6 +100,7 @@ struct WaylandApp : AppLinux {
     uint32_t seatVersion;
     wl_pointer* PR_NULLABLE seatPointer;
     wl_keyboard* PR_NULLABLE seatKeyboard;
+    wl_touch* PR_NULLABLE seatTouch;
 
     // The clipboard: the seat's data device, the offers that the compositor introduced, the selection's offer, and the
     // source that offers this application's content while it owns the selection. The reads of another client's

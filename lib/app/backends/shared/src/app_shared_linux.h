@@ -7,6 +7,7 @@
 
 #include "pr/alloc.h"
 #include "pr/app_backend.h"
+#include "pr/app_pointers.h"
 #include "pr/assert.h"
 #include "pr/atomic.h"
 #include "pr/clock_backend.h"
@@ -47,6 +48,19 @@ constexpr uint8_t kLinuxPointerButtons = 5;
 // multi-click. X11 and Wayland leave both to the client, and these are the values that GTK takes by default.
 constexpr double kLinuxDoubleClickMilliseconds = 400;
 constexpr float kLinuxDoubleClickDistance = 5.0f;
+
+// A finger on a window, by the number that the server or the compositor gives it, and the id that the program knows it
+// by. `titleBar` is true if it pressed the title bar, whose finger the program does not see.
+struct AppLinuxFinger {
+    uint32_t number;
+    uint32_t id;
+    AppLinuxWindow* window;
+    uint64_t serial;            // the serial of the window
+    PrVec2 position;
+    PrVec2 contactSize;
+    bool primary;
+    bool titleBar;
+};
 
 // The application's state that both backends share, after the function table (pr/app_backend.h). A backend's state
 // begins with it.
@@ -95,6 +109,11 @@ struct AppLinux : PrApp {
 
     // The user's preferences, which every window's frames report.
     PrAppUserPreferences preferences;
+    PrAppPointers pointers;
+
+    // The fingers that are down, and the id of the last.
+    RawArray<AppLinuxFinger> fingers;
+    uint32_t lastFinger;
 
     // The content of the clipboard and of the selection while this application owns them, as it wrote them.
     AppDataStore clipboard;
@@ -293,6 +312,22 @@ void appLinuxPointer(AppLinuxWindow* window, PrAppEventKind kind, PrVec2 positio
 // Delivers PointerEnter or PointerLeave. A leave while a button is down waits for the release.
 void appLinuxPointerEnter(AppLinuxWindow* window, PrVec2 position, PrClockTime time);
 void appLinuxPointerLeave(AppLinuxWindow* window, PrClockTime time);
+
+// Sets the pointers that the device has, and requests a frame of each window if they changed.
+void appLinuxSetPointers(AppLinux* app, PrAppPointers pointers);
+
+// Notes the finger `number` down on `window` at `position`, in logical px, and delivers its PointerEnter and
+// PointerDown, unless it pressed the title bar.
+void appLinuxFingerDown(AppLinuxWindow* window, uint32_t number, PrVec2 position, bool titleBar, PrClockTime time);
+
+// Returns the finger `number`, or null if it is on no window of the application that is open.
+AppLinuxFinger* PR_NULLABLE appLinuxFingerOf(AppLinux* app, uint32_t number);
+
+// Moves the finger `number` to `position`, if it is on a window.
+void appLinuxFingerMove(AppLinux* app, uint32_t number, PrVec2 position, PrClockTime time);
+
+// Lifts the finger `number`, and delivers its PointerUp, or its PointerCancel if the system took it, and PointerLeave.
+void appLinuxFingerUp(AppLinux* app, uint32_t number, bool canceled, PrClockTime time);
 
 // Delivers a Scroll event of `delta` in `unit`, positive to the right and down, at the pointer.
 void appLinuxScroll(AppLinuxWindow* window, PrVec2 delta, PrAppScrollUnit unit, PrClockTime time);

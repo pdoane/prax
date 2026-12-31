@@ -23,6 +23,7 @@ if (PR_DEVELOP)
         tests/test_ui.cpp
         tests/test_ui_c.c
         tests/test_ui_text_edit.cpp
+        tests/test_ui_touch.cpp
         tests/test_ui_element.cpp
         tests/test_ui_selection.cpp
         tests/test_ui_semantic.cpp

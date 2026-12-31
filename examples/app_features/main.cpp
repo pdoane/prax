@@ -91,7 +91,7 @@ constexpr SidebarEntry kSidebar[] = {
     {"WINDOWS", "Tabs between windows", Page_Tabs, pageTabs},
     {"INPUT", "Pointer and cursors", Page_Pointer, pagePointer},
     {"INPUT", "Keys and text", Page_Keys, pageKeys},
-    {"INPUT", "Gestures and trackpad", Page_Gestures, pageGestures},
+    {"INPUT", "Gestures and touch", Page_Gestures, pageGestures},
     {"DATA", "Clipboard", Page_Clipboard, pageClipboard},
     {"DATA", "Drag and drop", Page_Drags, pageDrags},
     {"DATA", "Files", Page_Files, pageFiles},

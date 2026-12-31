@@ -257,7 +257,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     prTextureCacheSetTime(r.textures, f->time);
     prKitSetStudioPalette(r.kit, f->preferences.colorScheme);
     if (r.htmlReader != nullptr) {
-        htmlReaderSetDisplay(r.htmlReader, f->display, f->preferences);
+        htmlReaderSetDisplay(r.htmlReader, f->display, f->preferences, f->pointers);
         if (htmlReaderRun(r.htmlReader))
             prUiRequestFrame(r.ui);
     }

@@ -1072,13 +1072,14 @@ STYLE_GROUPS = [
             "view-timeline-axis", "view-timeline-inset", "timeline-scope",
         ]),
     StyleGroup(
-        "Generated", False, "read by the presentation: generated content, counters, appearance, selection",
+        "Generated", False, "read by the presentation: generated content, counters, appearance, selection, touch",
         ("Few elements declare generated content, counters or list styles, so these are groups of their own, which most "
          "styles share with their parent or the initial style. Appearance joins the generated content, since only "
-         "controls declare it and the presentation reads it to generate their parts. So does user-select, which few "
-         "elements declare either, and which decides whether the user can select an element's text."),
+         "controls declare it and the presentation reads it to generate their parts. So do user-select and touch-action, "
+         "which few elements declare either: whether the user can select an element's text, and scroll by a finger on it."),
         [
             "content", "counter-reset", "counter-increment", "counter-set", "string-set", "appearance", "user-select",
+            "touch-action",
         ]),
     StyleGroup(
         "List", True, "read by the presentation: list markers and quotes",
@@ -1207,7 +1208,7 @@ NOT_COMPUTED = {
     "text-shadow", "text-size-adjust", "text-spacing", "text-spacing-trim", "timeline-trigger",
     "timeline-trigger-activation-range", "timeline-trigger-activation-range-end",
     "timeline-trigger-activation-range-start", "timeline-trigger-active-range", "timeline-trigger-active-range-end",
-    "timeline-trigger-active-range-start", "timeline-trigger-name", "timeline-trigger-source", "touch-action",
+    "timeline-trigger-active-range-start", "timeline-trigger-name", "timeline-trigger-source",
     "transform-style", "trigger-scope", "view-transition-class", "view-transition-group", "view-transition-scope",
     "voice-balance", "voice-duration", "voice-family", "voice-pitch", "voice-range", "voice-rate", "voice-stress",
     "voice-volume", "window-drag", "word-space-transform", "wrap-after", "wrap-before", "wrap-flow", "wrap-inside",

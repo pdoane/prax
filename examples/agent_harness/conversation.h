@@ -9,6 +9,7 @@
 #pragma once
 
 #include "pr/app.h"
+#include "pr/app_pointers.h"
 #include "pr/array.h"
 #include "pr/clock.h"
 #include "pr/css.h"
@@ -96,7 +97,7 @@ struct Conversation {
     void setTheme(const PrKitTheme& theme);
 
     // Sets the display and the preferences that the page shows for.
-    void setDisplay(const PrAppDisplay& display, const PrAppUserPreferences& preferences);
+    void setDisplay(const PrAppDisplay& display, const PrAppUserPreferences& preferences, PrAppPointers pointers);
 
     // Sets the local time zone of the visuals' dates, as the system's zone changes: UTC until the host sets one.
     void setTimeZone(PrTimeZone zone);
@@ -195,6 +196,7 @@ private:
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrAppDisplay display;
     PrAppUserPreferences preferences;
+    PrAppPointers pointers = prAppPointersDefault();
     ConversationWakeFn PR_NULLABLE wake = nullptr;
     ConversationReplyFn PR_NULLABLE reply = nullptr;
     void* PR_NULLABLE hostContext = nullptr;
