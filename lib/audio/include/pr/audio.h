@@ -25,6 +25,15 @@ typedef struct PrAudioFormat {
     uint32_t channels;      // samples per frame, at most kPrAudioMaxChannels
 } PrAudioFormat;
 
+// What an output's sounds are. A system that gives kinds of sound their own volumes, as Android does, plays each at its
+// own, and others play every usage alike.
+enum {
+    PrAudioUsage_Media,         // music, and the sound of movies
+    PrAudioUsage_Game,          // a game's sounds and music
+    PrAudioUsage_Interface,     // the clicks and chimes of an interface, which a silenced phone does not play
+};
+typedef uint8_t PrAudioUsage;
+
 // Writes `frames` frames to `samples`. Called on the output's thread.
 typedef void (*PrAudioRenderFn)(void* PR_NULLABLE context, float* samples, uint32_t frames);
 
@@ -43,7 +52,8 @@ bool prAudioOutputStart(PrAudioOutput* output, PrAudioRenderFn render, void* PR_
 // Stops calling the render function, and returns once no call is running. An output that is stopped may start again.
 void prAudioOutputStop(PrAudioOutput* output);
 
-// The time between a render call and the moment that its first sample is heard, in seconds.
+// The time between a render call and the moment that its first sample is heard, in seconds. It changes as the output
+// moves from one device to another, and as a device that is measured starts to play. A render may ask for it.
 double prAudioOutputLatency(PrAudioOutput* output);
 
 // The time of the output, on the clock that it was created with: the clock's time now, or for an output that its host

@@ -83,7 +83,7 @@ struct AudioMixer {
     PrAudioFormat format;
     RawArray<AudioSource*> sources;
     float* block;               // by frame and channel
-    double latency;             // the output's latency, read when it starts
+    double latency;             // the output's latency, read by each render
     PrAudioReadMode readMode;   // how the sources are read, by the output's pace, read when it starts
 
     // Held by a change to the sources, or by a render. A render does not wait for it.
@@ -368,6 +368,7 @@ void prAudioMixerRender(void* PR_NULLABLE context, float* samples, uint32_t fram
     prMemZero(samples, size_t(frames) * channels * sizeof(float));
     if (mixer->busy.exchange(1) != 0)
         return;
+    mixer->latency = prAudioOutputLatency(mixer->output);
     PrClockTime now = prAudioOutputNow(mixer->output);
     for (uint32_t at = 0; at < frames; at += kBlockFrames) {
         uint32_t count = frames - at < kBlockFrames ? frames - at : kBlockFrames;
@@ -397,7 +398,6 @@ PrAudioSource* PR_NULLABLE prAudioSourceCreate(PrAudioMixer* mixer, PrAudioSourc
     if (mixer->sources.count == 0) {
         if (!prAudioOutputStart(mixer->output, prAudioMixerRender, mixer))
             return nullptr;
-        mixer->latency = prAudioOutputLatency(mixer->output);
         mixer->readMode = prAudioOutputIsHostPaced(mixer->output) ? PrAudioReadMode_Wait : PrAudioReadMode_Ready;
     }
     PrAudioFormat format = mixer->format;

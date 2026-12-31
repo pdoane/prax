@@ -1133,7 +1133,7 @@ int main(int argc, char** argv) {
     if (pacedAudio)
         audioOutput = prAudioMemoryCreate(audioFormat, PrAudioMemoryPace_Host, host.clock());
     else if (audio != PrAudioOutputBackend_Count)
-        audioOutput = prAudioOutputCreate(audio, audioFormat, systemClock());
+        audioOutput = prAudioOutputCreate(audio, audioFormat, PrAudioUsage_Media, systemClock());
     std::unique_ptr<PrAudioOutput, decltype(&prAudioOutputDestroy)> audioOutputOwner(audioOutput, prAudioOutputDestroy);
     PrAudioMixer* mixer = audioOutput != nullptr ? prAudioMixerCreate(audioOutput) : nullptr;
     std::unique_ptr<PrAudioMixer, decltype(&prAudioMixerDestroy)> mixerOwner(mixer, prAudioMixerDestroy);
