@@ -498,6 +498,9 @@ PrStatus prGpuBufferAdopt(PrGpuDevice* device, const PrGpuNativeBuffer* native, 
     PrStatus refused = refusal(device);
     if (refused != PrStatus_Ok)
         return refused;
+    PR_ASSERT(desc->size != 0 && desc->size % 4 == 0);
+    if (desc->memory != PrGpuMemory_Device || (desc->usage & PrGpuBufferUsageFlag_AccelerationStructure) != 0)
+        return PrStatus_NotSupported;
     return device->bufferAdoptFn(device, native, desc, release, context, out);
 }
 

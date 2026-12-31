@@ -251,7 +251,7 @@ TEST_CASE("metal4 draws into the application's pass, and says which of the pass'
     // it.
     MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
     PrGpuNativeTexture native{};
-    REQUIRE(prGpuTextureNative(f.device, target, PrGpuNativeTextureKind_Metal4, &native));
+    REQUIRE(prGpuTextureNative(f.device, target, PrGpuNativeTextureKind_Metal, &native));
     rp.colorAttachments[0].texture = (__bridge id<MTLTexture>)native.metal;
     rp.colorAttachments[0].loadAction = MTLLoadActionClear;
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;

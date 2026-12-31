@@ -110,8 +110,9 @@ typedef uint32_t PrGpuFeatureFlags;
 // - PrGpuNativeTexture: a texture as a resource.
 // - PrGpuNativeCommands: an application's command buffer that a device records into.
 //
-// Each union's kind names the API whose objects it holds. Every implementation of lib/gpu for an API hands out the same
-// objects, so code that uses them works with any implementation.
+// Each union's kind names the type of the objects that it holds. Metal and Metal 4 share the types of their textures
+// and buffers, and so their kinds, and differ in their queues, encoders and command buffers. Every implementation of
+// lib/gpu for an API hands out the same objects, so code that uses them works with any implementation.
 //
 // Metal objects are passed as untyped pointers, which the caller bridges to their Objective-C types, such as
 // `id<MTLDevice>`. Vulkan handles are passed as Vulkan defines them: dispatchable handles as pointers, and others as
@@ -126,6 +127,7 @@ enum {
     PrGpuNativeDeviceKind_Metal4,
     PrGpuNativeDeviceKind_Vulkan,
     PrGpuNativeDeviceKind_D3d12,
+    PrGpuNativeDeviceKind_D3d11,
 };
 typedef uint8_t PrGpuNativeDeviceKind;
 
@@ -162,6 +164,18 @@ typedef struct PrGpuNativeD3d12Device {
     void* queue;
 } PrGpuNativeD3d12Device;
 
+// The Direct3D 11 objects of a device: its ID3D11Device5 and its immediate ID3D11DeviceContext4.
+//
+// - A submission to the device runs on the context during the call, so it is in order with the application's own calls.
+//   It clears the context's state, as does the resize of a swap chain.
+// - The device also uses the context on a thread of its own, so the context is multithread protected. An application
+//   whose calls must run together makes them between the Enter and the Leave of the context's ID3D11Multithread.
+// - The application leaves no predicate set.
+typedef struct PrGpuNativeD3d11Device {
+    void* device;
+    void* context;
+} PrGpuNativeD3d11Device;
+
 // A device's own API objects, which code below lib/gpu uses to create its own resources. They remain valid as long as
 // the device.
 typedef struct PrGpuNativeDevice {
@@ -170,6 +184,7 @@ typedef struct PrGpuNativeDevice {
         PrGpuNativeMetalDevice metal;   // Metal, Metal4
         PrGpuNativeVulkanDevice vulkan; // Vulkan
         PrGpuNativeD3d12Device d3d12;   // D3d12
+        PrGpuNativeD3d11Device d3d11;   // D3d11
     };
 } PrGpuNativeDevice;
 
@@ -194,9 +209,9 @@ enum {
     PrGpuNativeTextureKind_Pixels,      // texels in memory
     PrGpuNativeTextureKind_Canvas,      // a canvas (PrGpuCanvas)
     PrGpuNativeTextureKind_Metal,       // id<MTLTexture>
-    PrGpuNativeTextureKind_Metal4,      // id<MTLTexture>
     PrGpuNativeTextureKind_Vulkan,      // VkImage
     PrGpuNativeTextureKind_D3d12,       // ID3D12Resource
+    PrGpuNativeTextureKind_D3d11,       // ID3D11Resource, a texture
     PrGpuNativeTextureKind_IoSurface,   // IOSurfaceRef, which a Metal device adopts, of BGRA or biplanar Y'CbCr
     PrGpuNativeTextureKind_Win32Handle, // an NT HANDLE of a shared Direct3D texture, which Direct3D and Vulkan adopt
     PrGpuNativeTextureKind_Count,
@@ -226,9 +241,9 @@ bool prGpuDeviceAdoptsTexture(const PrGpuDevice* device, PrGpuNativeTextureKind 
 // (prGpuDeviceHasNativeBuffer).
 enum {
     PrGpuNativeBufferKind_Metal,    // id<MTLBuffer>
-    PrGpuNativeBufferKind_Metal4,   // id<MTLBuffer>
     PrGpuNativeBufferKind_Vulkan,   // VkBuffer
     PrGpuNativeBufferKind_D3d12,    // ID3D12Resource
+    PrGpuNativeBufferKind_D3d11,    // ID3D11Buffer
     PrGpuNativeBufferKind_Count,
 };
 typedef uint8_t PrGpuNativeBufferKind;
@@ -237,9 +252,10 @@ typedef uint8_t PrGpuNativeBufferKind;
 typedef struct PrGpuNativeBuffer {
     PrGpuNativeBufferKind kind;
     union {
-        void* metal;                    // Metal, Metal4
+        void* metal;                    // Metal
         uint64_t vulkan;                // Vulkan
         void* d3d12;                    // D3d12
+        void* d3d11;                    // D3d11
     };
 } PrGpuNativeBuffer;
 
@@ -553,12 +569,17 @@ PrStatus prGpuBufferEnsure(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrG
 PrGpuBufferDesc prGpuBufferDesc(const PrGpuDevice* device, PrGpuBuffer buffer);
 
 // Writes the buffer's native object of `kind` to `out` and returns true. The device must hand out that kind. The object
-// remains valid as long as the buffer.
+// remains valid as long as the buffer. Returns false if the buffer has no object of that kind, as Metal holds an
+// acceleration structure in none.
 bool prGpuBufferNative(PrGpuDevice* device, PrGpuBuffer buffer, PrGpuNativeBufferKind kind, PrGpuNativeBuffer* out);
 
 // Creates a buffer over `native`, a buffer object created outside lib/gpu, and writes it to `*out`, as
-// prGpuTextureAdopt does for a texture. The device must support the object's kind. `desc` describes the object as it
-// was created, and says how the device may use it.
+// prGpuTextureAdopt does for a texture. The device must support the object's kind. `desc` says how the device may use
+// the object, which was created to allow that use, and is at least as large as `desc` says. The size is a multiple of
+// 4. The buffer is of Device memory, wherever the object's memory is: its creator maps the object itself.
+//
+// Returns NotSupported if the object is not such a buffer, as far as its API tells, or if `desc` is of other memory or
+// of an acceleration structure, and Limit if the device has run out of handles.
 PrStatus prGpuBufferAdopt(PrGpuDevice* device, const PrGpuNativeBuffer* native, const PrGpuBufferDesc* desc,
     PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuBuffer* out);
 
@@ -768,9 +789,10 @@ typedef struct PrGpuNativeTexture {
     union {
         PrGpuNativePixels pixels;       // Pixels: the first level and layer, which the caller may draw into
         PrGpuCanvas canvas;             // Canvas
-        void* metal;                    // Metal, Metal4
+        void* metal;                    // Metal
         uint64_t vulkan;                // Vulkan
         void* d3d12;                    // D3d12
+        void* d3d11;                    // D3d11
         void* ioSurface;                // IoSurface
         void* win32Handle;              // Win32Handle
     };

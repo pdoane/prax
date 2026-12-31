@@ -1,7 +1,7 @@
 // The Direct3D 11 GPU backend, on Direct3D 11.1 at feature level 11_0, with slots and no bindless.
 //
 // A command buffer records its commands into memory of its own, on any thread. Its submission replays them on the
-// immediate context, which the context mutex guards. The replay binds each draw's and dispatch's slots, root data and
+// immediate context, which the context lock guards. The replay binds each draw's and dispatch's slots, root data and
 // pipeline as it reaches them. Root data goes into a ring of constant buffer memory, which the replay fills once for
 // the whole command buffer before it records any work, and binds at offsets. A fence that the immediate context signals
 // after each replay tells a thread of the device's own that the work is done.
@@ -107,7 +107,7 @@ struct D3d11Resource {
         PrGpuTextureDesc texture;
     };
     ID3D11Resource* PR_NULLABLE resource;               // held
-    uint64_t size;                                      // a buffer's bytes, a multiple of 16
+    uint64_t size;                                      // a buffer's bytes, a multiple of 4
     uint8_t* PR_NULLABLE memory;                        // the CPU's bytes of an Upload or Readback buffer or a block
     bool stream;                                        // a block of the stream
     RawArray<D3d11BufferView> bufferViews;
@@ -257,9 +257,10 @@ struct D3d11Device : GpuSharedDevice {
     Atomic<bool> lost;
     char adapterName[128];                              // the adapter's name, in UTF-8
 
-    // The context mutex guards the immediate context and everything that replays read and write: the root ring, the
-    // views that buffers and textures make as they are bound, and the queries.
-    PrMutex contextMutex;
+    // The context lock guards the immediate context and everything that replays read and write: the root ring, the
+    // views that buffers and textures make as they are bound, and the queries. It is the context's own, so that an
+    // application that uses the context takes it too (PrGpuNativeD3d11Device).
+    ID3D11Multithread* contextLock;                     // held
     ID3D11DeviceContext4* context;                      // held
     ID3DUserDefinedAnnotation* PR_NULLABLE annotation;  // held
     ID3D11Buffer* root;                                 // the ring of root data, held
@@ -564,7 +565,7 @@ void waitIdle(PrGpuDevice* device) {
     wait(device, fence);
 }
 
-// Copies the staging memory of a submission's reads into their Readback buffers. The caller holds the context mutex.
+// Copies the staging memory of a submission's reads into their Readback buffers. The caller holds the context lock.
 void finishReadback(D3d11Device* d, const D3d11Readback& r) {
     uint8_t* memory = d->resources[r.buffer].memory;
     if (r.staging == nullptr && r.staging3d == nullptr) {
@@ -613,7 +614,7 @@ void serveCompletions(void* PR_NULLABLE context) {
             WaitForSingleObject(event, kLostCheckMilliseconds);
         }
         double seconds = 0;
-        prMutexLock(&d->contextMutex);
+        d->contextLock->Enter();
         bool lost = isLostNow(d);
         for (uint32_t i = 0; i < s.readbackCount; ++i) {
             if (!lost)
@@ -633,7 +634,7 @@ void serveCompletions(void* PR_NULLABLE context) {
                 seconds = double(end - start) / double(frequency.Frequency);
             d->clocks.push(s.clock);
         }
-        prMutexUnlock(&d->contextMutex);
+        d->contextLock->Leave();
         for (uint32_t i = 0; i < s.doneCount; ++i)
             s.dones[i].done(s.dones[i].context, s.outcome, seconds);
         prMemoryFree(s.dones);
@@ -723,11 +724,11 @@ void destroyDevice(GpuSharedDevice* device) {
     release(d->annotation);
     release(d->messages);
     release(d->fence);
+    release(d->contextLock);
     release(d->context);
     release(d->factory);
     release(d->device);
     prMutexReset(&d->mutex);
-    prMutexReset(&d->contextMutex);
     prConditionReset(&d->pendingSignal);
     prConditionReset(&d->doneSignal);
     prMutexReset(&d->doneMutex);
@@ -807,6 +808,46 @@ PrStatus bufferCreate(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuf
     return PrStatus_Ok;
 }
 
+// A buffer's native object is its ID3D11Buffer.
+bool bufferNative(PrGpuDevice* device, PrGpuBuffer buffer, PrGpuNativeBufferKind, PrGpuNativeBuffer* out) {
+    out->d3d11 = d3d11Of(device)->resources[buffer.id].resource;
+    return true;
+}
+
+// Adopts an application's ID3D11Buffer, of default usage and the bind flags that the description's use needs. Slots
+// bind a storage buffer through raw views. The device holds a reference to it until the buffer is freed.
+PrStatus bufferAdopt(PrGpuDevice* device, const PrGpuNativeBuffer* native, const PrGpuBufferDesc* desc,
+        PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuBuffer* out) {
+    D3d11Device* d = d3d11Of(device);
+    ID3D11Buffer* buffer = static_cast<ID3D11Buffer*>(native->d3d11);
+    D3D11_BUFFER_DESC bd{};
+    buffer->GetDesc(&bd);
+    UINT bind = 0;
+    UINT misc = 0;
+    if (desc->usage & PrGpuBufferUsageFlag_Storage) {
+        bind |= D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        misc |= D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    }
+    if (desc->usage & PrGpuBufferUsageFlag_Index)
+        bind |= D3D11_BIND_INDEX_BUFFER;
+    if (desc->usage & PrGpuBufferUsageFlag_Vertex)
+        bind |= D3D11_BIND_VERTEX_BUFFER;
+    if (desc->usage & PrGpuBufferUsageFlag_Indirect)
+        misc |= D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
+    if (bd.ByteWidth < desc->size || bd.Usage != D3D11_USAGE_DEFAULT || (bd.BindFlags & bind) != bind ||
+            (bd.MiscFlags & misc) != misc)
+        return PrStatus_NotSupported;
+    buffer->AddRef();
+    uint32_t id = addBuffer(d, buffer, *desc, desc->size, nullptr, false);
+    if (id == 0) {
+        buffer->Release();
+        return PrStatus_Limit;
+    }
+    d->resources[id].adoption = gpuSharedAdoptionCreate(release, context);
+    out->id = id;
+    return PrStatus_Ok;
+}
+
 void bufferRetain(PrGpuDevice* device, PrGpuBuffer buffer) {
     d3d11Of(device)->resources.retain(buffer.id);
 }
@@ -842,9 +883,9 @@ void bufferUpload(PrGpuDevice* device, PrGpuBuffer buffer, uint64_t offset, cons
     if (r.buffer.memory == PrGpuMemory_Readback)
         return;
     D3D11_BOX box{UINT(offset), 0, 0, UINT(offset + size), 1, 1};
-    prMutexLock(&d->contextMutex);
+    d->contextLock->Enter();
     d->context->UpdateSubresource(r.resource, 0, &box, data, 0, 0);
-    prMutexUnlock(&d->contextMutex);
+    d->contextLock->Leave();
 }
 
 // Returns the raw views of a buffer from `offset`, made the first time that they are asked for. The caller holds the
@@ -1035,20 +1076,26 @@ void freeUnfinished(D3d11Device* d, uint32_t id) {
     prMutexUnlock(&d->mutex);
 }
 
+// Returns the bind flags that a texture of `usage` needs.
+UINT bindFlagsOf(PrGpuTextureUsageFlags usage) {
+    UINT bind = 0;
+    if (usage & PrGpuTextureUsageFlag_Sampled)
+        bind |= D3D11_BIND_SHADER_RESOURCE;
+    if (usage & PrGpuTextureUsageFlag_RenderTarget)
+        bind |= D3D11_BIND_RENDER_TARGET;
+    if (usage & PrGpuTextureUsageFlag_DepthStencil)
+        bind |= D3D11_BIND_DEPTH_STENCIL;
+    if (usage & PrGpuTextureUsageFlag_Storage)
+        bind |= D3D11_BIND_UNORDERED_ACCESS;
+    return bind;
+}
+
 PrStatus textureCreate(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuTexture* out) {
     D3d11Device* d = d3d11Of(device);
     DXGI_FORMAT format = resourceFormatOf(desc->format, desc->usage);
     if (format == DXGI_FORMAT_UNKNOWN)
         return PrStatus_NotSupported;
-    UINT bind = 0;
-    if (desc->usage & PrGpuTextureUsageFlag_Sampled)
-        bind |= D3D11_BIND_SHADER_RESOURCE;
-    if (desc->usage & PrGpuTextureUsageFlag_RenderTarget)
-        bind |= D3D11_BIND_RENDER_TARGET;
-    if (desc->usage & PrGpuTextureUsageFlag_DepthStencil)
-        bind |= D3D11_BIND_DEPTH_STENCIL;
-    if (desc->usage & PrGpuTextureUsageFlag_Storage)
-        bind |= D3D11_BIND_UNORDERED_ACCESS;
+    UINT bind = bindFlagsOf(desc->usage);
     ID3D11Resource* resource = nullptr;
     if (desc->kind == PrGpuTextureKind_3d) {
         D3D11_TEXTURE3D_DESC t{};
@@ -1144,29 +1191,66 @@ PrGpuTextureDesc textureDesc(const PrGpuDevice* device, PrGpuTexture texture) {
     return d3d11Of(device)->resources[texture.id].texture;
 }
 
-// Opens a texture that another API shares by its handle, as `desc` describes it, which is only sampled. The device
-// holds a reference to the texture until the texture, its views and its planes are freed.
+// Returns the description of a texture resource, as that of a 2D texture whose `ArraySize` is the depth of a 3D one,
+// and writes its kind to `kind`. The format is UNKNOWN for a resource that is neither.
+D3D11_TEXTURE2D_DESC describe(ID3D11Resource* resource, PrGpuTextureKind* kind) {
+    D3D11_TEXTURE2D_DESC td{};
+    D3D11_RESOURCE_DIMENSION dimension = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+    resource->GetType(&dimension);
+    if (dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+        static_cast<ID3D11Texture2D*>(resource)->GetDesc(&td);
+        *kind = td.ArraySize > 1 ? PrGpuTextureKind_2dArray : PrGpuTextureKind_2d;
+    } else if (dimension == D3D11_RESOURCE_DIMENSION_TEXTURE3D) {
+        D3D11_TEXTURE3D_DESC t{};
+        static_cast<ID3D11Texture3D*>(resource)->GetDesc(&t);
+        td.Width = t.Width;
+        td.Height = t.Height;
+        td.MipLevels = t.MipLevels;
+        td.ArraySize = t.Depth;
+        td.Format = t.Format;
+        td.SampleDesc.Count = 1;
+        td.BindFlags = t.BindFlags;
+        *kind = PrGpuTextureKind_3d;
+    }
+    return td;
+}
+
+// Adopts an application's ID3D11Resource, a texture that `desc` describes, or opens a texture that another API shares
+// by its handle, which is only sampled. The device holds a reference to the resource until the texture, its views and
+// its planes are freed.
 PrStatus textureAdopt(PrGpuDevice* device, const PrGpuNativeTexture* native, const PrGpuTextureDesc* desc,
         PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuTexture* out) {
     *out = PrGpuTexture{};
     D3d11Device* d = d3d11Of(device);
-    ID3D11Texture2D* texture = nullptr;
-    if (FAILED(d->device->OpenSharedResource1(static_cast<HANDLE>(native->win32Handle), IID_PPV_ARGS(&texture))))
-        return PrStatus_NotSupported;
-    D3D11_TEXTURE2D_DESC td{};
-    texture->GetDesc(&td);
+    bool shared = native->kind == PrGpuNativeTextureKind_Win32Handle;
+    ID3D11Resource* texture = nullptr;
+    if (!shared) {
+        texture = static_cast<ID3D11Resource*>(native->d3d11);
+        texture->AddRef();
+    } else {
+        HANDLE handle = static_cast<HANDLE>(native->win32Handle);
+        if (FAILED(d->device->OpenSharedResource1(handle, IID_PPV_ARGS(&texture))))
+            return PrStatus_NotSupported;
+    }
+    PrGpuTextureKind kind = PrGpuTextureKind_2d;
+    D3D11_TEXTURE2D_DESC td = describe(texture, &kind);
+    DXGI_FORMAT format = resourceFormatOf(desc->format, desc->usage);
     bool planar = prGpuFormatFamily(desc->format) == PrGpuFormatFamily_Planar;
-    bool described = desc->kind == PrGpuTextureKind_2d && td.Format == gpuDxgiFormat(desc->format) &&
-        td.ArraySize == 1 && desc->levels == td.MipLevels && desc->samples == td.SampleDesc.Count &&
-        desc->extent.width == td.Width && desc->extent.height == td.Height && desc->extent.depth == 1;
-    bool sampled = desc->usage == PrGpuTextureUsageFlag_Sampled && (td.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0;
-    if (!described || !sampled || (planar && (td.MipLevels != 1 || td.SampleDesc.Count != 1))) {
+    bool described = desc->kind == kind && format != DXGI_FORMAT_UNKNOWN && td.Format == format &&
+        desc->levels == td.MipLevels && desc->samples == td.SampleDesc.Count && desc->extent.width == td.Width &&
+        desc->extent.height == td.Height && desc->extent.depth == td.ArraySize;
+    UINT bind = bindFlagsOf(desc->usage);
+    bool usable = (td.BindFlags & bind) == bind;
+    if (shared || planar)
+        usable = usable && desc->usage == PrGpuTextureUsageFlag_Sampled && kind == PrGpuTextureKind_2d;
+    if (!described || !usable || (planar && (td.MipLevels != 1 || td.SampleDesc.Count != 1))) {
         texture->Release();
         return PrStatus_NotSupported;
     }
     PrGpuTextureDesc held = *desc;
     held.name = PrStringView{};
-    uint32_t id = addTexture(d, texture, held, td.Format, uint8_t(td.MipLevels), 1, 0, 0, 0);
+    uint32_t id = addTexture(d, texture, held, td.Format, uint8_t(td.MipLevels),
+        kind == PrGpuTextureKind_3d ? uint16_t(1) : uint16_t(td.ArraySize), 0, 0, 0);
     if (id == 0) {
         texture->Release();
         return PrStatus_Limit;
@@ -1193,6 +1277,19 @@ PrStatus textureAdopt(PrGpuDevice* device, const PrGpuNativeTexture* native, con
 // A planar texture's plane is the id of the texture over it.
 PrGpuTexture texturePlane(const PrGpuDevice* device, PrGpuTexture texture, uint32_t plane) {
     return PrGpuTexture{d3d11Of(device)->resources[texture.id].planes[plane]};
+}
+
+// The device's own native objects.
+PrGpuNativeDevice deviceNative(const PrGpuDevice* device) {
+    const D3d11Device* d = d3d11Of(device);
+    PrGpuNativeD3d11Device native{.device = d->device, .context = d->context};
+    return PrGpuNativeDevice{.kind = PrGpuNativeDeviceKind_D3d11, .d3d11 = native};
+}
+
+// A texture's native object is its ID3D11Resource, which a view shares with its texture.
+bool textureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTextureKind, PrGpuNativeTexture* out) {
+    out->d3d11 = d3d11Of(device)->resources[texture.id].resource;
+    return true;
 }
 
 // Direct3D 11 has no bindless, so no handle reaches a texture.
@@ -1244,7 +1341,7 @@ uint32_t planeRows(const D3d11Resource& r) {
 }
 
 // Writes texels into a plane of a planar resource. Direct3D 11 updates such a resource only whole, so the write goes
-// through a staging copy of it. The caller holds the context mutex.
+// through a staging copy of it. The caller holds the context lock.
 void writePlane(D3d11Device* d, const D3d11Resource& r, const PrGpuTextureRegion* region, const uint8_t* data,
         uint32_t rowBytes) {
     ID3D11Texture2D* staging = planarStaging(d, r, D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE);
@@ -1266,7 +1363,7 @@ void writePlane(D3d11Device* d, const D3d11Resource& r, const PrGpuTextureRegion
 }
 
 // Writes texels into a texture through the immediate context, which orders the write before the work submitted after
-// it. A region of a planar texture is in the texture over its plane. The caller holds the context mutex.
+// it. A region of a planar texture is in the texture over its plane. The caller holds the context lock.
 void writeTexels(D3d11Device* d, const D3d11Resource& texture, const PrGpuTextureRegion* region, const uint8_t* data,
         uint32_t rowBytes, uint32_t layerBytes) {
     bool planar = prGpuFormatFamily(texture.texture.format) == PrGpuFormatFamily_Planar;
@@ -1290,9 +1387,9 @@ void writeTexels(D3d11Device* d, const D3d11Resource& texture, const PrGpuTextur
 void textureUpload(PrGpuDevice* device, PrGpuTexture texture, const PrGpuTextureRegion* region, const void* data,
         uint32_t rowBytes, uint32_t layerBytes) {
     D3d11Device* d = d3d11Of(device);
-    prMutexLock(&d->contextMutex);
+    d->contextLock->Enter();
     writeTexels(d, d->resources[texture.id], region, static_cast<const uint8_t*>(data), rowBytes, layerBytes);
-    prMutexUnlock(&d->contextMutex);
+    d->contextLock->Leave();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1809,7 +1906,7 @@ void commandsGlobalBarrier(PrGpuCommands* commands, PrGpuAccessFlags, PrGpuAcces
     gpuSharedCheckOutsidePass(commands);
 }
 
-// The device hands out no native objects, so nothing else changes its state.
+// The device records into no command buffer or pass of an application's, so nothing else changes its state.
 PrGpuNativeStateFlags nativeStateSync(PrGpuCommands*) {
     return 0;
 }
@@ -2353,7 +2450,7 @@ void replayPushGroup(D3d11Replay& r, const uint8_t* name, uint32_t size) {
     prMemoryFree(wide);
 }
 
-// Replays a command buffer's recording on the immediate context. The caller holds the context mutex.
+// Replays a command buffer's recording on the immediate context. The caller holds the context lock.
 void replay(D3d11Replay& r) {
     D3d11Device* d = r.d;
     ID3D11DeviceContext4* context = d->context;
@@ -2535,7 +2632,7 @@ void replay(D3d11Replay& r) {
 }
 
 // Writes the debug layer's errors and warnings to the standard error, and counts the errors as the device's validation
-// errors. The caller holds the context mutex.
+// errors. The caller holds the context lock.
 void reportMessages(D3d11Device* d) {
     if (d->messages == nullptr)
         return;
@@ -2560,9 +2657,9 @@ void reportMessages(D3d11Device* d) {
 // before it counts the errors.
 uint32_t validationErrors(PrGpuDevice* device) {
     D3d11Device* d = static_cast<D3d11Device*>(device);
-    prMutexLock(&d->contextMutex);
+    d->contextLock->Enter();
     reportMessages(d);
-    prMutexUnlock(&d->contextMutex);
+    d->contextLock->Leave();
     return d->validationErrors.load();
 }
 
@@ -2575,7 +2672,7 @@ PrGpuFence endCommands(PrGpuCommands* commands, PrGpuOutcome outcome) {
     D3d11Replay r{};
     r.d = d;
     r.c = c;
-    prMutexLock(&d->contextMutex);
+    d->contextLock->Enter();
     ID3D11DeviceContext4* context = d->context;
     D3d11Clock clock{};
     if ((d->info.features & PrGpuFeatureFlag_Timestamps) != 0 && outcome == PrGpuOutcome_Done) {
@@ -2596,6 +2693,8 @@ PrGpuFence endCommands(PrGpuCommands* commands, PrGpuOutcome outcome) {
         }
     }
     if (!d->lost.load() && outcome == PrGpuOutcome_Done) {
+        // An application may have left its own state bound.
+        context->ClearState();
         if (clock.disjoint != nullptr) {
             context->Begin(clock.disjoint);
             context->End(clock.start);
@@ -2642,7 +2741,7 @@ PrGpuFence endCommands(PrGpuCommands* commands, PrGpuOutcome outcome) {
     }
     context->Flush();
     reportMessages(d);
-    prMutexUnlock(&d->contextMutex);
+    d->contextLock->Leave();
     D3d11Submission s{.fence = fence, .clock = clock, .outcome = outcome};
     s.doneCount = c->dones.count;
     if (s.doneCount != 0) {
@@ -2716,10 +2815,10 @@ void releaseBuffers(GpuDxgiSwapChain* swapChain) {
         freeResource(d, sc->buffer);
     prMutexUnlock(&d->mutex);
     sc->buffer = 0;
-    prMutexLock(&d->contextMutex);
+    d->contextLock->Enter();
     d->context->ClearState();
     d->context->Flush();
-    prMutexUnlock(&d->contextMutex);
+    d->contextLock->Leave();
 }
 
 // Direct3D 11 shows the buffer to draw into as buffer 0.
@@ -2733,19 +2832,27 @@ void swapChainPresent(GpuDxgiSwapChain* swapChain, PrGpuCommands* commands) {
     commandsOf(commands)->presents.push(static_cast<D3d11SwapChain*>(swapChain));
 }
 
+void lockContext(GpuDxgiSwapChain* swapChain) {
+    d3d11Of(swapChain->device)->contextLock->Enter();
+}
+
+void unlockContext(GpuDxgiSwapChain* swapChain) {
+    d3d11Of(swapChain->device)->contextLock->Leave();
+}
+
 constexpr GpuDxgiSwapChainFunctions kSwapChainFunctions = {
     .takeBuffersFn = takeBuffers,
     .releaseBuffersFn = releaseBuffers,
+    .lockContextFn = lockContext,
+    .unlockContextFn = unlockContext,
     .frameFn = swapChainFrame,
     .presentFn = swapChainPresent,
 };
 
-// DXGI's resize of the buffers uses the immediate context, which replays guard with the context mutex.
 PrStatus swapChainCreate(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
         PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out) {
     D3d11Device* d = d3d11Of(device);
     D3d11SwapChain* sc = allocZeroed<D3d11SwapChain>();
-    sc->resizeMutex = &d->contextMutex;
     PrStatus status = gpuDxgiSwapChainCreate(sc, device, d->factory, d->device, d->adapter, &kSwapChainFunctions, surface,
         desc);
     if (status == PrStatus_Ok)
@@ -2870,7 +2977,10 @@ PrStatus initializeDevice(GpuSharedDevice* device) {
         context->QueryInterface(IID_PPV_ARGS(&d->context));
         context->Release();
     }
-    if (d->context == nullptr || FAILED(d->device->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&d->fence))))
+    if (d->context == nullptr || FAILED(d->context->QueryInterface(IID_PPV_ARGS(&d->contextLock))))
+        return PrStatus_NotSupported;
+    d->contextLock->SetMultithreadProtected(TRUE);
+    if (FAILED(d->device->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&d->fence))))
         return PrStatus_NotSupported;
     d->context->QueryInterface(IID_PPV_ARGS(&d->annotation));
     if (d->options.validation && SUCCEEDED(d->device->QueryInterface(IID_PPV_ARGS(&d->messages))))
@@ -2918,7 +3028,6 @@ PrGpuDevice* prGpuD3d11Create(const PrGpuD3d11Options* PR_NULLABLE options) {
     gpuSharedDeviceInit(d);
     d->options = options != nullptr ? *options : prGpuD3d11OptionsDefault();
     prMutexInit(&d->mutex);
-    prMutexInit(&d->contextMutex);
     prMutexInit(&d->doneMutex);
     prConditionInit(&d->doneSignal);
     prConditionInit(&d->pendingSignal);
@@ -2956,7 +3065,13 @@ PrGpuDevice* prGpuD3d11Create(const PrGpuD3d11Options* PR_NULLABLE options) {
     d->textureUploadFn = textureUpload;
     d->textureAdoptFn = textureAdopt;
     d->texturePlaneFn = texturePlane;
-    d->adoptedTextures = 1u << PrGpuNativeTextureKind_Win32Handle;
+    d->nativeFn = deviceNative;
+    d->textureNativeFn = textureNative;
+    d->nativeTextures = 1u << PrGpuNativeTextureKind_D3d11;
+    d->bufferNativeFn = bufferNative;
+    d->bufferAdoptFn = bufferAdopt;
+    d->nativeBuffers = 1u << PrGpuNativeBufferKind_D3d11;
+    d->adoptedTextures = 1u << PrGpuNativeTextureKind_D3d11 | 1u << PrGpuNativeTextureKind_Win32Handle;
     d->samplerCreate = samplerCreate;
     d->shaderLibraryCreateFn = shaderLibraryCreate;
     d->graphicsPipelineCreateFn = graphicsPipelineCreate;
