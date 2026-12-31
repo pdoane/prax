@@ -26,7 +26,7 @@
 
 // The page's side of the backend (gpu_webgpu.js). Every id is the device's index of the object, and zero is none.
 extern "C" bool prGpuWebgpuWaits();
-extern "C" bool prGpuWebgpuRequest(void* device, bool wait);
+extern "C" bool prGpuWebgpuRequest(void* device, bool lowPower, bool wait);
 extern "C" void prGpuWebgpuWait(uint32_t device);
 extern "C" void prGpuWebgpuRelease(uint32_t device);
 extern "C" void prGpuWebgpuSimulateLoss(uint32_t device);
@@ -325,6 +325,7 @@ struct WebgpuPass;
 
 struct WebgpuDevice : GpuSharedDevice {
     uint32_t page;                      // the page's id of the GPUDevice, or zero before it is ready
+    bool lowPower;                      // the page's device is asked for on a GPU of low power (PrGpuPreference)
     bool waits;                         // the program suspends to wait for the page (prGpuWebgpuWaits)
     bool lost;
     WebgpuFeatures webgpuFeatures;
@@ -446,7 +447,7 @@ void retire(WebgpuDevice* d, uint32_t id, bool pipeline = false) {
 // Requests the page's device and waits for it, in a program that suspends.
 PrStatus initialize(GpuSharedDevice* device) {
     WebgpuDevice* d = static_cast<WebgpuDevice*>(device);
-    if (!prGpuWebgpuRequest(d, true))
+    if (!prGpuWebgpuRequest(d, d->lowPower, true))
         return PrStatus_NotSupported;
     return d->page != 0 ? PrStatus_Ok : PrStatus_NotSupported;
 }
@@ -1489,6 +1490,7 @@ PrGpuDevice* prGpuWebgpuCreate(const PrGpuDeviceOptions* PR_NULLABLE options) {
     PrGpuDeviceOptions o = options != nullptr ? *options : prGpuDeviceOptionsDefault();
     WebgpuDevice* d = allocZeroed<WebgpuDevice>();
     gpuSharedDeviceInit(d);
+    d->lowPower = o.preference == PrGpuPreference_LowPower;
     d->removed = removed;
     d->destroy = destroyDevice;
     d->simulateLossFn = simulateLoss;
@@ -1540,10 +1542,10 @@ PrGpuDevice* prGpuWebgpuCreate(const PrGpuDeviceOptions* PR_NULLABLE options) {
     d->waits = prGpuWebgpuWaits();
     if (d->waits) {
         d->initialize = initialize;
-        gpuSharedDeviceStart(d, o.pool, o.ready, o.readyContext);
+        gpuSharedDeviceStart(d, o.withheldFeatures, o.pool, o.ready, o.readyContext);
     } else {
-        gpuSharedDeviceStartLater(d, o.ready, o.readyContext);
-        if (!prGpuWebgpuRequest(d, false))
+        gpuSharedDeviceStartLater(d, o.withheldFeatures, o.ready, o.readyContext);
+        if (!prGpuWebgpuRequest(d, d->lowPower, false))
             gpuSharedDeviceFinish(d, PrStatus_NotSupported);
     }
     return d;

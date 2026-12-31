@@ -1,7 +1,8 @@
 // The Vulkan GPU backend.
 //
-// The backend requires Vulkan 1.3 with dynamic rendering, synchronization2, timeline semaphores, descriptor indexing,
-// demote-to-helper-invocation, mutable descriptors and push descriptors.
+// The backend requires Vulkan 1.3 with dynamic rendering, synchronization2, timeline semaphores and
+// demote-to-helper-invocation. A device has PrGpuFeatureFlag_Bindless where the adapter also has descriptor indexing
+// and mutable descriptors. Slots are bound as push descriptors, or with descriptor sets on an adapter without them.
 //
 // A pipeline that reads its render target uses dynamic rendering local read if the device supports it. Otherwise the
 // pipeline samples a copy of the target. The backend makes the copy before each draw that uses such a pipeline, which
@@ -20,15 +21,15 @@
 // Shaders reach resources through a single pipeline layout, which the shader libraries are compiled for:
 //
 // - Set 0 is empty.
-// - Set 1 holds push descriptors. Binding 0 is the uniform buffer of a draw or dispatch. Binding 1 is the input
-//   attachment through which the fragment stage reads its target, on devices with local read; only those devices
-//   support target reads (PrGpuFeatureFlag_TargetReads). The resource slots follow, visible to every stage: four
-//   Buffer slots from binding 2 and four RwBuffer slots from binding 6, as storage buffers; eight Texture slots from
-//   binding 10, each a sampled image followed by its sampler; and four RwTexture slots from binding 26, as storage
-//   images.
-// - Set 2 is the bindless set. Binding 0 is an array of samplers, and binding 2 is an array of mutable descriptors
-//   that holds every buffer and image, which may be updated after the set is bound. A handle is an index into one of
-//   these arrays.
+// - Set 1 holds the slots, as push descriptors where the device has them. Binding 0 is the uniform buffer of a draw or
+//   dispatch. Binding 1 is the input attachment through which the fragment stage reads its target, on devices with
+//   local read; only those devices support target reads (PrGpuFeatureFlag_TargetReads). The resource slots follow,
+//   visible to every stage: four Buffer slots from binding 2 and four RwBuffer slots from binding 6, as storage
+//   buffers; eight Texture slots from binding 10, each a sampled image followed by its sampler; and four RwTexture
+//   slots from binding 26, as storage images.
+// - Set 2 is the bindless set, or empty on a device without PrGpuFeatureFlag_Bindless. Binding 0 is an array of
+//   samplers, and binding 2 is an array of mutable descriptors that holds every buffer and image, which may be updated
+//   after the set is bound. A handle is an index into one of these arrays.
 // - Push constants are kPrGpuMaxPushBytes at offset zero, readable by every stage.
 //
 // An SDR swap chain holds Bgra8 in sRGB. An HDR or wide-gamut swap chain holds linear scRGB (Rgba16F in SrgbLinear) if
@@ -58,6 +59,7 @@
 
 #include "pr/base.h"
 #include "pr/gpu.h"
+#include "pr/string_view.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -68,10 +70,9 @@ extern "C" {
 // Allocates and frees device memory for the backend's buffers and textures: `size` bytes aligned to `alignment`, of a
 // device-local memory type in `memoryTypeBits`, as a VkMemoryRequirements gives them. The allocation returns its
 // VkDeviceMemory and the offset of the bytes within it, and false if no memory is left. The functions are called from
-// any thread. On a device with the bufferDeviceAddress feature, which PrGpuFeatureFlag_RayQuery needs, the memory is
-// allocated with VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, since acceleration structure builds read buffers by their
-// addresses. The memory that the application's processor maps, for uploads, the stream and readback, the backend
-// allocates itself.
+// any thread. On a device with PrGpuFeatureFlag_RayQuery, the memory is allocated with
+// VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, since acceleration structure builds read buffers by their addresses. The
+// memory that the application's processor maps, for uploads, the stream and readback, the backend allocates itself.
 typedef bool (*PrGpuVulkanAllocateFn)(void* PR_NULLABLE context, uint64_t size, uint64_t alignment,
     uint32_t memoryTypeBits, uint64_t* memory, uint64_t* offset);
 typedef void (*PrGpuVulkanFreeFn)(void* PR_NULLABLE context, uint64_t memory, uint64_t offset);
@@ -102,7 +103,7 @@ typedef struct PrGpuVulkanOptions {
     // prGpuVulkanDeviceExtensions and prGpuVulkanDeviceFeatures. The backend uses the optional features among them,
     // such as dynamic rendering local read (PrGpuFeatureFlag_TargetReads) and ray queries (PrGpuFeatureFlag_RayQuery),
     // and reads them before prGpuVulkanCreate returns.
-    const char* PR_NONNULL const* PR_NULLABLE extensions;
+    const PrStringView* PR_NULLABLE extensions;
     uint32_t extensionCount;
     const void* PR_NULLABLE features;
 
@@ -114,17 +115,25 @@ typedef struct PrGpuVulkanOptions {
     void* PR_NULLABLE memoryContext;
 
     // Picks an adapter for a device that the backend creates, by the order in which the system lists them. -1 picks the
-    // first discrete adapter.
+    // first of the kind that `preference` asks for, discrete for high performance and integrated for low power, or the
+    // first that has what the backend needs if none is.
     int32_t adapter;
+    PrGpuPreference preference;
 
     // Enables the validation layer on an instance that the backend creates, and writes its messages to the standard
     // error. The layer must be installed, as the Vulkan SDK installs it. Without it, the instance is created without
     // the layer.
     bool validation;
 
-    // Creates a device without PrGpuFeatureFlag_Bindless, which refuses a pipeline whose entry point reaches a resource
-    // by handle. The device still writes its descriptors into the bindless set, which its shaders do not read.
-    bool slotsOnly;
+    // The features that the device goes without (PrGpuDeviceOptions).
+    PrGpuFeatureFlags withheldFeatures;
+
+    // Device extensions, by their names, that a device which the backend creates takes its adapter to lack. They say of
+    // Vulkan's own parts what `withheldFeatures` says of the interface's, such as VK_KHR_push_descriptor, without which
+    // the backend binds slots with descriptor sets. The environment variable PR_VULKAN_WITHHELD_EXTENSIONS adds more,
+    // separated by commas. Both are read before prGpuVulkanCreate returns.
+    const PrStringView* PR_NULLABLE withheldExtensions;
+    uint32_t withheldExtensionCount;
 
     // The device's creation runs on `pool`, or during the call if it is null. `ready` is called once the creation is
     // done (PrGpuDeviceOptions).
@@ -157,10 +166,11 @@ typedef struct PrGpuVulkanMemoryInfo {
 PrGpuVulkanMemoryInfo prGpuVulkanMemoryInfo(const PrGpuDevice* device);
 
 // Returns the device extensions that an application enables on a device that it creates for the backend, and a chain of
-// Vulkan feature structures, starting with a VkPhysicalDeviceFeatures2, to pass to vkCreateDevice. The strings and the
-// chain live as long as the process. An application that enables more extensions and features, such as those of the
-// backend's optional features, adds them to copies (PrGpuVulkanOptions::extensions).
-uint32_t prGpuVulkanDeviceExtensions(const char* PR_NONNULL const* PR_NULLABLE* PR_NONNULL out);
+// Vulkan feature structures, starting with a VkPhysicalDeviceFeatures2, to pass to vkCreateDevice. The names and the
+// chain live as long as the process, and a null character follows each name, as Vulkan needs. An application that
+// enables more extensions and features, such as those of the backend's optional features, adds them to copies
+// (PrGpuVulkanOptions::extensions).
+uint32_t prGpuVulkanDeviceExtensions(const PrStringView* PR_NULLABLE* PR_NONNULL out);
 const void* prGpuVulkanDeviceFeatures(void);
 
 // Returns the VkImageLayout that a texture has in `access`, for an application that moves its own images into the

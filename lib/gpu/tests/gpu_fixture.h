@@ -45,16 +45,16 @@ struct FixtureDevice {
     }
 };
 
-// Returns the shared device of `backend`, of slots only if `slotsOnly` is set, which the first call makes and the end
-// of the run destroys (atTestRunEnd). Its device is null if the backend has no such device, or the device does not run
-// the test shaders.
-inline FixtureDevice& fixtureDevice(PrGpuBackend backend, bool slotsOnly) {
+// Returns the shared device of `backend`, without PrGpuFeatureFlag_Bindless if `withoutBindless` is set, which the
+// first call makes and the end of the run destroys (atTestRunEnd). Its device is null if the backend has no such
+// device, or the device does not run the test shaders.
+inline FixtureDevice& fixtureDevice(PrGpuBackend backend, bool withoutBindless) {
     static FixtureDevice shared[PrGpuBackend_Count][2];
-    FixtureDevice& tier = shared[backend][slotsOnly ? 1 : 0];
+    FixtureDevice& tier = shared[backend][withoutBindless ? 1 : 0];
     if (tier.made)
         return tier;
     tier.made = true;
-    PrGpuDeviceOptions options{.validation = true, .slotsOnly = slotsOnly};
+    PrGpuDeviceOptions options{.validation = true, .withheldFeatures = withoutBindless ? PrGpuFeatureFlag_Bindless : 0u};
     if (gpuDeviceCreate(backend, &options, &tier.device) != PrStatus_Ok)
         return tier;
     PrGpuShaderLibrary* library = nullptr;
@@ -78,13 +78,13 @@ struct Fixture {
     PrGpuDevice* device = nullptr;
     PrGpuShaderLibrary* library = nullptr;
     bool bindless = false;          // the device has PrGpuFeatureFlag_Bindless
-    bool slotsOnly = false;
+    bool withoutBindless = false;
     uint32_t errors = 0;            // the validation errors that the device had reported before the case
 
     // A device that runs no shaders, such as a memory device, has no fixture, because the tests draw and dispatch. So
     // has a backend that has no device of slots only.
-    Fixture(PrGpuBackend backend, bool slotsOnly) : backend(backend), slotsOnly(slotsOnly) {
-        PrGpuDevice* shared = fixtureDevice(backend, slotsOnly).device;
+    Fixture(PrGpuBackend backend, bool withoutBindless) : backend(backend), withoutBindless(withoutBindless) {
+        PrGpuDevice* shared = fixtureDevice(backend, withoutBindless).device;
         if (shared == nullptr)
             return;
         device = shared;
@@ -101,7 +101,7 @@ struct Fixture {
         CHECK(prGpuDeviceValidationErrors(device) == errors);
         prGpuShaderLibraryDestroy(library);
         if (prGpuDeviceIsLost(device))
-            fixtureDevice(backend, slotsOnly).reset();
+            fixtureDevice(backend, withoutBindless).reset();
     }
 
     PrGpuTexture target(PrUVec2 extent, PrGpuFormat format = PrGpuFormat_Rgba8) {
@@ -200,17 +200,17 @@ inline bool near(const uint8_t* t, uint8_t r, uint8_t g, uint8_t b, uint8_t a, i
 // backend alone.
 template <typename Test>
 void onEachBackend(Test test) {
-    const bool slotModes[] = {false, true};
+    const bool modes[] = {false, true};
     for (PrGpuBackend backend = PrGpuBackend_Default + 1; backend < PrGpuBackend_Count; ++backend) {
         if (!gpuTests() && backend != PrGpuBackend_Memory)
             continue;
-        for (bool slotsOnly : slotModes) {
-            Fixture f(backend, slotsOnly);
+        for (bool withoutBindless : modes) {
+            Fixture f(backend, withoutBindless);
             if (f.device == nullptr)
                 continue;
             PrStringView name = prBackendName(prGpuSelectInterface(), backend);
             CAPTURE(name);
-            CAPTURE(slotsOnly);
+            CAPTURE(withoutBindless);
             test(f);
         }
     }

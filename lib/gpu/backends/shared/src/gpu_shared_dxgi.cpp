@@ -389,10 +389,11 @@ DXGI_FORMAT gpuDxgiStorageFormat(PrGpuFormat format) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Adapters
 
-IDXGIAdapter1* PR_NULLABLE gpuDxgiNextAdapter(IDXGIFactory6* factory, UINT* index) {
+IDXGIAdapter1* PR_NULLABLE gpuDxgiNextAdapter(IDXGIFactory6* factory, PrGpuPreference preference, UINT* index) {
+    bool lowPower = preference == PrGpuPreference_LowPower;
+    DXGI_GPU_PREFERENCE order = lowPower ? DXGI_GPU_PREFERENCE_MINIMUM_POWER : DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE;
     IDXGIAdapter1* adapter = nullptr;
-    while (factory->EnumAdapterByGpuPreference(*index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) !=
-            DXGI_ERROR_NOT_FOUND) {
+    while (factory->EnumAdapterByGpuPreference(*index, order, IID_PPV_ARGS(&adapter)) != DXGI_ERROR_NOT_FOUND) {
         ++*index;
         DXGI_ADAPTER_DESC1 desc{};
         if (adapter != nullptr && SUCCEEDED(adapter->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0)

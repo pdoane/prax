@@ -1,9 +1,9 @@
 // The Metal GPU backend on Metal 4, which is kept for experiments. The default Metal backend is pr/gpu_metal.h.
 //
 // One argument table per command buffer serves every encoder. Metal 4 has no setBytes, so the table points at push data
-// and uniforms in the stream. Metal snapshots the table at each draw and dispatch. A device created `slotsOnly` has no
-// bindless: its pipelines may not read the heaps, which their reflection shows. It keeps the residency set, because
-// Metal 4's encoders make nothing resident.
+// and uniforms in the stream. Metal snapshots the table at each draw and dispatch. A device created without
+// PrGpuFeatureFlag_Bindless has no bindless: its pipelines may not read the heaps, which their reflection shows. It
+// keeps the residency set, because Metal 4's encoders make nothing resident.
 //
 // Metal 4 orders nothing by itself. A barrier is a producer barrier on the command buffer's last encoder, which holds
 // the stages that it names of every later encoder in the queue until those stages of every encoder before are done. So
@@ -931,7 +931,7 @@ PrStatus initializeDevice(GpuSharedDevice* device) {
             return PrStatus_NotSupported;
         }
         GpuMetalDeviceFlags flags = GpuMetalDeviceFlag_Residency;
-        if (!o.slotsOnly)
+        if ((o.withheldFeatures & PrGpuFeatureFlag_Bindless) == 0)
             flags |= GpuMetalDeviceFlag_Bindless;
         gpuMetalDeviceOpen(d, metal, flags);
         d->feedback = dispatch_queue_create("lib/gpu feedback", DISPATCH_QUEUE_SERIAL);
@@ -980,6 +980,6 @@ PrGpuDevice* prGpuMetal4Create(const PrGpuMetal4Options* PR_NULLABLE options) {
     d->nativeTargets = 1u << PrGpuNativeTargetKind_Metal4;
     d->nativeTextures = 1u << PrGpuNativeTextureKind_Metal4;
     d->adoptedTextures = 1u << PrGpuNativeTextureKind_Metal4 | 1u << PrGpuNativeTextureKind_IoSurface;
-    gpuSharedDeviceStart(d, d->options.pool, d->options.ready, d->options.readyContext);
+    gpuSharedDeviceStart(d, d->options.withheldFeatures, d->options.pool, d->options.ready, d->options.readyContext);
     return d;
 }

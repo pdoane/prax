@@ -28,9 +28,28 @@ namespace {
 // The alignment of an upload within its staging block, which a copy into a texture of any format accepts.
 constexpr uint64_t kUploadAlignment = 16;
 
-// Writes the descriptor of a view into `slot`: a storage image, which is in the general layout, or a sampled image, in
-// the read-only layout unless its image is `shared` (VulkanImage::shared).
+// Writes the descriptor of a sampler into `slot` of the bindless set, if the device has one.
+void writeSampler(VulkanDevice* d, uint32_t slot, VkSampler sampler) {
+    if (d->set == VK_NULL_HANDLE)
+        return;
+    VkDescriptorImageInfo image{};
+    image.sampler = sampler;
+    VkWriteDescriptorSet write{};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = d->set;
+    write.dstBinding = VulkanBinding_Samplers;
+    write.dstArrayElement = slot;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    write.pImageInfo = &image;
+    d->vk.UpdateDescriptorSets(d->device, 1, &write, 0, nullptr);
+}
+
+// Writes the descriptor of a view into `slot` of the bindless set, if the device has one: a storage image, which is in
+// the general layout, or a sampled image, in the read-only layout unless its image is `shared` (VulkanImage::shared).
 void writeImage(VulkanDevice* d, uint32_t slot, VkImageView view, bool storage, bool shared) {
+    if (d->set == VK_NULL_HANDLE)
+        return;
     VkDescriptorImageInfo image{};
     image.imageView = view;
     image.imageLayout = storage || shared ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
@@ -820,17 +839,7 @@ PrStatus samplerCreate(PrGpuDevice* device, const PrGpuSamplerDesc* desc, PrGpuS
         return PrStatus_Limit;
     }
     d->samplers[slot] = sampler;
-    VkDescriptorImageInfo image{};
-    image.sampler = sampler.sampler;
-    VkWriteDescriptorSet write{};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = d->set;
-    write.dstBinding = VulkanBinding_Samplers;
-    write.dstArrayElement = slot;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-    write.pImageInfo = &image;
-    d->vk.UpdateDescriptorSets(d->device, 1, &write, 0, nullptr);
+    writeSampler(d, slot, sampler.sampler);
     prMutexUnlock(&d->mutex);
     *out = PrGpuSampler{slot};
     return PrStatus_Ok;
@@ -1150,6 +1159,8 @@ uint32_t vulkanSlotTake(VulkanDevice* d) {
 }
 
 void vulkanSlotWriteBuffer(VulkanDevice* d, uint32_t slot, VkBuffer buffer) {
+    if (d->set == VK_NULL_HANDLE)
+        return;
     VkDescriptorBufferInfo info{};
     info.buffer = buffer;
     info.range = VK_WHOLE_SIZE;

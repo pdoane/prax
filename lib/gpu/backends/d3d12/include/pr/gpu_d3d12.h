@@ -31,12 +31,14 @@ extern "C" {
 
 // The D3D12 objects that a device is created over.
 typedef struct PrGpuD3d12Options {
-    void* PR_NULLABLE device;   // the application's ID3D12Device; null for one on the system's high-performance adapter
+    void* PR_NULLABLE device;   // the application's ID3D12Device; null for one that the backend creates
     void* PR_NULLABLE queue;    // the application's direct ID3D12CommandQueue on the device; null to create one
 
-    // Picks an adapter for a device that the backend creates, by its index in the system's order of performance. -1
+    // Picks an adapter for a device that the backend creates, by its index in the system's order of `preference`. -1
     // picks the first that has what the backend needs.
     int32_t adapter;
+    PrGpuPreference preference;
+    PrGpuFeatureFlags withheldFeatures;     // the features that the device goes without (PrGpuDeviceOptions)
 
     // Turns on the debug layer for a device that the backend creates, and writes the layer's errors and warnings to the
     // standard error. The layer must be installed, as Windows' Graphics Tools install it. Without it the device is

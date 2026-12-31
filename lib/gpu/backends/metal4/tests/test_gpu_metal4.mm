@@ -44,10 +44,10 @@ struct Fixture {
     PrGpuDevice* device = nullptr;
     PrGpuShaderLibrary* library = nullptr;
 
-    explicit Fixture(bool slotsOnly = false) {
+    explicit Fixture(bool withoutBindless = false) {
         PrGpuMetal4Options options = prGpuMetal4OptionsDefault();
         options.validation = true;
-        options.slotsOnly = slotsOnly;
+        options.withheldFeatures = withoutBindless ? PrGpuFeatureFlag_Bindless : 0u;
         // Without a pool, the device's creation is done when the constructor returns.
         device = prGpuMetal4Create(&options);
         PrStatus status = prGpuDeviceLostStatus(device);

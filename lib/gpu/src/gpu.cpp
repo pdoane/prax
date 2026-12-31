@@ -617,6 +617,9 @@ bool prGpuDeviceSupportsFormat(const PrGpuDevice* device, PrGpuFormat format, Pr
     // A planar texture is only sampled.
     if (prGpuFormatFamily(format) == PrGpuFormatFamily_Planar && usage != PrGpuTextureUsageFlag_Sampled)
         return false;
+    PrGpuFeatureFlags family = prGpuFormatFamilyFeature(prGpuFormatFamily(format));
+    if ((device->infoFn(device).features & family) != family)
+        return false;
     // A swizzled format is its stored format, sampled, on a device that places the channels.
     if (prGpuFormatSwizzle(format) != PrGpuSwizzle_None) {
         if ((device->infoFn(device).features & PrGpuFeatureFlag_TextureSwizzle) == 0 ||
@@ -654,8 +657,10 @@ PrStatus prGpuTextureCreate(PrGpuDevice* device, const PrGpuTextureDesc* desc, P
     if (desc->extent.width % block.width != 0 || desc->extent.height % block.height != 0)
         return PrStatus_NotSupported;
     // A backend places the channels of a swizzled format only if the device supports the format. The same holds for a
-    // view of a texture through its other sRGB form.
+    // view of a texture through its other sRGB form, and for a family of compressed formats, which a device may
+    // withhold.
     bool checked = prGpuFormatSwizzle(desc->format) != PrGpuSwizzle_None ||
+        prGpuFormatFamilyFeature(prGpuFormatFamily(desc->format)) != 0 ||
         (desc->usage & PrGpuTextureUsageFlag_SrgbViews) != 0;
     if (checked && !prGpuDeviceSupportsFormat(device, desc->format, desc->usage))
         return PrStatus_NotSupported;

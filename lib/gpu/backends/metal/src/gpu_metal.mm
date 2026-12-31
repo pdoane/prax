@@ -2,8 +2,8 @@
 // 4.
 //
 // Every encoder binds the heaps, the command buffer's latest root data and its slots, since Metal 3's bindings end with
-// their encoder. Metal snapshots them at each draw and dispatch. A device without Metal 3, or one created `slotsOnly`,
-// has no bindless: its pipelines may not read the heaps, which their reflection shows.
+// their encoder. Metal snapshots them at each draw and dispatch. A device without Metal 3, or one created with it
+// withheld, has no bindless: its pipelines may not read the heaps, which their reflection shows.
 //
 // Metal 3 orders nothing between encoders that use untracked resources, so the device orders them with a chain of
 // fences on the queue. Metal evaluates a fence in the order that command buffers are committed, so a wait pairs with
@@ -974,7 +974,7 @@ PrStatus initializeDevice(GpuSharedDevice* device) {
         // without residency sets has no bindless.
         GpuMetalDeviceFlags flags = 0;
         if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, visionOS 2.0, *)) {
-            if ([metal supportsFamily:MTLGPUFamilyMetal3] && !o.slotsOnly)
+            if ([metal supportsFamily:MTLGPUFamilyMetal3] && (o.withheldFeatures & PrGpuFeatureFlag_Bindless) == 0)
                 flags = GpuMetalDeviceFlag_Bindless | GpuMetalDeviceFlag_Residency;
         }
         gpuMetalDeviceOpen(d, metal, flags);
@@ -1032,6 +1032,6 @@ PrGpuDevice* prGpuMetalCreate(const PrGpuMetalOptions* PR_NULLABLE options) {
     d->nativeTargets = 1u << PrGpuNativeTargetKind_Metal;
     d->nativeTextures = 1u << PrGpuNativeTextureKind_Metal;
     d->adoptedTextures = 1u << PrGpuNativeTextureKind_Metal | 1u << PrGpuNativeTextureKind_IoSurface;
-    gpuSharedDeviceStart(d, d->options.pool, d->options.ready, d->options.readyContext);
+    gpuSharedDeviceStart(d, d->options.withheldFeatures, d->options.pool, d->options.ready, d->options.readyContext);
     return d;
 }

@@ -2767,13 +2767,13 @@ bool hasFeatures(ID3D11Device5* device) {
         SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &options3, sizeof(options3)));
 }
 
-// Creates a device on the first hardware adapter, in order of performance, that has what the backend needs, with the
-// debug layer if `validation` and the layer is installed, and writes the adapter's LUID to `luid`. Returns null if no
-// adapter has it.
-ID3D11Device5* PR_NULLABLE createDevice(IDXGIFactory6* factory, bool validation, LUID* luid) {
+// Creates a device on the first hardware adapter, in the order of `preference`, that has what the backend needs, with
+// the debug layer if `validation` and the layer is installed, and writes the adapter's LUID to `luid`. Returns null if
+// no adapter has it.
+ID3D11Device5* PR_NULLABLE createDevice(IDXGIFactory6* factory, PrGpuPreference preference, bool validation, LUID* luid) {
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
     UINT index = 0;
-    while (IDXGIAdapter1* adapter = gpuDxgiNextAdapter(factory, &index)) {
+    while (IDXGIAdapter1* adapter = gpuDxgiNextAdapter(factory, preference, &index)) {
         DXGI_ADAPTER_DESC1 desc{};
         adapter->GetDesc1(&desc);
         ID3D11Device* device = nullptr;
@@ -2861,7 +2861,7 @@ PrStatus initializeDevice(GpuSharedDevice* device) {
     D3d11Device* d = static_cast<D3d11Device*>(device);
     if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&d->factory))))
         return PrStatus_NotSupported;
-    d->device = createDevice(d->factory, d->options.validation, &d->adapter);
+    d->device = createDevice(d->factory, d->options.preference, d->options.validation, &d->adapter);
     if (d->device == nullptr)
         return PrStatus_NotSupported;
     ID3D11DeviceContext3* context = nullptr;
@@ -2979,6 +2979,6 @@ PrGpuDevice* prGpuD3d11Create(const PrGpuD3d11Options* PR_NULLABLE options) {
     d->info.maxTextureSlots = kTextureSlots;
     d->info.maxRwTextureSlots = kRwTextureSlots;
     d->info.storageOffsetAlignment = 16;
-    gpuSharedDeviceStart(d, d->options.pool, d->options.ready, d->options.readyContext);
+    gpuSharedDeviceStart(d, d->options.withheldFeatures, d->options.pool, d->options.ready, d->options.readyContext);
     return d;
 }
