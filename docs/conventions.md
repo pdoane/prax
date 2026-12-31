@@ -21,8 +21,8 @@ lib/<module>/backends/shared/     code shared by some of the module's backends, 
 lib/<module>/select/              the module's selector, the library prax::<module>_select, which creates an object of
                                   a chosen backend. Programs link it
 lib/<module>/CMakeLists.txt       the module's library and backends, its layers' libraries, and its tests
-cmake/                            the build's functions (build.cmake), its fetched dependencies (dependencies.cmake),
-                                  and the installed package
+cmake/                            the build's functions (build.cmake), its warnings (warnings.cmake), its fetched
+                                  dependencies (dependencies.cmake), and the installed package
 tools/<concept>/                  one part of the development workflow, named for its dev.sh command. It holds the
                                   scripts, harnesses and libraries for that command, and the command definitions
                                   (commands.py) that tools/__main__.py dispatches to. All scripts form one Python

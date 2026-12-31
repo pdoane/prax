@@ -207,9 +207,10 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ env.CCACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-  # The libraries as a consumer takes them (./dev.sh package), and nightly the comparisons (compare/README.md), which
-  # build against the installed package, so that they keep building as Prax changes. It runs on Windows, beside the
-  # other jobs and outside the account's limit of macOS jobs, and compiles through a compiler cache of its own.
+  # The libraries as a consumer takes them (./dev.sh package), and outside pull requests, as nightly, the comparisons
+  # (compare/README.md), which build against the installed package, so that they keep building as Prax changes. It runs on
+  # Windows, beside the other jobs and outside the account's limit of macOS jobs, and compiles through a compiler cache
+  # of its own.
   package:
     needs: generate
     runs-on: windows-latest
@@ -266,7 +267,7 @@ jobs:
           ./dev.sh package
 
       - name: ./dev.sh compare --build
-        if: github.event_name == 'schedule'
+        if: github.event_name != 'pull_request'
         run: ./dev.sh compare --build
 
       - name: Trim the compiler cache
