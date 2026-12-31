@@ -626,6 +626,57 @@ TEST_CASE("a run whose glyphs do not map back to its text carries it as replacem
     prFontRelease(font);
 }
 
+TEST_CASE("a character that no font has is the outline of .notdef, which no text refers to, and its run reads back whole") {
+    const PrFont* font = notoSans();
+    uint16_t h = prFontCodePointGlyph(font, 'H');
+    uint16_t i = prFontCodePointGlyph(font, 'i');
+    PrFontGlyph glyphs[3] = {{h, PrVec2{0, 0}}, {0, PrVec2{15, 0}}, {i, PrVec2{27, 0}}};
+    uint32_t clusters[3] = {0, 1, 3};
+    PrFontGlyphRun run{
+        .font = font,
+        .size = 20,
+        .glyphs = glyphs,
+        .glyphCount = 3,
+        .text = "H\xC2\x9Di",
+        .clusters = clusters,
+    };
+    PrDrawPaint black{.color = PrColor{0, 0, 0, 1}};
+    PrDrawPaint stroked = black;
+    PrDrawStroke stroke = prDrawStrokeDefault();
+    stroked.stroke = &stroke;
+    // The run filled and stroked, among glyphs that the font has, and a run of nothing else, on a page of its own.
+    PrDrawList* lists[3] = {prDrawListCreate(), prDrawListCreate(), prDrawListCreate()};
+    prDrawListGlyphs(lists[0], &run, PrVec2{4, 30}, black);
+    prDrawListGlyphs(lists[1], &run, PrVec2{4, 30}, stroked);
+    run.glyphs = &glyphs[1];
+    run.glyphCount = 1;
+    run.text = "\xC2\x9D";
+    run.clusters = clusters;
+    prDrawListGlyphs(lists[2], &run, PrVec2{4, 30}, black);
+    const PrStringView paints[3] = {"\nf\n", "\nS\n", "\nf\n"};
+    for (uint32_t k = 0; k < 3; ++k) {
+        CAPTURE(k);
+        PrDrawPage page{.list = lists[k], .extent = PrVec2{60, 40}};
+        Pdf pdf(&page, 1);
+        String content = pdf.pageContent();
+        CHECK(!contains(content, "0000"));
+        CHECK(contains(content, format("<{:04X}>", h)) == (k != 2));
+        CHECK(contains(content, format("<{:04X}>", i)) == (k != 2));
+        // The outline is a path after the text object, within the span that carries the run's text.
+        size_t span = prStringFind(content, "/Span<</ActualText");
+        size_t path = prStringFind(content, paints[k]);
+        REQUIRE(path < content.count());
+        CHECK(span < path);
+        CHECK(prStringFind(prStringSlice(content, path, content.count()), "EMC") < content.count() - path);
+        // lib/pdf reads the text of the glyphs that a page shows, and the last page shows none.
+        if (k != 2)
+            CHECK(readText(pdf) == "H\xC2\x9Di");
+        CHECK((pdf.find("/Subtype /Type0") != 0) == (k != 2));
+        prDrawListRelease(lists[k]);
+    }
+    prFontRelease(font);
+}
+
 TEST_CASE("a tagged document joins its marks to its structure") {
     PrDrawList* list = prDrawListCreate();
     prDrawListRect(list, PrRect{0, 0, 100, 100}, {.color = PrColor{0.5f, 0.5f, 0.5f, 1}});

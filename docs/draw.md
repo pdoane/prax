@@ -456,10 +456,11 @@ switch on each command's kind, and keep their complexity in the libraries.
 - **Fonts are subset where they are written.** `lib/font` writes a subset of a font's file (`prFontSubset`): TrueType
   outlines in an sfnt, or CFF charstrings in a bare CFF table, in both cases with the glyph ids of the font kept, so
   that a run's ids name the same glyphs in the subset. A font whose outlines its file does not hold, as a variable
-  font's instance away from its default, a font with synthetic bold, or a CFF2 font, is subset as CFF charstrings of
-  the outlines that it draws. A font with no subset, of bitmap strikes only, draws its glyphs as filled outlines,
-  marked with the run's text as their replacement text. Synthetic oblique is the text matrix's shear, and size-adjust
-  scales the text's size.
+  font's instance away from its default, a font with synthetic bold, or a CFF2 font, is subset as CFF charstrings of the
+  outlines that it draws. A font with no subset, of bitmap strikes only, draws its glyphs as filled outlines, marked
+  with the run's text as their replacement text. So is `.notdef`, the glyph of a character that no font has, since no
+  text of a PDF/A-4 or PDF/UA-2 document may refer to it: the rest of its run stays text. Synthetic oblique is the text
+  matrix's shear, and size-adjust scales the text's size.
 - **Text maps back to characters.** A run that carries its text (`PrFontGlyphRun::text`) and the cluster of each glyph
   maps each glyph to the characters of its cluster in the font's ToUnicode map. Where a glyph's characters differ
   between its uses, or where a cluster's characters do not divide among its glyphs, as with a ligature or a reordered
