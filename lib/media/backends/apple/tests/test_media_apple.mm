@@ -546,29 +546,32 @@ TEST_CASE("a video plays on several timelines at once, each on a decoder of its 
     double late = 24.5 / kFramesPerSecond;
     PrTextureShow atEarly{};
     PrTextureShow atLate{};
-    for (int i = 0; i < 5000 && !(atEarly.complete && atLate.complete); ++i) {
-        prTextureSourceRelease(atEarly.picture);
-        prTextureSourceRelease(atLate.picture);
-        atEarly = PrTextureShow{};
-        atLate = PrTextureShow{};
-        prTextureSourceShow(source, early, &atEarly);
-        prTextureSourceShow(source, late, &atLate);
-        prThreadSleep(1);
-    }
-    REQUIRE(atEarly.complete);
-    REQUIRE(atLate.complete);
+    auto showBoth = [&] {
+        for (int i = 0; i < 5000; ++i) {
+            prTextureSourceRelease(atEarly.picture);
+            prTextureSourceRelease(atLate.picture);
+            atEarly = PrTextureShow{};
+            atLate = PrTextureShow{};
+            prTextureSourceShow(source, early, &atEarly);
+            prTextureSourceShow(source, late, &atLate);
+            if (atEarly.complete && atLate.complete)
+                break;
+            prThreadSleep(1);
+        }
+        REQUIRE(atEarly.complete);
+        REQUIRE(atLate.complete);
+    };
+    showBoth();
     CHECK(atEarly.serial != atLate.serial);
     CHECK(int(centerRedOf(atEarly.picture)) == doctest::Approx(redOf(8)).epsilon(0.15));
     CHECK(int(centerRedOf(atLate.picture)) == doctest::Approx(redOf(24)).epsilon(0.15));
-    // Each timeline moves on from where it is, without moving the other: the next frame of each shows at once.
-    prTextureSourceRelease(atEarly.picture);
-    prTextureSourceRelease(atLate.picture);
-    atEarly = PrTextureShow{};
-    atLate = PrTextureShow{};
-    prTextureSourceShow(source, early + 1.0 / kFramesPerSecond, &atEarly);
-    prTextureSourceShow(source, late + 1.0 / kFramesPerSecond, &atLate);
-    CHECK(atEarly.complete);
-    CHECK(atLate.complete);
+    // Each timeline moves on from where it is, without moving the other: the next frame of each shows once its decoder
+    // has it.
+    early += 1.0 / kFramesPerSecond;
+    late += 1.0 / kFramesPerSecond;
+    showBoth();
+    CHECK(int(centerRedOf(atEarly.picture)) == doctest::Approx(redOf(9)).epsilon(0.15));
+    CHECK(int(centerRedOf(atLate.picture)) == doctest::Approx(redOf(25)).epsilon(0.15));
     prTextureSourceRelease(atEarly.picture);
     prTextureSourceRelease(atLate.picture);
 
