@@ -1,0 +1,17 @@
+diff --git a/doctest/doctest.h b/doctest/doctest.h
+--- a/doctest/doctest.h
++++ b/doctest/doctest.h
+@@ -495,8 +495,13 @@
+ // which case we don't want to forward declare stuff from std - for reference:
+ // https://github.com/doctest/doctest/issues/126
+ // https://github.com/doctest/doctest/issues/356
++// <version> names _LIBCPP_VERSION too, and is not deprecated: libstdc++ warns of <ciso646> from C++20 on.
+ #if DOCTEST_CLANG
++#if __has_include(<version>)
++#include <version>
++#else
+ #include <ciso646>
++#endif
+ #endif // clang
+
+ #if defined(_LIBCPP_VERSION) && !defined(DOCTEST_CONFIG_USE_STD_HEADERS)

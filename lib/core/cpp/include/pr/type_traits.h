@@ -15,9 +15,13 @@ namespace pr {
 template <typename T>
 inline constexpr bool isTriviallyCopyable = __is_trivially_copyable(T);
 
-// True if destroying a `T` runs no code.
+// True if destroying a `T` runs no code. GCC has the builtin of this name from version 16.
 template <typename T>
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 16
+inline constexpr bool isTriviallyDestructible = __has_trivial_destructor(T);
+#else
 inline constexpr bool isTriviallyDestructible = __is_trivially_destructible(T);
+#endif
 
 // True if making a `T` with no arguments runs no code, so that a value-initialized `T` is zeroed bytes.
 template <typename T>
@@ -29,7 +33,11 @@ inline constexpr bool isConstructible = __is_constructible(T, Arguments...);
 
 // True if a `From` converts implicitly to a `To`. Everything converts to void, as a discarded result does.
 template <typename From, typename To>
-inline constexpr bool isConvertible = requires(void (*accept)(To), From (*make)()) { accept(make()); };
+#if defined(__GNUC__) || defined(__clang__)
+inline constexpr bool isConvertible = __is_convertible(From, To);
+#else
+inline constexpr bool isConvertible = __is_convertible_to(From, To);
+#endif
 template <typename From>
 inline constexpr bool isConvertible<From, void> = true;
 

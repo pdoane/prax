@@ -32,9 +32,10 @@
 // --list prints the workloads, one to a line, as three fields separated by tabs: the kind (`fill`, `throughput` or
 // `paced`), the amount (in lines, bytes or seconds), and the name.
 
-#include "pr/time.h"
+#include "pr/clock.h"
 
 #include "tools/bench/vterm_bench/vterm_workloads.h"
+#include "tools/harness/harness_clock.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -48,6 +49,7 @@
 #include <unistd.h>
 #include <vector>
 
+using namespace harness;
 using namespace vterm_bench;
 
 namespace {
@@ -157,12 +159,12 @@ void readInput(int tty, short revents, std::string& input) {
 // the bytes written to `written`, and returns true if every chunk was written.
 bool play(int tty, const std::vector<Chunk>& chunks, double end, double timeout, size_t* written) {
     std::string input;
-    PrTimePerf begin = prTimePerfNow();
+    PrClockTime begin = prClockNow(systemClock());
     size_t index = 0;
     size_t offset = 0;
     bool complete = true;
     for (;;) {
-        double now = prTimePerfMilliseconds(begin, prTimePerfNow());
+        double now = prClockElapsed(systemClock(), begin);
         if (now > timeout) {
             complete = index == chunks.size();
             break;
@@ -199,9 +201,9 @@ bool play(int tty, const std::vector<Chunk>& chunks, double end, double timeout,
     input.clear();
     const char query[] = "\x1b[6n";
     size_t sent = 0;
-    double deadline = prTimeMonotonicMilliseconds() + kAnswerTimeout;
+    PrClockTime asked = prClockNow(systemClock());
     for (;;) {
-        if (prTimeMonotonicMilliseconds() > deadline)
+        if (prClockElapsed(systemClock(), asked) > kAnswerTimeout)
             fail("the terminal did not answer DSR 6");
         pollfd fds{.fd = tty, .events = short(POLLIN | (sent < sizeof(query) - 1 ? POLLOUT : 0))};
         int ready = poll(&fds, 1, 1000);
@@ -281,9 +283,9 @@ void run(int tty, const Loaded& loaded, double share, double timeout) {
     winsize extent{};
     ioctl(tty, TIOCGWINSZ, &extent);
     size_t written = 0;
-    PrTimePerf begin = prTimePerfNow();
+    PrClockTime begin = prClockNow(systemClock());
     bool complete = play(tty, chunks, end, timeout, &written);
-    double elapsed = prTimePerfMilliseconds(begin, prTimePerfNow());
+    double elapsed = prClockElapsed(systemClock(), begin);
     char line[160];
     snprintf(line, sizeof(line), "done %.3f %u %u %zu %d", elapsed, unsigned(extent.ws_col), unsigned(extent.ws_row),
         written, complete ? 1 : 0);

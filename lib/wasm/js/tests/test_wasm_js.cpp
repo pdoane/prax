@@ -242,7 +242,7 @@ TEST_CASE("what the engine cannot give fails as an error, not as the end of the 
     // The memories below reserve address space for four of them together.
     prWasmStoreSetMaxReserved(prWasmJsStore(realm.heap), 4 * uint64_t(kPrWasmPageSize));
     // A memory reserves address space in a process of 64-bit addresses.
-    realm.evaluate(UINTPTR_MAX > UINT32_MAX ? "var reserves = true;" : "var reserves = false;");
+    realm.evaluate(sizeof(void*) == 8 ? "var reserves = true;" : "var reserves = false;");
     realm.evaluate(R"JS(
         // (table 20000000 funcref) is past the JS API's limit of a table, which does not compile.
         const table = bytes('0061736d01000000040701700080dac409');

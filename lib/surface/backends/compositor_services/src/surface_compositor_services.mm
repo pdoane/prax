@@ -40,8 +40,8 @@ extern const PrSurfaceSession kSessionFunctions;
 struct Session : PrSurfaceSession {
     void* state;                        // PrCompositorServicesState, retained
     void* PR_NULLABLE drawable;         // the begun frame's cp_drawable_t, which the surface points to
-    float near;
-    float far;
+    float nearDistance;
+    float farDistance;
     const PrClock* clock;               // the frames' times are on
 };
 
@@ -133,7 +133,7 @@ PrStatus frameBegin(PrSurfaceSession* session, PrSurfaceFrame* out) {
         cp_drawable_set_device_anchor(drawable, st->anchor);
     }
     // CompositorServices takes the far plane first.
-    cp_drawable_set_depth_range(drawable, simd_make_float2(s->far, s->near));
+    cp_drawable_set_depth_range(drawable, simd_make_float2(s->farDistance, s->nearDistance));
     size_t views = cp_drawable_get_view_count(drawable);
     out->time = timeOn(s->clock, presentation);
     out->viewCount = uint8_t(views < kPrSurfaceMaxViews ? views : kPrSurfaceMaxViews);
@@ -188,8 +188,8 @@ PrStatus prSurfaceCompositorServicesCreate(const PrSurfaceSessionDesc* desc, PrS
     Session* s = allocZeroed<Session>();
     static_cast<PrSurfaceSession&>(*s) = kSessionFunctions;
     s->state = (__bridge_retained void*)state;
-    s->near = desc->near;
-    s->far = desc->far;
+    s->nearDistance = desc->nearDistance;
+    s->farDistance = desc->farDistance;
     s->clock = desc->clock;
     *out = s;
     return PrStatus_Ok;

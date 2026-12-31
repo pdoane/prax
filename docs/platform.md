@@ -109,9 +109,9 @@ that a program creates through the selector (`pr/resource_select.h`) and hands t
 them from the harness (`tools/harness/harness_resources.h`). A resource opens as a blob, as a file does, so that what
 keeps bytes takes either without knowing which gave them.
 
-The build stages them where each backend finds them (`pr_resources`, `cmake/resources.cmake`): the application bundle's
-resources on Apple's platforms, `Contents/Resources` on macOS and the bundle itself on iOS, or `<executable>.resources`
-beside the executable of a program outside a bundle; `<executable>.resources` on Linux and Windows; and on the web,
+The build stages them where each backend finds them (`pr_resources`, `cmake/resources.cmake`): `Contents/Resources` of
+an application bundle on macOS; `<executable>.resources` beside the executable of any other program on Apple's
+platforms, within its bundle on iOS, and of every program on Linux and Windows; and on the web,
 `/resources` of a page's file system, where the page packages them, or `<script>.resources` beside the script that
 Node.js runs.
 

@@ -92,7 +92,7 @@ int main() {
         YGNodeRef node = YGNodeNew();
         YGNodeSetContext(node, &t);
         YGNodeSetMeasureFunc(node, measure);
-        YGNodeStyleSetFlexShrink(node, i == 0 ? 1 : 0);
+        YGNodeStyleSetFlexShrink(node, i == 0 ? 1.0f : 0.0f);
         YGNodeInsertChild(root, node, i);
     }
     YGNodeCalculateLayout(root, YGUndefined, YGUndefined, YGDirectionLTR);

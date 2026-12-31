@@ -94,11 +94,12 @@ endfunction()
 # adds Prax's source tree as a subproject does not stage Prax's programs again.
 #
 # A web page packages its resources into its file system, under /resources. Any other program's are staged before it is
-# linked: an application bundle's in its resources directory, the bundle itself on iOS and Contents/Resources on macOS,
-# and any other program's in <executable>.resources beside its executable, as a program under Node.js does beside its
-# script. Each resource is a hard link to its source where the file system allows, so that staging copies nothing, and
-# a copy elsewhere. The resources are staged again when a source changes, and the program is then linked again, so that
-# what its build does after the link, such as signing a bundle (pr_sign_bundle), sees them.
+# linked: a macOS application bundle's in Contents/Resources, and any other program's in <executable>.resources beside
+# its executable, as a program under Node.js does beside its script. A bundle of UIKit's platforms does too, because it
+# is flat: a resource named as the executable is would take the executable's place. Each resource is a hard link to its
+# source where the file system allows, so that staging copies nothing, and a copy elsewhere. The resources are staged
+# again when a source changes, and the program is then linked again, so that what its build does after the link, such as
+# signing a bundle (pr_sign_bundle), sees them.
 function(pr_stage_resources)
     get_property(resourcesDir GLOBAL PROPERTY PR_RESOURCES_DIR)
     if (NOT EXISTS "${resourcesDir}/stage_resources.cmake")
@@ -177,9 +178,7 @@ function(pr_stage_resources)
 
         get_target_property(bundle ${program} MACOSX_BUNDLE)
         # UIKit's platforms, as Prax's list names them; a consumer of the installed package has only the system's name
-        if (bundle AND (PR_UIKIT OR CMAKE_SYSTEM_NAME MATCHES "^(iOS|tvOS|visionOS)$"))
-            set(destination $<TARGET_BUNDLE_DIR:${program}>)
-        elseif (bundle)
+        if (bundle AND NOT PR_UIKIT AND NOT CMAKE_SYSTEM_NAME MATCHES "^(iOS|tvOS|visionOS)$")
             set(destination $<TARGET_BUNDLE_CONTENT_DIR:${program}>/Resources)
         else()
             set(destination $<TARGET_FILE_DIR:${program}>/$<TARGET_FILE_BASE_NAME:${program}>.resources)

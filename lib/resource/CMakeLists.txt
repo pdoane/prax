@@ -34,5 +34,6 @@ if (PR_DEVELOP)
         tests/test_resource.cpp
     )
     target_link_libraries(resource_tests PRIVATE harness_resources)
-    pr_resources(resource_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures@fixtures)
+    pr_resources(resource_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures@fixtures
+                                ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/nested@resource_tests)
 endif()
