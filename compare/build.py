@@ -35,7 +35,7 @@ def build(targets, prax=()):
     if targets:
         dev.run(["cmake", "--build", PROJECT, "--target", *targets])
     if prax:
-        builds.configure(dev.ROOT, builds.RELEASE, "Release")
+        builds.configure(dev.ROOT, builds.MODES["release"])
         dev.run(["cmake", "--build", builds.RELEASE] + [part for target in prax for part in ("--target", target)])
 
 

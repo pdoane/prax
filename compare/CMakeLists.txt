@@ -31,10 +31,12 @@ function(compare_third_party)
     endforeach()
 endfunction()
 
-# The warnings of the comparisons' own code.
+# The warnings of the comparisons' own code are those of Prax's.
+set(PR_WARNINGS_AS_ERRORS ON)
+include(${PRAX_ROOT}/cmake/warnings.cmake)
 add_library(compare_warnings INTERFACE)
-target_compile_options(compare_warnings INTERFACE
-    $<IF:$<CXX_COMPILER_ID:MSVC>,/W4 /WX /D_CRT_SECURE_NO_WARNINGS,-Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers>)
+target_link_libraries(compare_warnings INTERFACE pr_warnings)
+target_compile_definitions(compare_warnings INTERFACE $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
 
 # The measuring code of Prax's benchmarks (tools/harness/harness.h), which reads the processor's counters.
 add_library(compare_harness STATIC ${PRAX_ROOT}/tools/harness/harness.cpp ${PRAX_ROOT}/tools/harness/harness_clock.cpp

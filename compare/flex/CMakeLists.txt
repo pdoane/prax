@@ -41,7 +41,7 @@ if (COMPARE_CARGO)
     set_target_properties(flex_taffy PROPERTIES IMPORTED_LOCATION ${FLEX_TAFFY_LIB})
     # Rust's standard library calls the system libraries that a Rust executable links on Windows.
     if (WIN32)
-        set_target_properties(flex_taffy PROPERTIES INTERFACE_LINK_LIBRARIES "ws2_32;userenv;ntdll;bcrypt")
+        set_target_properties(flex_taffy PROPERTIES INTERFACE_LINK_LIBRARIES "ws2_32;userenv;ntdll;bcrypt;synchronization")
     endif()
     add_dependencies(flex_taffy flex_taffy_build)
     target_sources(flex_compare PRIVATE taffy_engine.cpp)
