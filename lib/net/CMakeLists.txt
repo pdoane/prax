@@ -33,12 +33,22 @@ if (PR_DEVELOP)
     # The tests of lib/net, lib/tls, lib/http and lib/fetch run against the servers of tools/harness/net_peer.py, which runs
     # each binary whole, through its peer (tools/harness/net_peer.h). They run over the platform's sockets.
 
-    # Adds the test binary `name` that tools/harness/net_peer.py runs.
+    # Adds the test binary `name` that tools/harness/net_peer.py runs. With JAVA, what it tests calls Java on Android,
+    # so there it is an application, whose process has the virtual machine that a program of the shell's lacks.
     function(pr_net_tests name)
-        add_executable(${name} ${ARGN})
+        cmake_parse_arguments(PARSE_ARGV 1 NET "JAVA" "" "")
+        set(program $<TARGET_FILE:${name}>)
+        if (NET_JAVA AND PR_APP_ANDROID)
+            pr_program(${name} ${NET_UNPARSED_ARGUMENTS})
+            target_link_libraries(${name} PRIVATE prax::app_android)
+            pr_android_package(${name})
+            set(program $<TARGET_FILE_DIR:${name}>/${name}.apk)
+        else()
+            add_executable(${name} ${NET_UNPARSED_ARGUMENTS})
+        endif()
         target_link_libraries(${name} PRIVATE net_peer prax::net_sockets prax::core_cpp test_main pr_warnings)
         pr_add_test(${name} COMMAND ${Python3_EXECUTABLE} -m tools.harness.net_peer
-                    ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:${name}>
+                    ${CMAKE_CROSSCOMPILING_EMULATOR} ${program}
                     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
     endfunction()
 

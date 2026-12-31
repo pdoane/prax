@@ -163,9 +163,10 @@ are off, and a program that names one turns its option on. A development build (
 | credentials | `PR_CREDENTIAL_KEYCHAIN` | the Keychain | Apple platforms | on |
 | credentials | `PR_CREDENTIAL_WINDOWS` | the Credential Manager | Windows | on |
 | credentials | `PR_CREDENTIAL_MEMORY` | the program's memory | every platform | off |
+| dns | `PR_DNS_ANDROID` | the system's resolver | Android | on |
 | dns | `PR_DNS_APPLE` | DNS Service Discovery | Apple platforms | on |
 | dns | `PR_DNS_WINDOWS` | the DNS Client service | Windows | on |
-| dns | `PR_DNS_POSIX` | the C library's resolver | POSIX platforms whose C library has one, which Android's does not | on, except on Apple platforms |
+| dns | `PR_DNS_POSIX` | the C library's resolver | POSIX platforms whose C library has one | on, except on Apple platforms |
 | dns | `PR_DNS_HTTPS` | a DNS-over-HTTPS server (RFC 8484), through `lib/http` | every platform | off |
 | draw renderer | `PR_DRAW_CPU` | CPU renderer | every platform | on |
 | draw renderer | `PR_DRAW_CANVAS` | the browser's Canvas 2D | the web | on |
@@ -190,6 +191,7 @@ are off, and a program that names one turns its option on. A development build (
 | gpu | `PR_GPU_WEBGPU` | WebGPU, with slots and no bindless | the web | on |
 | gpu | `PR_GPU_CANVAS2D` | memory and a web page's canvases, without shaders | the web | on |
 | http | `PR_HTTP_BUILTIN` | HTTP/1.1 over `lib/net` and `lib/tls` | every platform | on |
+| http | `PR_HTTP_ANDROID` | the system's `HttpsURLConnection`, in Java | Android | on, after Prax's |
 | image codecs | `PR_IMAGE_BUILTIN` | Prax's codecs, for PNG, JPEG, GIF, WebP, AVIF, ICO, TIFF, Radiance HDR, OpenEXR, EMJC, JBIG2 and JPEG 2000 | every platform | on |
 | image codecs | `PR_IMAGE_IMAGEIO` | ImageIO, for the formats that it decodes | Apple platforms | off |
 | image codecs | `PR_IMAGE_SVG` | `lib/svg`, for SVG documents | every platform | on |
@@ -213,6 +215,7 @@ are off, and a program that names one turns its option on. A development build (
 | text shaper | `PR_TEXT_CORETEXT` | CoreText | Apple platforms | off |
 | text shaper | `PR_TEXT_HARFBUZZ` | HarfBuzz | every platform | off |
 | text shaper | `PR_TEXT_KB` | kb | every platform | off |
+| tls | `PR_TLS_ANDROID` | the system's `SSLEngine`, in Java | Android | on |
 | tls | `PR_TLS_APPLE` | Network.framework | Apple platforms | on |
 | tls | `PR_TLS_SCHANNEL` | SChannel | Windows | on |
 | tls | `PR_TLS_OPENSSL` | OpenSSL 3 | where the build finds it | on for Unix-like systems other than Apple's |

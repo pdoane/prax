@@ -4,6 +4,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/byte_view.h"
 #include "pr/raw_string.h"
 #include "pr/string_view.h"
 
@@ -28,11 +29,23 @@ JNIEnv* PR_NULLABLE prAndroidJavaEnv(void);
 // machine.
 jobject PR_NULLABLE prAndroidContext(void);
 
+// Returns the class `name` of the application's package, such as "org.prax.app.PraxActivity", a local reference, or
+// null if the package has none. JNI's FindClass finds only the system's classes on a thread that Java did not start.
+jclass PR_NULLABLE prAndroidJavaClass(JNIEnv* env, PrStringView name);
+
+// Clears the exception that a call into Java threw, and returns true if there was one. Nothing else may be called while
+// one is pending, but for what frees references.
+bool prAndroidJavaThrew(JNIEnv* env);
+
 // Returns the text of a Java string, or the null string for null, and a Java string of `text`, a local reference, or
 // null for the null view or without memory. They convert between UTF-8 and Java's UTF-16, keeping a lone surrogate
 // (prWtf8FromUtf16), where JNI's own UTF-8 functions encode NUL and what is past U+FFFF in a way of their own.
 PrRawString prAndroidStringFrom(JNIEnv* env, jstring PR_NULLABLE string);
 jstring PR_NULLABLE prAndroidStringTo(JNIEnv* env, PrStringView text);
+
+// Returns a Java array of byte arrays that holds a copy of each of `blocks`, a local reference, or null, with the
+// exception cleared, without memory.
+jobjectArray PR_NULLABLE prAndroidByteArraysTo(JNIEnv* env, const PrByteView* PR_NULLABLE blocks, uint32_t count);
 
 #if defined(__cplusplus)
 }

@@ -5,8 +5,19 @@ pr_library(tls INCLUDE include
 )
 target_link_libraries(pr_tls PUBLIC prax::net PRIVATE prax::core_cpp)
 
-# What the backends that run an engine over a transport share: OpenSSL's and SChannel's.
+# What verifies a server for a backend, of any module, that connects by Android's Java classes.
+if (PR_ANDROID)
+    pr_java_sources(pr_tls platform/android/java/org/prax/tls/Trust.java)
+endif()
+
+# What the backends that run an engine over a transport share: Android's, OpenSSL's and SChannel's.
 pr_backend_shared(tls engine SOURCES backends/shared/src/tls_shared.cpp LINK prax::tls)
+
+pr_backend(tls android SHARED engine INCLUDE backends/android/include SOURCES backends/android/src/tls_android.cpp
+    LINK prax::net)
+if (TARGET pr_tls_android)
+    pr_java_sources(pr_tls_android backends/android/java/org/prax/tls/TlsEngine.java)
+endif()
 
 pr_backend(tls apple INCLUDE backends/apple/include SOURCES backends/apple/src/tls_apple.cpp
     LINK "-framework Network" "-framework Security" "-framework CoreFoundation")
@@ -32,7 +43,7 @@ endif()
 
 # Its backends' tests run over the platform's sockets (lib/net).
 if (PR_DEVELOP AND PR_NET_SOCKETS)
-    pr_net_tests(tls_network_tests tests/test_tls.cpp tests/test_tls_c.c)
+    pr_net_tests(tls_network_tests JAVA tests/test_tls.cpp tests/test_tls_c.c)
     target_link_libraries(tls_network_tests PRIVATE prax::tls)
     target_link_libraries(tls_network_tests PRIVATE prax::tls_select)
 endif()

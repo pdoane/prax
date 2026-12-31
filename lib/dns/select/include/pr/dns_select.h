@@ -22,6 +22,7 @@ enum {
     PrDnsResolverBackend_Apple,     // DNS Service Discovery, on Apple platforms
     PrDnsResolverBackend_Windows,   // the DNS Client service, on Windows
     PrDnsResolverBackend_Posix,     // the C library's resolver
+    PrDnsResolverBackend_Android,   // the system's resolver, on Android
     PrDnsResolverBackend_Https,     // a DNS-over-HTTPS server (RFC 8484)
     PrDnsResolverBackend_Count,
 };

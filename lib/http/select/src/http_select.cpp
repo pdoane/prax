@@ -2,6 +2,9 @@
 
 #include "pr/http_select.h"
 
+#if defined(PR_HTTP_HAS_ANDROID)
+#include "pr/http_android.h"
+#endif
 #if defined(PR_HTTP_HAS_BUILTIN)
 #include "pr/http_builtin.h"
 #endif
@@ -10,13 +13,16 @@ namespace pr_impl {
 
 namespace {
 
-constexpr PrStringView kBackendNames[PrHttpBackend_Count] = {"default", "builtin"};
+constexpr PrStringView kBackendNames[PrHttpBackend_Count] = {"default", "builtin", "android"};
 
 // The backends that the build includes, in order of preference, followed by Default. Default creates the first entry,
 // so in a build without backends it creates nothing.
 constexpr PrHttpBackend kBuilt[] = {
 #if defined(PR_HTTP_HAS_BUILTIN)
     PrHttpBackend_Builtin,
+#endif
+#if defined(PR_HTTP_HAS_ANDROID)
+    PrHttpBackend_Android,
 #endif
     PrHttpBackend_Default,
 };
@@ -55,6 +61,9 @@ PrHttp* PR_NULLABLE prHttpCreate(PrHttpBackend backend, const PrHttpDesc* desc) 
     switch (backend) {
 #if defined(PR_HTTP_HAS_BUILTIN)
         case PrHttpBackend_Builtin: return prHttpBuiltinCreate(desc);
+#endif
+#if defined(PR_HTTP_HAS_ANDROID)
+        case PrHttpBackend_Android: return prHttpAndroidCreate(desc);
 #endif
         default: return nullptr;
     }

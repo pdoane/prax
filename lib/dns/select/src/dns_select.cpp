@@ -2,6 +2,9 @@
 
 #include "pr/dns_select.h"
 
+#if defined(PR_DNS_HAS_ANDROID)
+#include "pr/dns_android.h"
+#endif
 #if defined(PR_DNS_HAS_APPLE)
 #include "pr/dns_apple.h"
 #endif
@@ -19,13 +22,18 @@ namespace pr_impl {
 
 namespace {
 
-constexpr PrStringView kBackendNames[PrDnsResolverBackend_Count] = {"default", "apple", "windows", "posix", "https"};
+constexpr PrStringView kBackendNames[PrDnsResolverBackend_Count] = {
+    "default", "apple", "windows", "posix", "android",
+    "https",
+};
 
 // The platform's resolver, which Default creates. If the build has none, this is Default itself, which creates nothing.
 #if defined(PR_DNS_HAS_APPLE)
 constexpr PrDnsResolverBackend kPlatform = PrDnsResolverBackend_Apple;
 #elif defined(PR_DNS_HAS_WINDOWS)
 constexpr PrDnsResolverBackend kPlatform = PrDnsResolverBackend_Windows;
+#elif defined(PR_DNS_HAS_ANDROID)
+constexpr PrDnsResolverBackend kPlatform = PrDnsResolverBackend_Android;
 #elif defined(PR_DNS_HAS_POSIX)
 constexpr PrDnsResolverBackend kPlatform = PrDnsResolverBackend_Posix;
 #else
@@ -42,6 +50,9 @@ constexpr uint64_t builtMask() {
 #endif
 #if defined(PR_DNS_HAS_POSIX)
     mask |= uint64_t(1) << PrDnsResolverBackend_Posix;
+#endif
+#if defined(PR_DNS_HAS_ANDROID)
+    mask |= uint64_t(1) << PrDnsResolverBackend_Android;
 #endif
 #if defined(PR_DNS_HAS_HTTPS)
     mask |= uint64_t(1) << PrDnsResolverBackend_Https;
@@ -82,6 +93,9 @@ PrDnsResolver* PR_NULLABLE prDnsResolverCreate(PrDnsResolverBackend backend, con
 #endif
 #if defined(PR_DNS_HAS_POSIX)
         case PrDnsResolverBackend_Posix: return prDnsPosixCreate(desc->net);
+#endif
+#if defined(PR_DNS_HAS_ANDROID)
+        case PrDnsResolverBackend_Android: return prDnsAndroidCreate(desc->net);
 #endif
 #if defined(PR_DNS_HAS_HTTPS)
         case PrDnsResolverBackend_Https: {

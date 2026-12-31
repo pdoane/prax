@@ -75,7 +75,8 @@ if (TARGET pr_app_uikit)
 endif()
 
 # The Android backend: an activity's window, in Java, and the application's thread, which runs the program's main(). The
-# activity finds its native methods in the program's library by name, so the link keeps them.
+# activity finds its native methods in the program's library as it loads it (JNI_OnLoad), so the link keeps them, for a
+# program without a window of lib/app's too.
 pr_backend(app android SHARED shared INCLUDE backends/android/include SOURCES
     backends/android/src/android_host.cpp
     backends/android/src/android_input.cpp
@@ -85,6 +86,7 @@ pr_backend(app android SHARED shared INCLUDE backends/android/include SOURCES
 )
 if (TARGET pr_app_android)
     target_link_libraries(pr_app_android PUBLIC prax::clock android log)
+    target_link_options(pr_app_android INTERFACE LINKER:--undefined=JNI_OnLoad)
     pr_java_sources(pr_app_android
         backends/android/java/org/prax/app/ContentView.java
         backends/android/java/org/prax/app/PraxActivity.java
