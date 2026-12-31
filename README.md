@@ -70,10 +70,14 @@ Prax runs on these systems, and configuring a build for anything older fails:
 
 A build needs CMake 3.28 or newer, a C17 and C++20 compiler (MSVC on Windows), Git, and Python 3.
 
+On Apple's systems, Xcode's Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`) compiles the shaders. Without
+it, a program holds their source, and compiles them as it creates them. `PR_GPU_METAL_SHADER_SOURCE` chooses
+either.
+
 Python generates Prax's tables, such as Unicode's and CLDR's data and the web's specifications, during the build. They
 are kept in `third_party/generated`, which every build on the machine reuses.
 
-On Linux, the system provides the libraries of its window systems and fonts. A build needs their development packages,
+On Linux, the system provides the libraries of its window systems, fonts and sound. A build needs their development packages,
 which Ubuntu names:
 
 ```sh

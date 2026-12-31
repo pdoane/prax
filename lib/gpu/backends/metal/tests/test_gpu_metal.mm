@@ -7,6 +7,7 @@
 
 #include "gpu/backends/shared/src/gpu_shared_metal_display.h"
 #include "gpu/tests/kTestGpuNativeShaders.h"
+#include "gpu/tests/kTestGpuNativeSourceShaders.h"
 #include "tools/harness/harness_gpu.h"
 
 #include "tools/harness/test.h"
@@ -248,6 +249,49 @@ TEST_CASE("metal draws into the application's pass, and says which of the pass's
     CHECK(pixels[7 * 8 + 7] == 0xffff0000u);
     prGpuPipelineRelease(f.device, pipeline);
     prGpuTextureRelease(f.device, target);
+}
+
+TEST_CASE("metal compiles a shader library that holds source, draws with it, and refuses one that does not compile") {
+    Fixture f;
+    if (f.device == nullptr)
+        return;
+    prGpuShaderLibraryDestroy(f.library);
+    f.library = nullptr;
+    Array<uint8_t> bytes;
+    bytes.append(kTestGpuNativeSourceShaders, sizeof(kTestGpuNativeSourceShaders));
+    REQUIRE(prGpuShaderLibraryCreate(f.device, bytes.data(), bytes.count(), &f.library) == PrStatus_Ok);
+
+    PrGpuTexture target = f.target();
+    PrGpuPipeline pipeline = f.upperHalf();
+    PrGpuCommands* commands = nullptr;
+    REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
+    prGpuCommandsTextureBarrier(commands, target, PrGpuSubresources{}, PrGpuAccessFlag_Discard,
+        PrGpuAccessFlag_ColorAttachment);
+    PrGpuPassDesc desc = prGpuPassDescColor(target, PrGpuLoad_Clear, PrColor{0, 0, 1, 1});
+    PrGpuPass* pass = prGpuPassBegin(commands, &desc);
+    Uniforms uniforms{.color = {1, 0, 0, 1}};
+    prGpuCommandsSetPipeline(commands, pipeline);
+    prGpuCommandsSetUniforms(commands, &uniforms, sizeof(uniforms));
+    prGpuPassDraw(pass, 4, 1, 0, 0);
+    prGpuPassEnd(pass);
+    prGpuDeviceWait(f.device, prGpuCommandsSubmit(commands));
+    uint32_t pixels[8 * 8]{};
+    gpuTextureRead(f.device, target, PrGpuAccessFlag_ColorAttachment, PrIVec2{0, 0},
+        PrPixels{reinterpret_cast<uint8_t*>(pixels), 8 * 4, PrUVec2{8, 8}});
+    CHECK(pixels[0] == 0xff0000ffu);
+    CHECK(pixels[7 * 8 + 7] == 0xffff0000u);
+    prGpuPipelineRelease(f.device, pipeline);
+    prGpuTextureRelease(f.device, target);
+
+    constexpr PrStringView kFirst = "#include <metal_stdlib>";
+    uint32_t at = 0;
+    while (at + kFirst.size < bytes.count() && !prMemEquals(bytes.data() + at, kFirst.data, kFirst.size))
+        ++at;
+    REQUIRE(at + kFirst.size < bytes.count());
+    bytes[at] = '?';
+    PrGpuShaderLibrary* broken = nullptr;
+    CHECK(prGpuShaderLibraryCreate(f.device, bytes.data(), bytes.count(), &broken) == PrStatus_InvalidData);
+    CHECK(broken == nullptr);
 }
 
 TEST_CASE("metal hands a native draw the pass's encoder, and draws after it with its own state again") {
