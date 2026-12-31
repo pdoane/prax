@@ -394,6 +394,7 @@ bool dispatchReport(PrHtmlWindow* window, PrDomEvent* event) {
 constexpr PrCssUserAgentSheet kUserAgentSheets[] = {
     {.source = kCssUserAgentStyle, .conditions = 0},
     {.source = kHtmlStyle, .conditions = 0},
+    {.source = kHtmlStyleNative, .conditions = 0, .appearance = PrCssSheetAppearance_Native},
     {.source = kHtmlStyleBase, .conditions = 0, .appearance = PrCssSheetAppearance_Base},
     {.source = kHtmlStyleQuirks, .conditions = PrCssSheetCondition_Quirks},
     {.source = kHtmlStyleHtmlDocument, .conditions = PrCssSheetCondition_HtmlDocument},

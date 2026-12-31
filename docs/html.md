@@ -17,15 +17,17 @@ generator takes them from WHATWG's `entities.json`.
 ## Tokenizer
 
 - Tree construction drives the tokenizer state (RCDATA, RAWTEXT, script data, PLAINTEXT, CDATA). `document.write`
-  inserts at the read point, so there is no independent tokenizing pass.
+  inserts at the insertion point, which is where the parse was as the running script began, and parses up to it before
+  it returns, scripts that it completes included. So script sees what it wrote.
 - Only states that persist between tokens are stored. Character tokens are runs, flagged by their content.
   Tree-construction errors are unnamed.
 - The tokenizer owns a copy of its input with newlines normalized, and inserted source is normalized too.
 - `HtmlSpan` is an offset into either the input or the per-token values buffer (selected by the top bit of `start`).
   Never keep a pointer into the input across an insertion.
-- With open input (a parser created by script), a token cut short by the end of the input is rolled back until more
-  input arrives or the input closes (`htmlTokenizerNext`). A CR at the end of one write and an LF at the start of the
-  next form one newline.
+- Where more input may follow (a parser created by script, a streamed load, or a script that writes), a token cut short
+  by the end of the input is rolled back until more input arrives or the input closes (`htmlTokenizerNext`). Text is
+  final as it arrives, but for what may begin the tag that ends it. A CR at the end of one write and an LF at the start
+  of the next form one newline.
 
 ## Loading and scripts
 
@@ -335,6 +337,21 @@ The view runs the user's motions and edits (`pr/text_edit_command.h`), and repor
 them over through `clipboardData`. The clipboard is the application's, through the window that the host gives the view
 (`prHtmlViewSetWindow`). A paste reads it, and the view posts the text that the read returns to its agent as a Paste
 event. A paste that the user chooses from a system menu reaches the view as a Paste event from the host.
+
+## Buttons, checkboxes and radios
+
+An input that is a button shows its label in `::field-content`, as a text control shows its value, and lays out as a
+`<button>` does. A checkbox and a radio have a size only in their native look, which their `::checkmark` draws whole in
+place of their own background and borders (`html_style.h`). The computed style stays the author's. An author changes
+that look through `accent-color` alone, or takes it away with `appearance: none`.
+
+## Typing in a field and submitting its form
+
+- Text reaches the focused field from a key, from an input method's composition, or with no key at all, as from a touch
+  keyboard or a picker of characters. Only text from a key fires keypress.
+- What the user typed is committed, and fires change, as focus leaves the field or Enter is pressed in it.
+- Enter in an input then submits its form (html/#implicit-submission): it clicks the form's default button, or submits
+  a form that has none and no more than one field to fill in.
 
 ## Selecting a document's text
 

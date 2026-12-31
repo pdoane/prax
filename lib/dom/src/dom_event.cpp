@@ -6,6 +6,7 @@
 
 #include "dom/src/dom_abort.h"
 #include "dom/src/dom_control.h"
+#include "dom/src/dom_element_state.h"
 #include "dom/src/dom_event_handler.h"
 #include "dom/src/dom_hooks.h"
 #include "dom/src/dom_node.h"
@@ -172,6 +173,32 @@ PrDomEventTarget* PR_NULLABLE parentOf(PrDomEventTarget* target, PrStringView ty
             return slot;
     }
     return domNodeParent(node);
+}
+
+// Returns true if `event` is one of the user's presses or clicks, which no disabled form control hears
+// (html/#enabling-and-disabling-form-controls:-the-disabled-attribute). The press stops with the click that it leads
+// to.
+bool stopsAtDisabled(const PrDomEvent* event) {
+    PrStringView type = prRawStringView(&event->type);
+    return event->trusted && (event->kind == PrDomEventKind_Mouse || event->kind == PrDomEventKind_Pointer) &&
+        (type == "mousedown" || type == "mouseup" || type == "click");
+}
+
+// Returns true if `target` is a disabled button, input, select or textarea.
+bool isDisabledControl(PrDomEventTarget* target) {
+    PrDomNode* node = domNodeFromTarget(target);
+    PrDomElement* element = node != nullptr ? domElementFromNode(node) : nullptr;
+    if (element == nullptr || element->space != PrDomNamespace_Html)
+        return false;
+    switch (element->tag) {
+        case PrDomTag_Button:
+        case PrDomTag_Input:
+        case PrDomTag_Select:
+        case PrDomTag_Textarea:
+            return domElementDisabled(element);
+        default:
+            return false;
+    }
 }
 
 // Returns true if `ancestor` is a shadow-including inclusive ancestor of `node`
@@ -538,14 +565,18 @@ bool domEventDispatch(PrDomEventTarget* target, PrDomEvent* event, PrDomEventTar
     // behavior.
     bool activation = (event->kind == PrDomEventKind_Mouse || event->kind == PrDomEventKind_Pointer) &&
         prRawStringView(&event->type) == "click";
-    PrDomEventTarget* activationTarget = activation && hasActivationBehavior(target) ? target : nullptr;
+    PrDomEventTarget* activationTarget = nullptr;
     // An event whose related target, retargeted against the target, is the target itself is dispatched to no one.
     // Otherwise its path ends at a parent that is its related target, unless the target is already under that parent.
+    // The path of a user's press or click ends before a disabled control, which neither hears it nor passes it on.
     PrDomEventTarget* related = event->related;
     if (related == nullptr || retarget(related, target) != target || target == related) {
         PrDomEventTarget* scope = target;
+        bool stops = stopsAtDisabled(event);
         for (PrDomEventTarget* item = target; item != nullptr;
                 item = parentOf(item, prRawStringView(&event->type), event->composed, target)) {
+            if (stops && isDisabledControl(item))
+                break;
             PrDomNode* node = domNodeFromTarget(item);
             PrDomNode* scopeNode = domNodeFromTarget(scope);
             bool under = node == nullptr || (scopeNode != nullptr && shadowIncludingAncestor(domNodeRoot(scopeNode), node));
@@ -554,7 +585,7 @@ bool domEventDispatch(PrDomEventTarget* target, PrDomEvent* event, PrDomEventTar
                     break;
                 scope = item;
             }
-            if (item != target && activation && event->bubbles && activationTarget == nullptr &&
+            if (activation && (item == target || event->bubbles) && activationTarget == nullptr &&
                     hasActivationBehavior(item))
                 activationTarget = item;
             event->path.push(item);

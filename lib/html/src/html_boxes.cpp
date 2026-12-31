@@ -34,6 +34,21 @@ bool isTextField(const PrDomElement* element) {
         type == PrDomInputType_Url || type == PrDomInputType_Email || type == PrDomInputType_Password;
 }
 
+// Returns true if `element` is an input that renders as a button with its label (html/#the-input-element-as-a-button).
+bool isButtonInput(const PrDomElement* element) {
+    PrDomInputType type = domInputType(domAttributeValue(element, "type"));
+    return type == PrDomInputType_Submit || type == PrDomInputType_Reset || type == PrDomInputType_Button;
+}
+
+// The width and height of a checkbox or a radio, which web content expects.
+constexpr uint16_t kCheckableSize = 13;
+
+// Returns true if `element` is a checkbox or a radio.
+bool isCheckable(const PrDomElement* element) {
+    PrDomInputType type = domInputType(domAttributeValue(element, "type"));
+    return type == PrDomInputType_Checkbox || type == PrDomInputType_Radio;
+}
+
 // Returns true if a canvas element is replaced by its bitmap, which it is where scripting is enabled. It otherwise
 // represents its fallback content (html/#the-canvas-element).
 bool canvasReplaced(const PrDomElement* element) {
@@ -142,12 +157,18 @@ void traits(const PrDomElement* element, CssBoxTraits* out) {
         case PrDomTag_Input:
             if (isTextField(element)) {
                 out->kind = CssBoxKind_TextField;
+                out->flags |= CssBoxTraitFlag_ShowsValue;
                 out->characters = clampedAttribute(element, "size", 1, 0xffff, 20);
+            } else if (isButtonInput(element)) {
+                out->kind = CssBoxKind_Button;
+                out->flags |= CssBoxTraitFlag_ShowsValue;
+            } else if (isCheckable(element)) {
+                out->nativeSize = kCheckableSize;
             }
             break;
         case PrDomTag_Textarea:
             out->kind = CssBoxKind_TextField;
-            out->flags |= CssBoxTraitFlag_ChildrenAreValue;
+            out->flags |= CssBoxTraitFlag_ChildrenAreValue | CssBoxTraitFlag_ShowsValue;
             out->characters = clampedAttribute(element, "cols", 1, 0xffff, 20);
             break;
         case PrDomTag_Td:

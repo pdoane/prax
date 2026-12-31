@@ -1524,6 +1524,7 @@ struct Presentation {
     const CssComputedStyle* PR_NULLABLE flow;       // style whose writing-mode and direction the element takes, or null
     const CssComputedStyle* PR_NULLABLE bidi;       // style whose unicode-bidi the element takes, or null
     bool buttonLayout;                              // the element uses button layout (CssBoxKind_Button)
+    bool showsValue;                                // the element shows its text in a part (CssBoxTraitFlag_ShowsValue)
     bool replaced;                                  // the element is replaced (CssBoxKind_Replaced)
     bool outsideMarker;                             // the element is an outside marker (isOutsideMarker)
 
@@ -1545,6 +1546,8 @@ struct Presentation {
     uint16_t columnSpan;
     uint16_t rowSpan;
     uint16_t characters;
+
+    uint16_t nativeSize;                            // a widget's size in its native appearance, or 0 (CssBoxTraits)
 
     // The element is a foreignObject, whose box is a root that the content of its svg element places and draws: the box
     // fills its containing block, and its margins, insets, position, float, transform and effects, which SVG applies or
@@ -1649,9 +1652,22 @@ ContainIntrinsic containIntrinsicOf(PrCssPresentation* r, CssValueRun run) {
     return out;
 }
 
-// Returns true if `element` is a one-line text control, which has a part that holds its text (::field-content).
-bool isTextField(const PrDomElement* element) {
-    return cssBoxTraits(element).kind == CssBoxKind_TextField;
+// Returns true if `element` is a control with a part that holds its text (::field-content), as a text control and an
+// input that is a button have.
+bool showsValue(const PrDomElement* element) {
+    return (cssBoxTraits(element).flags & CssBoxTraitFlag_ShowsValue) != 0;
+}
+
+// Returns true if an element that gives its box `nativeSize` (CssBoxTraits), styled by `style`, is drawn by its part
+// (::checkmark), as a checkbox is in its native appearance.
+bool drawnByPart(uint16_t nativeSize, const CssComputedStyle* style) {
+    return nativeSize != 0 && style->appearance == CssAppearance_Native;
+}
+
+// Returns true if `element`, whose used appearance `style` holds, has a part of its own (kFieldContentPseudo): the one
+// that holds its text, or the one that draws it.
+bool hasPart(const PrDomElement* element, const CssComputedStyle* style) {
+    return showsValue(element) || drawnByPart(cssBoxTraits(element).nativeSize, style);
 }
 
 // Returns true if `node` is an element whose box layout sizes as a semi-replaced element (html/#button-layout): an
@@ -1687,11 +1703,13 @@ Presentation presentationOf(const PrDomNode* node) {
     CssBoxTraits traits = traitsOf(node);
     return remembering(Presentation{
         .buttonLayout = traits.kind == CssBoxKind_Button,
+        .showsValue = (traits.flags & CssBoxTraitFlag_ShowsValue) != 0,
         .replaced = traits.kind == CssBoxKind_Replaced,
         .spans = (traits.flags & CssBoxTraitFlag_Spans) != 0,
         .columnSpan = traits.columnSpan,
         .rowSpan = traits.rowSpan,
         .characters = traits.characters,
+        .nativeSize = traits.nativeSize,
         .placed = element != nullptr && isForeignRoot(element),
         .waitsForWheel = element != nullptr && domHasBlockingWheelListener(element),
     }, element);
@@ -3448,10 +3466,29 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
         box.containInline = 1;
         box.intrinsicCharacters = presentation.characters;
     }
+    // The part of a widget that draws it is stretched over the whole of its box, as the one item of a flex container.
+    if (drawnByPart(presentation.nativeSize, style)) {
+        bool inlineLevel = box.display == PrLayoutDisplay_Inline || box.display == PrLayoutDisplay_InlineBlock ||
+            box.display == PrLayoutDisplay_InlineFlex || box.display == PrLayoutDisplay_InlineGrid ||
+            prLayoutDisplayIsLayoutInternal(box.display);
+        box.display = inlineLevel ? PrLayoutDisplay_InlineFlex : PrLayoutDisplay_Flex;
+        for (uint32_t side = 0; side < PrRectSide_Count; ++side) {
+            box.padding[side] = prLayoutLengthPx(0);
+            box.border[side] = prLayoutUnitFromPxDouble(0);
+        }
+        box.containInline = 1;
+        box.containBlock = 1;
+        box.containIntrinsicWidth = prLayoutLengthPx(presentation.nativeSize);
+        box.containIntrinsicHeight = prLayoutLengthPx(presentation.nativeSize);
+    }
     // A replaced element whose display is layout-internal is laid out as inline
     // (css-display-3/#layout-specific-display), and so is a text field, whose box is a control's.
     if ((presentation.replaced || presentation.characters != 0) && prLayoutDisplayIsLayoutInternal(box.display))
         box.display = PrLayoutDisplay_Inline;
+    // A button element whose display is layout-internal is laid out as a block (html/#button-layout), and an input that
+    // is a button as inline, as a replaced element is.
+    if (presentation.buttonLayout && prLayoutDisplayIsLayoutInternal(box.display))
+        box.display = presentation.showsValue ? PrLayoutDisplay_Inline : PrLayoutDisplay_Block;
     if (presentation.buttonLayout || presentation.characters != 0)
         applyFlowRootInside(box);
     if (presentation.outsideMarker)
@@ -3548,7 +3585,7 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
         backgroundColors = cssStyleColorContext(backgroundStyle, environment);
         backgroundColors.current = capped(backgroundColors.current);
     }
-    if (!presentation.dropBackground) {
+    if (!presentation.dropBackground && !drawnByPart(presentation.nativeSize, style)) {
         PrColor background{0, 0, 0, 0};
         cssResolveColor(cssComputedValue(backgroundStyle, PrCssProperty_BackgroundColor), 0, backgroundColors,
             &background);
@@ -5483,7 +5520,7 @@ void applyFirsts(PrCssPresentation* r, const PrDomElement* PR_NULLABLE scope) {
         // replaced element is no block container, whatever its display (css-display-3/#replaced-element).
         if (at == kHashMissing || !r->entries.data[at].boxed || r->entries.data[at].layoutNode == kPrLayoutNodeNone ||
                 r->entries.data[at].style == nullptr || !isBlockContainer(r->entries.data[at].style) ||
-                isTextField(firsts.element) ||
+                showsValue(firsts.element) ||
                 (prLayoutNodeKind(r->tree, r->entries.data[at].layoutNode) & PrLayoutNodeKindFlag_Element) == 0)
             continue;
         PrLayoutNode box = r->entries.data[at].layoutNode;
@@ -6169,7 +6206,8 @@ void reconcile(PrCssPresentation* r, PrDomElement* element, PrLayoutNode box) {
 // marker string to show (css-lists-3/#content-property). Its display does not apply to it.
 //
 // A text field's ::field-content generates one if its content is not none and its display generates one. It is the
-// field's text, which content normal leaves empty until the field holds a value.
+// field's text, which content normal leaves empty until the field holds a value. So does the ::checkmark that takes its
+// place in a widget that its part draws.
 //
 // A ::backdrop generates one while its element is rendered in the top layer, if its content is not none and its display
 // generates one (css-position-4/#backdrop). Its content does not default to none, as that of ::before does.
@@ -6178,7 +6216,7 @@ bool generatesPseudo(const PrDomElement* element, CssPseudo pseudo, const CssCom
     if (pseudo == CssPseudo_Backdrop)
         return rendersInTopLayer(style) && content != PrCssKeyword_None && generatesBox(element, style);
     if (pseudo == CssPseudo_FieldContent)
-        return isTextField(element) && content != PrCssKeyword_None && generatesBox(element, style);
+        return hasPart(element, style) && content != PrCssKeyword_None && generatesBox(element, style);
     if (cssPseudoIsMarker(pseudo)) {
         if (content != PrCssKeyword_Normal)
             return content != PrCssKeyword_None;
@@ -6204,8 +6242,10 @@ bool isMasked(const PrCssPresentation* r, const PrDomElement* element) {
 }
 
 // Returns what a pseudo-element's rules are filed under: a text control's ::field-content takes those of ::placeholder
-// while its placeholder shows.
+// while its placeholder shows, and the part of a widget without text takes those of ::checkmark.
 CssPseudo cascadedPseudo(const PrDomElement* element, CssPseudo kind) {
+    if (kind == CssPseudo_FieldContent && !showsValue(element))
+        return CssPseudo_Checkmark;
     bool shown = domElementPlaceholderShown(element) && domAttributeValue(element, "placeholder").size != 0;
     return kind == CssPseudo_FieldContent && shown ? CssPseudo_Placeholder : kind;
 }
@@ -6222,7 +6262,8 @@ CssPseudo cascadedPseudo(const PrDomElement* element, CssPseudo kind) {
 // (css-color-5/#light-dark), whose value is the keyword none. Sets `readsOutside` if the pick read the user's preferred
 // scheme. Gives the text that the ::field-content of `field` shows: its value, with a space after a value that is empty
 // or ends in a line feed, so that the line that a caret stands on has text to place it. An empty control shows its
-// placeholder, on one line in a one-line control. A masked control shows a mark for each code point of its value.
+// placeholder, on one line in a one-line control. A masked control shows a mark for each code point of its value. A
+// button shows its label, or a space without width that keeps its line if the label is empty.
 template <typename Text>
 void fieldText(const PrDomElement* field, bool masked, Text text) {
     bool line = domIsHtml(field, PrDomTag_Input);
@@ -6239,6 +6280,12 @@ void fieldText(const PrDomElement* field, bool masked, Text text) {
         return;
     }
     PrTextBuffer value{};
+    if (cssBoxTraits(field).kind == CssBoxKind_Button) {
+        domButtonLabel(field, &value);
+        text(value.size != 0 ? prTextBufferView(&value) : PrStringView("\xe2\x80\x8b"));
+        prTextBufferReset(&value);
+        return;
+    }
     domControlValue(field, &value);
     if (value.size == 0 || value.data[value.size - 1] == '\n')
         prTextBufferAppend(&value, " ");
@@ -6261,6 +6308,8 @@ void eachGenerated(PrCssPresentation* r, const CssComputedStyle* style, CssPseud
         const PrDomElement* PR_NULLABLE originating, const CssCountingTexts& counters, bool* readsOutside, Text text,
         Image image) {
     if (pseudo == CssPseudo_FieldContent && originating != nullptr) {
+        if (!showsValue(originating))
+            return;
         fieldText(originating, isMasked(r, originating), text);
         return;
     }
@@ -6808,11 +6857,11 @@ bool visitPseudos(Walk& w, uint32_t at, PrDomElement* element, const CssComputed
     if (restyle && !suppressed && cachedMatches(r, at) != nullptr)
         r->entries.data[at].generating = generating;
     // Every list item has a marker, whose style shows whether it generates a box (css-lists-3/#marker-pseudo), and
-    // every text field has the part that holds its text.
+    // every control with a part of its own has it.
     if (restyle && !suppressed && r->entries.data[at].listItem)
         generating |= 1u << CssPseudo_Marker;
-    // A text field's part is its own, which no rule for unusual boxes suppresses.
-    if (restyle && holds && isTextField(element))
+    // A control's part is its own, which no rule for unusual boxes suppresses.
+    if (restyle && holds && hasPart(element, style))
         generating |= 1u << CssPseudo_FieldContent;
     // An element rendered in the top layer has a ::backdrop while it has a box (css-position-4/#backdrop). Its box is a
     // root before the element's, rather than among the children's (layoutRootsOf).
@@ -7073,8 +7122,8 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
     bool replaced = traits.kind == CssBoxKind_Replaced;
     bool semiReplaced = traits.kind == CssBoxKind_Button || traits.kind == CssBoxKind_TextField;
     bool childBox = (box && !replaced && traits.kind != CssBoxKind_LineBreak) || contents;
-    // A text control's children are its default value, which its ::field-content shows, and they have no boxes.
-    bool nodeBoxes = childBox && traits.kind != CssBoxKind_TextField;
+    // A control that shows its value in its ::field-content has no boxes for its children, such as a default value.
+    bool nodeBoxes = childBox && (traits.flags & CssBoxTraitFlag_ShowsValue) == 0;
     bool boxChanged = false;
     bool made = false;
     // The parent reconciles whether its box holds this element's children's boxes in the element's place.
@@ -8294,12 +8343,12 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
     PrLayoutNode& expected = contents ? cursor : own;
     box = box || contents;
     // Every list item has a marker, whose style shows whether it generates a box (css-lists-3/#marker-pseudo), and
-    // every text field has the part that holds its text.
+    // every control with a part of its own has it.
     bool shows = box && !unboxesToNothing(element);
     uint32_t generating = shows ? cssCascadeGenerating(&r->rules, &r->threads.data[0].scratch, element) : 0;
     if (shows && cssIsListItem(cached))
         generating |= 1u << CssPseudo_Marker;
-    if (box && isTextField(element))
+    if (box && hasPart(element, cached))
         generating |= 1u << CssPseudo_FieldContent;
     auto pseudoSame = [&](uint32_t which) {
         CssPseudo kind = CssPseudo(CssPseudo_Before + which);
@@ -8307,8 +8356,8 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
     };
     if (!pseudoSame(kMarkerPseudo) || !pseudoSame(kBeforePseudo) || !pseudoSame(kFieldContentPseudo))
         return false;
-    // A text control's children are its default value, which its ::field-content shows, and they have no boxes.
-    bool childBoxes = box && !isTextField(element);
+    // A control that shows its value in its ::field-content has no boxes for its children, such as a default value.
+    bool childBoxes = box && !showsValue(element);
     DomFlatChildren children = domFlatChildren(element);
     while (PrDomNode* child = domFlatNext(children)) {
         PrDomElement* e = domElementFromNode(child);
@@ -8878,6 +8927,10 @@ void applyBoxes(PrCssPresentation* r, const PrDomElement* PR_NULLABLE scope) {
             continue;
         if (r->entries.data[at].boxed) {
             if ((r->entries.data[at].ops & CssPresentationBoxOp_Remake) != 0) {
+                // The boxes of its children outlive it. Reconciling the new box places them in it.
+                PrLayoutNode remade = r->entries.data[at].layoutNode;
+                while (prLayoutNodeFirstChild(r->tree, remade) != kPrLayoutNodeNone)
+                    prLayoutTreeRemove(r->tree, prLayoutNodeFirstChild(r->tree, remade));
                 eraseBox(r, at);
                 r->entries.data[at].boxed = true;
             }
@@ -9734,7 +9787,7 @@ void cssPresentationStatesChanged(PrCssPresentation* presentation, PrDomElement*
 }
 
 void cssPresentationFieldChanged(PrCssPresentation* presentation, PrDomElement* element) {
-    if (!isTextField(element))
+    if (!showsValue(element))
         return;
     uint32_t at = cssPresentationNodeEntry(presentation, element);
     if (at == kHashMissing)
@@ -10848,7 +10901,7 @@ PrLayoutNode prCssPresentationLayoutNode(const PrCssPresentation* presentation, 
 
 PrLayoutNode prCssPresentationFieldText(const PrCssPresentation* presentation, const PrDomElement* element) {
     uint32_t at = cssPresentationNodeEntry(presentation, element);
-    if (at == kHashMissing)
+    if (at == kHashMissing || cssBoxTraits(element).kind != CssBoxKind_TextField)
         return kPrLayoutNodeNone;
     const CssPresentationPseudo* pseudo = presentation->entries.data[at].pseudos[kFieldContentPseudo];
     uint32_t own = pseudo != nullptr ? cssPresentationNodeEntry(presentation, pseudo) : kHashMissing;

@@ -406,7 +406,10 @@ bool isLineWidth(PrCssProperty property) {
         property == PrCssProperty_OutlineWidth || property == PrCssProperty_ColumnRuleWidth;
 }
 
-// Writes the context's element's accent color, and returns false if accent-color is auto or names AccentColor itself.
+PrColor systemColor(PrCssKeyword keyword, const CssColorContext& context);
+
+// Writes the context's element's accent color, over the canvas of its color scheme if it is not opaque
+// (css-ui-4/#widget-accent), and returns false if accent-color is auto or names AccentColor itself.
 bool accentOf(const CssColorContext& context, PrColor* out) {
     if (context.style == nullptr)
         return false;
@@ -414,7 +417,18 @@ bool accentOf(const CssColorContext& context, PrColor* out) {
     if (accent.count == 0 || cssValueIsKeyword(accent.values, PrCssKeyword_Auto) ||
             cssValueIsKeyword(accent.values, PrCssKeyword_Accentcolor))
         return false;
-    return cssResolveColor(accent, 0, context, out);
+    if (!cssResolveColor(accent, 0, context, out))
+        return false;
+    if (out->a < 1) {
+        PrColor canvas = systemColor(PrCssKeyword_Canvas, context);
+        *out = PrColor{
+            prF32Lerp(canvas.r, out->r, out->a),
+            prF32Lerp(canvas.g, out->g, out->a),
+            prF32Lerp(canvas.b, out->b, out->a),
+            1,
+        };
+    }
+    return true;
 }
 
 // The sRGB color that a system color stands for in a light or a dark color scheme (css-color-4/#css-system-colors), as

@@ -396,6 +396,15 @@ void leaveScript(HtmlParser* p) {
     --p->scripts;
 }
 
+// Runs a script that the parse met, whose element it has popped, so that the parse can go on within the script.
+void runParserScript(HtmlParser* p, PrDomElement* script) {
+    HtmlParserScript outer = htmlParserBeginScript(p);
+    PrStatus status = p->host.runScript(p->host.context, script);
+    htmlParserEndScript(p, outer);
+    if (p->status == PrStatus_Ok)
+        p->status = status;
+}
+
 // Lets go of the open elements and the active formatting elements once the parse runs again with no script running and
 // nothing paused, keeping the ones that script took out of their trees, which nothing else holds.
 void releaseOpen(HtmlParser* p) {
@@ -1078,9 +1087,7 @@ PrDomElement* insertForeignElement(Tree* t, DomNamespaceId space) {
 void processSvgScript(Tree* t, PrDomElement* script) {
     if (t->p->host.runScript == nullptr)
         return;
-    enterScript(t->p);
-    t->p->status = t->p->host.runScript(t->p->host.context, script);
-    leaveScript(t->p);
+    runParserScript(t->p, script);
 }
 
 // An element that the tree builder creates itself. It has no attributes, because no token named it.
@@ -2548,9 +2555,7 @@ bool processIn(Tree* t, HtmlInsertionMode mode) {
                     t->p->mode = t->p->original;
                     cssStyleBlockUpdate(open, DomInsertedBy_Parser);
                     if (t->tag == PrDomTag_Script && t->p->host.runScript != nullptr) {
-                        enterScript(t->p);
-                        t->p->status = t->p->host.runScript(t->p->host.context, open);
-                        leaveScript(t->p);
+                        runParserScript(t->p, open);
                     }
                     return false;
                 }
@@ -3031,7 +3036,7 @@ void run(HtmlParser* p) {
         if (!htmlTokenizerNext(&p->tokenizer))
             return;
         htmlParserProcess(p);
-        if (p->tokenizer.token.kind == HtmlTokenKind_Eof || p->status != PrStatus_Ok || p->paused || p->abandoned)
+        if (p->stopped || p->status != PrStatus_Ok || p->paused)
             return;
     }
 }
@@ -3153,6 +3158,8 @@ PrDomElement* htmlParserBeginFragment(HtmlParser* parser, PrDomElement* context)
 void htmlParserProcess(HtmlParser* parser) {
     HtmlParser* p = parser;
     releaseOpen(p);
+    bool processing = p->processing;
+    p->processing = true;
     Tree tree(p);
     tree.token = p->tokenizer.token;
     if (tree.token.kind == HtmlTokenKind_StartTag || tree.token.kind == HtmlTokenKind_EndTag) {
@@ -3169,13 +3176,16 @@ void htmlParserProcess(HtmlParser* parser) {
             opening = PrStringView{};
         if (opening.size != 0 && opening.data[0] == '\n') {
             htmlTokenAdvance(&p->tokenizer, &tree.token, 1);
-            if (htmlSpanEmpty(tree.token.data))
+            if (htmlSpanEmpty(tree.token.data)) {
+                p->processing = processing;
                 return;
+            }
         }
     }
 
     while (process(&tree)) {
     }
+    p->processing = processing;
     // html/#stop-parsing pops every node off the stack of open elements.
     if (tree.token.kind == HtmlTokenKind_Eof) {
         truncateOpen(p, 0);
@@ -3219,11 +3229,27 @@ void htmlParserRestore(HtmlParser* parser, const HtmlParserRest& rest) {
     parser->tokenizer.open = true;
 }
 
+HtmlParserScript htmlParserBeginScript(HtmlParser* parser) {
+    HtmlParserScript outer{
+        .insertion = htmlTokenizerBeginInsertion(&parser->tokenizer),
+        .processing = parser->processing,
+    };
+    enterScript(parser);
+    parser->processing = false;
+    return outer;
+}
+
+void htmlParserEndScript(HtmlParser* parser, HtmlParserScript script) {
+    htmlTokenizerEndInsertion(&parser->tokenizer, script.insertion);
+    parser->processing = script.processing;
+    leaveScript(parser);
+}
+
 void htmlParserWrite(HtmlParser* parser, PrStringView text) {
-    uint32_t at = parser->tokenizer.input.pos;
-    uint32_t before = parser->tokenizer.input.text.count;
-    htmlTokenizerInsert(&parser->tokenizer, text);
-    uint32_t size = parser->tokenizer.input.text.count - before;
+    HtmlTokenizer& tokenizer = parser->tokenizer;
+    uint32_t at = uint32_t(htmlInputText(&tokenizer).size);
+    htmlTokenizerInsert(&tokenizer, text);
+    uint32_t size = uint32_t(htmlInputText(&tokenizer).size) - at;
     // A write within the text that the last write inserted extends it.
     if (parser->writtenEnd > parser->writtenStart && at >= parser->writtenStart && at <= parser->writtenEnd) {
         parser->writtenEnd += size;
@@ -3231,6 +3257,12 @@ void htmlParserWrite(HtmlParser* parser, PrStringView text) {
         parser->writtenStart = at;
         parser->writtenEnd = at + size;
     }
+    if (parser->paused || parser->processing || parser->status != PrStatus_Ok)
+        return;
+    bool writing = tokenizer.writing;
+    tokenizer.writing = true;
+    run(parser);
+    tokenizer.writing = writing;
 }
 
 void htmlParserOpen(HtmlParser* parser) {

@@ -17,6 +17,13 @@ namespace pr_impl {
 // form's dialog for the dialog method.
 void htmlFormSubmit(PrDomElement* form, PrDomElement* submitter, bool fromSubmitMethod);
 
+// Returns the form's default button (html/#default-button): its first submit button in tree order, or null for none.
+PrDomElement* PR_NULLABLE htmlFormDefaultButton(PrDomElement* form);
+
+// Returns true if a form without a submit button submits as the user presses Enter in one of its fields: no more than
+// one of its fields blocks implicit submission (html/#implicit-submission).
+bool htmlFormSubmitsWithoutButton(PrDomElement* form);
+
 // Return true if the element is a button element, which has activation behavior (html/#the-button-element), and run it:
 // a submit button submits its form owner from itself. A disabled button does nothing.
 bool htmlButtonActivates(const PrDomElement* element);

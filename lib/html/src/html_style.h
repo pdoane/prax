@@ -170,8 +170,18 @@ constexpr char kHtmlStyle[] = "@namespace \"http://www.w3.org/1999/xhtml\";\n"
     " padding: 2px 3px; background-color: Field; color: FieldText; }\n"
     "input::field-content, input::placeholder { display: block; min-block-size: 1lh; unicode-bidi: inherit;"
     " white-space: pre; overflow: hidden; }\n"
+    "input:is([type=reset i], [type=button i], [type=submit i])::field-content { min-block-size: 0;"
+    " overflow: clip; text-overflow: inherit; }\n"
     "textarea { border: 1px solid ButtonBorder; padding: 2px 3px; background-color: Field; color: FieldText; overflow: auto; }\n"
     "textarea::field-content, textarea::placeholder { display: block; min-block-size: 1lh; unicode-bidi: inherit; }\n"
+    // The engine's look for a button, whose size is the one that web content expects of it. The types are tested in
+    // :where(), as those of a text field are.
+    "button, input:where([type=reset i], [type=button i], [type=submit i]) {"
+    " border: 2px solid color-mix(in srgb, ButtonBorder 50%, ButtonFace);"
+    " padding: 1px 6px; background-color: ButtonFace; color: ButtonText; }\n"
+    "button:disabled, input:where([type=reset i], [type=button i], [type=submit i]):disabled { color: GrayText; }\n"
+    "input[type=checkbox i] { margin: 3px 3px 3px 4px; }\n"
+    "input[type=radio i] { margin: 3px 3px 0 5px; }\n"
     // A control's ::field-content takes the rules of ::placeholder while its placeholder shows. The rule for the state
     // is what restyles the control when the state changes.
     ":placeholder-shown { text-overflow: ellipsis; }\n"
@@ -212,6 +222,28 @@ constexpr char kHtmlStyle[] = "@namespace \"http://www.w3.org/1999/xhtml\";\n"
     // element with the inert attribute (html/#the-inert-attribute) is inert through the interactivity property, which
     // its descendants inherit. The element stays inert whatever its author's rules say.
     "[inert] { interactivity: inert !important; }\n";
+
+// The native look (css-ui-4/#appearance-switching). A checkbox and a radio are not devolvable: the ::checkmark draws
+// them whole, frame and mark, in place of their own background and borders, and an author changes its colors through
+// accent-color. A check is two diagonal strokes that meet, and a radio's mark is a dot.
+constexpr char kHtmlStyleNative[] = "@namespace \"http://www.w3.org/1999/xhtml\";\n"
+    "input::checkmark { display: block; flex: 1; align-self: stretch; background-repeat: no-repeat; }\n"
+    "input[type=checkbox i]::checkmark { border-radius: 2px; background-color: ButtonBorder;"
+    " background-image: linear-gradient(Field, Field); background-position: center;"
+    " background-size: calc(100% - 2px) calc(100% - 2px); }\n"
+    "input[type=checkbox i]:is(:checked, :indeterminate:not([switch]))::checkmark { background-color: AccentColor; }\n"
+    "input[type=checkbox i]:checked::checkmark { background-image:"
+    " linear-gradient(to bottom right, transparent 38%, AccentColorText 38% 62%, transparent 62%),"
+    " linear-gradient(to top right, transparent 32%, AccentColorText 32% 68%, transparent 68%);"
+    " background-size: 55% 64%, 36% 36%; background-position: 82% 40%, 16% 72%; }\n"
+    "input[type=checkbox i]:indeterminate:not([switch])::checkmark { background-image:"
+    " linear-gradient(AccentColorText, AccentColorText); background-size: 64% 18%; background-position: center; }\n"
+    "input[type=radio i]::checkmark { border-radius: 50%; background-color: Field;"
+    " background-size: auto; background-position: center; background-image:"
+    " radial-gradient(closest-side, transparent calc(100% - 1.5px), ButtonBorder calc(100% - 0.5px)); }\n"
+    "input[type=radio i]:checked::checkmark { background-image: radial-gradient(closest-side, AccentColor 56%,"
+    " transparent 64% calc(100% - 1.5px), AccentColor calc(100% - 0.5px)); }\n"
+    "input:is([type=checkbox i], [type=radio i]):disabled::checkmark { accent-color: GrayText; opacity: 0.4; }\n";
 
 // The base look of the widgets rendered with their base appearance (css-forms-1/#basic-appearance-stylesheet): a widget
 // takes its colors and font from the page, inside a border of its text color.

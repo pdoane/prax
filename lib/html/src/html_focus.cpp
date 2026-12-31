@@ -182,6 +182,9 @@ void moveFocus(PrDomDocument* document, PrDomElement* PR_NULLABLE old, PrDomElem
             if (inner->focused != nullptr)
                 focusUpdate(inner, inner->focused, nullptr);
         }
+        htmlTextControlCommit(old);
+        if (document->focused != old)
+            return;
         document->focused = nullptr;
         cssPresentationStateMoved(old, nullptr, states, 3);
         htmlFocusUpdateEdited(document);
@@ -208,12 +211,12 @@ void focusUpdate(PrDomDocument* document, PrDomElement* PR_NULLABLE old, PrDomEl
     // The listeners of the focus events can remove either element and release what last held it, so both are held until
     // the events are done.
     if (old != nullptr)
-        domNodeRetain(old);
+        domNodeHold(old);
     if (focused != nullptr)
-        domNodeRetain(focused);
+        domNodeHold(focused);
     moveFocus(document, old, focused);
-    domNodeRelease(focused);
-    domNodeRelease(old);
+    domNodeUnhold(focused);
+    domNodeUnhold(old);
 }
 
 // Returns true if the element owns a focus navigation scope (html/#focus-navigation-scope-owner): a shadow host or a
@@ -590,7 +593,7 @@ bool focusSteps(PrDomElement* element, HtmlFocusIndication indication) {
     // The iframes around the document take the focus in the documents that hold them, outermost first
     // (html/#focus-chain). Their listeners can remove the target, which then takes no focus, and release what last held
     // it, so it is held until the focus has moved.
-    domNodeRetain(target);
+    domNodeHold(target);
     if (PrDomElement* container = htmlFrameContainer(document))
         htmlFocus(container, indication);
     bool kept = domIsConnected(target) && target->document == document;
@@ -604,7 +607,7 @@ bool focusSteps(PrDomElement* element, HtmlFocusIndication indication) {
         document->focusVisible = visible;
         focusUpdate(document, document->focused, target);
     }
-    domNodeRelease(target);
+    domNodeUnhold(target);
     return kept;
 }
 
@@ -671,11 +674,11 @@ bool htmlFocus(PrDomElement* element, HtmlFocusIndication indication) {
     // Whether an element is rendered can depend on its layout, as a container query decides a display. The flush can
     // release what last held an element that left its document, and the focusing steps run listeners that can remove
     // it, so the element is held across both.
-    domNodeRetain(element);
+    domNodeHold(element);
     if (PrCssPresentation* presentation = cssPresentationOf(element->document))
         cssPresentationFlush(presentation);
     bool focusable = focusSteps(element, indication);
-    domNodeRelease(element);
+    domNodeUnhold(element);
     return focusable;
 }
 
