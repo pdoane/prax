@@ -336,11 +336,13 @@ def compiler_launcher():
 
 
 def strict_warnings():
-    """The options that make CMake's warnings for project authors and its deprecation warnings errors. CMake 4.4 renamed
-    -Werror=dev to -Werror=author, and warns of the old name, which the CMake before it alone knows."""
+    """The options that make the compilers' warnings errors, in builds that take Prax as an application does too, and
+    CMake's warnings for project authors and its deprecation warnings. CMake 4.4 renamed -Werror=dev to -Werror=author,
+    and warns of the old name, which the CMake before it alone knows."""
     version = dev.output(["cmake", "--version"]).split()[2]
     major, minor = (int(part) for part in version.split(".")[:2])
-    return ["-Werror=author" if (major, minor) >= (4, 4) else "-Werror=dev", "-Werror=deprecated"]
+    return ["-Werror=author" if (major, minor) >= (4, 4) else "-Werror=dev", "-Werror=deprecated",
+            "-DCMAKE_COMPILE_WARNING_AS_ERROR=ON"]
 
 
 def openssl_root():

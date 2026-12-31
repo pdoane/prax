@@ -7,8 +7,8 @@
 # (C4244, C4245, C4267, C4018, C4389), which MSVC reports where a closed set's enum constant converts to the set's
 # integer type; shadowing (C4456, C4457, C4458); and the flow analysis that guesses at uninitialized variables and
 # unreachable code (C4701, C4703, C4702). Negating an unsigned value (C4146), truncating a constant in a cast (C4310),
-# adding constants of different enums (C5054), an array rvalue decaying in C (C4223), and padding a structure to the
-# alignment that a field requests (C4324) are deliberate.
+# adding constants of different enums (C5054), an array rvalue decaying in C (C4223), padding a structure to the
+# alignment that a field requests (C4324), and a switch over backends of which the build has none (C4065) are deliberate.
 #
 # A development build makes every warning an error, the linker's too. A build that includes Prax as a dependency keeps
 # the warnings, because a newer compiler's new warnings must not break a consumer's build.
@@ -31,7 +31,7 @@ set(_pr_gnu_warnings -Wall -Wimplicit-fallthrough -Wcast-qual -Wundef -Wdouble-p
 add_library(pr_warnings INTERFACE)
 target_compile_options(pr_warnings INTERFACE
     $<$<C_COMPILER_ID:MSVC>:/W4 /wd4190 /wd4201 /wd4200 /wd4244 /wd4245 /wd4267 /wd4018 /wd4389 /wd4456 /wd4457
-        /wd4458 /wd4701 /wd4703 /wd4702 /wd4146 /wd4310 /wd5054 /wd4223 /wd4324>
+        /wd4458 /wd4701 /wd4703 /wd4702 /wd4146 /wd4310 /wd5054 /wd4223 /wd4324 /wd4065>
     $<$<COMPILE_LANG_AND_ID:C,GNU>:${_pr_gnu_warnings}>
     $<$<COMPILE_LANG_AND_ID:CXX,GNU>:${_pr_gnu_warnings}>
     $<$<AND:$<NOT:$<C_COMPILER_ID:MSVC,GNU>>,$<COMPILE_LANGUAGE:C,CXX,OBJCXX>>:${_pr_wall} -Wshadow -Wconversion
@@ -214,58 +214,6 @@ function(pr_build_options dir)
     foreach (subdirectory IN LISTS subdirectories)
         pr_build_options(${subdirectory})
     endforeach()
-endfunction()
-
-# Shaders: Slang, compiled at build time into a shader library for each backend that the platform builds (Metal on Apple
-# platforms, Direct3D 12 on Windows, and Vulkan where the build has it), by shader_library.cmake. `source` compiles into
-# a header that holds the library's bytes as `const unsigned char <VARIABLE>[]`, which a source includes by the path of
-# the shader's directory under lib, or under the root outside lib: "<module>/.../<VARIABLE>.h". A shader includes
-# pr/gpu.slang, and INCLUDE names other directories that it includes from, and DEPENDS the files that it includes that
-# the build generates. DEFINES names macros that the source is compiled with, each defined to 1, so that one source
-# compiles into several libraries, each with a VARIABLE of its own.
-#
-# The command's output is a stamp it touches on every run, and the header is its byproduct, rewritten only when its
-# bytes change: a source that includes the header recompiles only when the shader does, and a build tool that compares
-# times (MSBuild), not only one that restats outputs (Ninja), sees the command as done once it has run, so a no-op
-# rebuild compiles no shader.
-#
-# METAL_SOURCE keeps the library's Metal code as source, as PR_GPU_METAL_SHADER_SOURCE does for every library.
-#
-#   pr_slang(<target> <source> VARIABLE <name> [METAL_SOURCE] [INCLUDE <directory>...] [DEPENDS <file>...]
-#            [DEFINES <macro>...])
-function(pr_slang target source)
-    cmake_parse_arguments(PARSE_ARGV 2 SLANG "METAL_SOURCE" "VARIABLE" "INCLUDE;DEPENDS;DEFINES")
-    set(metal_source OFF)
-    if (SLANG_METAL_SOURCE OR PR_GPU_METAL_SHADER_SOURCE)
-        set(metal_source ON)
-    endif()
-    cmake_path(ABSOLUTE_PATH source NORMALIZE)
-    cmake_path(RELATIVE_PATH source BASE_DIRECTORY ${PROJECT_SOURCE_DIR} OUTPUT_VARIABLE relative)
-    cmake_path(GET relative PARENT_PATH directory)
-    string(REGEX REPLACE "^lib/" "" directory "${directory}")
-    set(header ${PROJECT_BINARY_DIR}/slang/${directory}/${SLANG_VARIABLE}.h)
-    set(stamp ${PROJECT_BINARY_DIR}/slang/${directory}/${SLANG_VARIABLE}.stamp)
-    list(JOIN PR_SHADER_TARGETS "|" targets)
-    set(includes ${PROJECT_SOURCE_DIR}/lib/gpu/include ${SLANG_INCLUDE})
-    list(JOIN includes "|" includes)
-    list(JOIN SLANG_DEFINES "|" defines)
-    add_custom_command(OUTPUT ${stamp}
-        BYPRODUCTS ${header}
-        COMMAND ${CMAKE_COMMAND} -DSLANGC=${PR_SLANGC} -DTARGETS=${targets} -DVARIABLE=${SLANG_VARIABLE}
-            -DMETAL_SDK=${PR_METAL_SDK} -DMETAL_SOURCE=${metal_source} -DINCLUDES=${includes} -DDEFINES=${defines}
-            -DSOURCE=${source}
-            -DHEADER=${header} -DSTAMP=${stamp}
-            -DDEPFILE=${stamp}.d
-            -DSCRATCH=${PROJECT_BINARY_DIR}/slang/${directory}/${SLANG_VARIABLE} -DROOT=${PROJECT_SOURCE_DIR}
-            -P ${PROJECT_SOURCE_DIR}/cmake/shader_library.cmake
-        DEPENDS ${source} ${PROJECT_SOURCE_DIR}/cmake/shader_library.cmake
-            ${PROJECT_SOURCE_DIR}/cmake/shader_reflect.cmake
-            ${PROJECT_SOURCE_DIR}/lib/gpu/include/pr/gpu.slang ${SLANG_DEPENDS}
-        DEPFILE ${stamp}.d
-        COMMENT "Compiling ${relative}"
-        VERBATIM)
-    target_sources(${target} PRIVATE ${stamp} ${header})
-    target_include_directories(${target} PRIVATE ${PROJECT_BINARY_DIR}/slang)
 endfunction()
 
 # Embeds files in a target's binary. FILES are paths under `directory`. Their contents go into a generated header, which
@@ -607,23 +555,30 @@ function(pr_program name)
     endif()
 endfunction()
 
-# Packages the Android program `target` (pr_program) as <target>.apk, the application org.prax.<target>, once it is
+# Packages the Android program `target`, a shared library, as <target>.apk, the application org.prax.<target>, once it is
 # linked, with its resources and the Java sources of the libraries that it links, which pr_stage_resources finds once
 # every target is declared. The application is debuggable unless the build is a Release, which lets the runner that
 # launches it hand it arguments and an environment. Called in the directory that declares the target.
 #
-#   pr_android_package(<target>)
+# Its activity is lib/app's (android_manifest.xml.in). An application with an activity of its own gives its MANIFEST,
+# which is configured with the same variables.
+#
+#   pr_android_package(<target> [MANIFEST <file>])
 function(pr_android_package target)
+    cmake_parse_arguments(PARSE_ARGV 1 PACKAGE "" "MANIFEST" "")
     get_property(scripts GLOBAL PROPERTY PR_RESOURCES_DIR)
     set(work ${PROJECT_BINARY_DIR}/packages/${target})
-    set_property(TARGET ${target} PROPERTY PR_ANDROID_PACKAGE ${work})
+    if (NOT PACKAGE_MANIFEST)
+        set(PACKAGE_MANIFEST ${scripts}/android_manifest.xml.in)
+    endif()
+    set_target_properties(${target} PROPERTIES PR_PROGRAM TRUE PR_ANDROID_PACKAGE ${work})
     set(PR_ANDROID_PROGRAM ${target})
     string(REGEX REPLACE "^android-" "" PR_ANDROID_MIN_SDK "${ANDROID_PLATFORM}")
     set(PR_ANDROID_DEBUGGABLE true)
     if (CMAKE_BUILD_TYPE STREQUAL "Release")
         set(PR_ANDROID_DEBUGGABLE false)
     endif()
-    configure_file(${scripts}/android_manifest.xml.in ${work}/AndroidManifest.xml @ONLY)
+    configure_file(${PACKAGE_MANIFEST} ${work}/AndroidManifest.xml @ONLY)
     set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${work}/AndroidManifest.xml
         ${scripts}/android_package.cmake)
     add_custom_command(TARGET ${target} POST_BUILD
