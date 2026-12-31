@@ -45,20 +45,16 @@ constexpr VulkanExtensionFlags kRequiredExtensions = vulkanExtensionFlag(VulkanE
     vulkanExtensionFlag(VulkanExtension_KHR_push_descriptor);
 constexpr VulkanExtensionFlags kOptionalExtensions = vulkanExtensionFlag(VulkanExtension_KHR_swapchain);
 
-// The extensions of video decoding: the queue's, and each codec's with the operation that it decodes. A device decodes
-// video where it has the queue's extensions, a queue family that decodes, and a codec's extension.
-const char* const kVideoQueueExtensions[] = {
-    VK_KHR_VIDEO_QUEUE_EXTENSION_NAME,
-    VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME,
-};
+// The extension of each codec that a device decodes, and its operation. A device decodes video where it has a codec's
+// extension, with those that it depends on, and a queue family that decodes the codec.
 struct VideoCodecExtension {
-    const char* name;
+    VulkanExtension extension;
     VkVideoCodecOperationFlagBitsKHR operation;
 };
 constexpr VideoCodecExtension kVideoCodecExtensions[] = {
-    {VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR},
-    {VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR},
-    {VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR},
+    {VulkanExtension_KHR_video_decode_h264, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR},
+    {VulkanExtension_KHR_video_decode_h265, VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR},
+    {VulkanExtension_KHR_video_decode_av1, VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR},
 };
 
 // Sets the features that the backend needs in `features`.
@@ -70,7 +66,6 @@ void require(VulkanFeatures& features) {
     core.drawIndirectFirstInstance = VK_TRUE;
     core.depthBiasClamp = VK_TRUE;
     core.fragmentStoresAndAtomics = VK_TRUE;
-    core.vertexPipelineStoresAndAtomics = VK_TRUE;
     core.shaderStorageImageReadWithoutFormat = VK_TRUE;
     core.shaderStorageImageWriteWithoutFormat = VK_TRUE;
     features.vulkan11.shaderDrawParameters = VK_TRUE;
@@ -132,9 +127,7 @@ constexpr FeatureGroup kTargetReads = {
 // Shaders read acceleration structures by their addresses, and builds read their geometry and instances by theirs.
 constexpr FeatureGroup kRayQuery = {
     .flag = PrGpuFeatureFlag_RayQuery,
-    .extensions = vulkanExtensionFlag(VulkanExtension_KHR_acceleration_structure) |
-        vulkanExtensionFlag(VulkanExtension_KHR_ray_query) |
-        vulkanExtensionFlag(VulkanExtension_KHR_deferred_host_operations),
+    .extensions = vulkanExtensionFlag(VulkanExtension_KHR_ray_query),
     .want = [](VulkanFeatures& features) {
         features.accelerationStructure.accelerationStructure = VK_TRUE;
         features.rayQuery.rayQuery = VK_TRUE;
@@ -154,12 +147,22 @@ VulkanFeatures featuresOf(const FeatureGroup& group) {
 
 // Returns true if a device of `extensions` and `features` has the whole of `group`.
 bool hasGroup(const FeatureGroup& group, VulkanExtensionFlags extensions, const VulkanFeatures& features) {
-    return group.built && (extensions & group.extensions) == group.extensions &&
+    return group.built && vulkanExtensionsEnabled(group.extensions, extensions) != 0 &&
         vulkanFeaturesCover(features, featuresOf(group));
 }
 
-// The extensions that an adapter has of those that the backend knows, and its features of the structures that they
-// allow.
+// Returns the extensions among `properties` that the backend knows.
+VulkanExtensionFlags extensionsOf(const RawArray<VkExtensionProperties>& properties) {
+    VulkanExtensionFlags extensions = 0;
+    for (uint32_t i = 0; i < properties.count; ++i) {
+        const char* name = properties.data[i].extensionName;
+        extensions |= vulkanExtensionsNamed(&name, 1);
+    }
+    return extensions;
+}
+
+// The extensions that an adapter and the device's instance have of those that the backend knows, and the adapter's
+// features of the structures that they allow.
 struct Adapter {
     VulkanExtensionFlags extensions;
     VulkanFeatures features;
@@ -172,10 +175,7 @@ Adapter adapterOf(VulkanDevice* d, VkPhysicalDevice physical) {
     RawArray<VkExtensionProperties> properties;
     properties.resize(count);
     d->vk.EnumerateDeviceExtensionProperties(physical, nullptr, &count, properties.data);
-    for (uint32_t i = 0; i < count; ++i) {
-        const char* name = properties.data[i].extensionName;
-        adapter.extensions |= vulkanExtensionsNamed(&name, 1);
-    }
+    adapter.extensions = d->instanceExtensions | extensionsOf(properties);
     properties.reset();
     vulkanFeaturesLink(adapter.features, adapter.extensions);
     d->vk.GetPhysicalDeviceFeatures2(physical, &adapter.features.features);
@@ -187,14 +187,6 @@ bool sameName(const char* a, const char* b) {
     while (a[i] == b[i] && a[i] != '\0')
         ++i;
     return a[i] == b[i];
-}
-
-bool hasExtension(const RawArray<VkExtensionProperties>& extensions, const char* name) {
-    for (uint32_t i = 0; i < extensions.count; ++i) {
-        if (sameName(extensions.data[i].extensionName, name))
-            return true;
-    }
-    return false;
 }
 
 VKAPI_ATTR VkBool32 VKAPI_CALL validationMessage(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
@@ -251,19 +243,12 @@ PrStatus createInstance(VulkanDevice* d, bool validation) {
     RawArray<VkExtensionProperties> available;
     available.resize(count);
     d->vk.EnumerateInstanceExtensionProperties(nullptr, &count, available.data);
-    RawArray<const char*> extensions;
-    const char* surface = vulkanSurfaceExtension();
-    if (surface != nullptr && hasExtension(available, VK_KHR_SURFACE_EXTENSION_NAME) &&
-            hasExtension(available, surface)) {
-        extensions.push(VK_KHR_SURFACE_EXTENSION_NAME);
-        extensions.push(surface);
-    }
-    if (hasExtension(available, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
-        extensions.push(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
-    bool debugUtils = hasExtension(available, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-    if (debugUtils)
-        extensions.push(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    VulkanExtensionFlags wanted = vulkanSurfaceExtensions() | vulkanExtensionFlag(VulkanExtension_EXT_debug_utils) |
+        vulkanExtensionFlag(VulkanExtension_EXT_swapchain_colorspace);
+    d->instanceExtensions = vulkanExtensionsEnabled(wanted, extensionsOf(available));
     available.reset();
+    const char* names[VulkanExtension_Count];
+    uint32_t nameCount = vulkanExtensionNames(d->instanceExtensions, VulkanExtensionLevel_Instance, names);
 
     RawArray<const char*> layers;
     if (validation) {
@@ -285,19 +270,18 @@ PrStatus createInstance(VulkanDevice* d, bool validation) {
     VkInstanceCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     info.pApplicationInfo = &application;
-    info.enabledExtensionCount = extensions.count;
-    info.ppEnabledExtensionNames = extensions.data;
+    info.enabledExtensionCount = nameCount;
+    info.ppEnabledExtensionNames = names;
     info.enabledLayerCount = layers.count;
     info.ppEnabledLayerNames = layers.data;
     VkResult result = d->vk.CreateInstance(&info, nullptr, &d->instance);
-    extensions.reset();
     bool validated = layers.count != 0;
     layers.reset();
     if (result != VK_SUCCESS)
         return PrStatus_NotSupported;
     d->ownsInstance = true;
     loadInstance(d);
-    if (validated && debugUtils && d->vk.CreateDebugUtilsMessengerEXT != nullptr) {
+    if (validated && d->vk.CreateDebugUtilsMessengerEXT != nullptr) {
         VkDebugUtilsMessengerCreateInfoEXT messenger{};
         messenger.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
         messenger.messageSeverity =
@@ -386,30 +370,17 @@ struct VideoDecodeQueue {
     VkVideoCodecOperationFlagsKHR operations;
 };
 
-// Returns the extensions of the device's adapter.
-RawArray<VkExtensionProperties> extensionsOf(VulkanDevice* d) {
-    uint32_t count = 0;
-    d->vk.EnumerateDeviceExtensionProperties(d->physical, nullptr, &count, nullptr);
-    RawArray<VkExtensionProperties> available;
-    available.resize(count);
-    d->vk.EnumerateDeviceExtensionProperties(d->physical, nullptr, &count, available.data);
-    return available;
-}
-
-// Picks the queue family that decodes video on the device's adapter, whose extensions are `available`: the first that
-// decodes a codec whose extension the adapter has. A family that also draws gives its second queue, and decodes no
-// video if it has one queue, which the device's own work takes.
-VideoDecodeQueue videoDecodeQueueOf(VulkanDevice* d, const RawArray<VkExtensionProperties>& available) {
-    bool queues = true;
-    for (const char* name : kVideoQueueExtensions)
-        queues = queues && hasExtension(available, name);
+// Picks the queue family that decodes video on the device's adapter, where `available` are its extensions and the
+// instance's: the first that decodes a codec whose extension the adapter has. A family that also draws gives its second
+// queue, and decodes no video if it has one queue, which the device's own work takes.
+VideoDecodeQueue videoDecodeQueueOf(VulkanDevice* d, VulkanExtensionFlags available) {
     VkVideoCodecOperationFlagsKHR codecs = 0;
     for (const VideoCodecExtension& codec : kVideoCodecExtensions) {
-        if (hasExtension(available, codec.name))
+        if (vulkanExtensionsEnabled(vulkanExtensionFlag(codec.extension), available) != 0)
             codecs |= codec.operation;
     }
     VideoDecodeQueue found{};
-    if (!queues || codecs == 0)
+    if (codecs == 0)
         return found;
     uint32_t count = 0;
     d->vk.GetPhysicalDeviceQueueFamilyProperties2(d->physical, &count, nullptr);
@@ -444,7 +415,7 @@ VideoDecodeQueue videoDecodeQueueOf(VulkanDevice* d, const RawArray<VkExtensionP
 PrStatus createDevice(VulkanDevice* d) {
     d->queueFamily = queueFamilyOf(d, d->physical);
     Adapter adapter = adapterOf(d, d->physical);
-    VulkanExtensionFlags extensions = kRequiredExtensions | (kOptionalExtensions & adapter.extensions);
+    VulkanExtensionFlags wanted = kRequiredExtensions | kOptionalExtensions | vulkanSharedMemoryExtensions();
     VulkanFeatures& enabled = d->enabled;
     optional(enabled);
     vulkanFeaturesKeep(enabled, adapter.features);
@@ -453,36 +424,19 @@ PrStatus createDevice(VulkanDevice* d) {
     vulkanFeaturesAdd(enabled, required);
     for (const FeatureGroup* group : kFeatureGroups) {
         if (hasGroup(*group, adapter.extensions, adapter.features)) {
-            extensions |= group->extensions;
+            wanted |= group->extensions;
             vulkanFeaturesAdd(enabled, featuresOf(*group));
         }
     }
-    d->extensions = extensions;
-    vulkanFeaturesLink(enabled, extensions);
-    const char* names[VulkanExtension_Count + countOf(kVideoQueueExtensions) + countOf(kVideoCodecExtensions) + 1];
-    uint32_t nameCount = 0;
-    for (VulkanExtension k = 0; k < VulkanExtension_Count; ++k) {
-        if ((extensions & vulkanExtensionFlag(k)) != 0)
-            names[nameCount++] = vulkanExtensionName(k);
+    VideoDecodeQueue video = videoDecodeQueueOf(d, adapter.extensions);
+    for (const VideoCodecExtension& codec : kVideoCodecExtensions) {
+        if ((video.operations & codec.operation) != 0)
+            wanted |= vulkanExtensionFlag(codec.extension);
     }
-    // The extensions that the backend's own lists do not name: the one that imports memory that Direct3D shares, and
-    // those of video decoding.
-    RawArray<VkExtensionProperties> available = extensionsOf(d);
-    const char* shared = vulkanSharedMemoryExtension();
-    bool importsShared = shared != nullptr && hasExtension(available, shared);
-    if (importsShared)
-        names[nameCount++] = shared;
-    VideoDecodeQueue video = videoDecodeQueueOf(d, available);
-    available.reset();
-    if (video.operations != 0) {
-        for (const char* name : kVideoQueueExtensions)
-            names[nameCount++] = name;
-        for (const VideoCodecExtension& codec : kVideoCodecExtensions) {
-            if ((video.operations & codec.operation) != 0)
-                names[nameCount++] = codec.name;
-        }
-    }
-
+    d->extensions = vulkanExtensionsEnabled(wanted, adapter.extensions);
+    vulkanFeaturesLink(enabled, d->extensions);
+    const char* names[VulkanExtension_Count];
+    uint32_t nameCount = vulkanExtensionNames(d->extensions, VulkanExtensionLevel_Device, names);
     // The device's queue, and the queue that decodes video: the second of the same family, or the first of its own.
     float priorities[2] = {1, 1};
     VkDeviceQueueCreateInfo queues[2]{};
@@ -514,6 +468,7 @@ PrStatus createDevice(VulkanDevice* d) {
     // placed it, although they report its format as importable.
     VkPhysicalDeviceProperties properties;
     d->vk.GetPhysicalDeviceProperties(d->physical, &properties);
+    bool importsShared = (d->extensions & vulkanSharedMemoryExtensions()) != 0;
     d->importsShared = importsShared;
     d->importsSharedPlanar = importsShared && properties.vendorID != kNvidiaVendor;
     if (importsShared)
@@ -756,6 +711,9 @@ PrStatus initialize(GpuSharedDevice* device) {
     if (o.instance != nullptr) {
         d->instance = static_cast<VkInstance>(o.instance);
         loadInstance(d);
+        // The application enabled what its instance has, and an instance gives the functions of only that.
+        if (d->vk.DestroySurfaceKHR != nullptr)
+            d->instanceExtensions = vulkanExtensionFlag(VulkanExtension_KHR_surface);
     } else {
         status = createInstance(d, o.validation);
     }
@@ -944,14 +902,8 @@ PrGpuVulkanMemoryInfo prGpuVulkanMemoryInfo(const PrGpuDevice* device) {
 
 uint32_t prGpuVulkanDeviceExtensions(const char* const* PR_NULLABLE* PR_NONNULL out) {
     static const char* names[VulkanExtension_Count];
-    static const uint32_t count = [] {
-        uint32_t n = 0;
-        for (VulkanExtension k = 0; k < VulkanExtension_Count; ++k) {
-            if ((kRequiredExtensions & vulkanExtensionFlag(k)) != 0)
-                names[n++] = vulkanExtensionName(k);
-        }
-        return n;
-    }();
+    static const uint32_t count = vulkanExtensionNames(
+        vulkanExtensionsEnabled(kRequiredExtensions, ~VulkanExtensionFlags(0)), VulkanExtensionLevel_Device, names);
     *out = names;
     return count;
 }

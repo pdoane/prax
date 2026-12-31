@@ -1,14 +1,17 @@
-// The device extensions that the Vulkan backend knows, and the chain of feature structures that it reads from an
-// adapter and enables on a device.
+// The extensions that the Vulkan backend knows, and the chain of feature structures that it reads from an adapter and
+// enables on a device.
 //
-// An extension is known by its place in PR_VULKAN_DEVICE_EXTENSIONS, and a set of them is a mask of those places. A
-// feature structure that an extension adds is linked into a chain only where the set holds the extension, since an
-// adapter reads only the structures of the extensions that it has. Every structure of the chain is a header followed by
-// VkBool32 features, so chains are compared and combined feature by feature.
+// The backend enables only the sets of extensions that vulkanExtensionsEnabled returns, so that none is enabled without
+// what it depends on (vulkan_extensions.h). A feature structure that an extension adds is linked into a chain only
+// where the set holds the extension, since an adapter reads only the structures of the extensions that it has. Every
+// structure of the chain is a header followed by VkBool32 features, so chains are compared and combined feature by
+// feature.
 
 #pragma once
 
 #include "pr/base.h"
+
+#include "gpu/backends/vulkan/src/vulkan_extensions.h"
 
 // The backend calls Vulkan through the functions that it loads for each device, never through the loader's exports.
 #define VK_NO_PROTOTYPES
@@ -18,37 +21,19 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
 
-// The device extensions that the backend enables, required or where the adapter has them, by their names without the
-// VK_ prefix.
-#define PR_VULKAN_DEVICE_EXTENSIONS(X) \
-    X(EXT_mutable_descriptor_type) \
-    X(KHR_acceleration_structure) \
-    X(KHR_deferred_host_operations) \
-    X(KHR_dynamic_rendering_local_read) \
-    X(KHR_push_descriptor) \
-    X(KHR_ray_query) \
-    X(KHR_swapchain)
-
-// An extension, by its place in PR_VULKAN_DEVICE_EXTENSIONS.
-#define PR_VULKAN_EXTENSION_ENUM(name) VulkanExtension_##name,
-enum {
-    PR_VULKAN_DEVICE_EXTENSIONS(PR_VULKAN_EXTENSION_ENUM)
-    VulkanExtension_Count,
-};
-#undef PR_VULKAN_EXTENSION_ENUM
-typedef uint32_t VulkanExtension;
-
-// A set of extensions: bit k is extension k.
-typedef uint32_t VulkanExtensionFlags;
-static_assert(VulkanExtension_Count <= 32);
-
 // Returns the set of one extension.
 constexpr VulkanExtensionFlags vulkanExtensionFlag(VulkanExtension extension) {
     return VulkanExtensionFlags(1) << extension;
 }
 
-// Returns an extension's name, as vkCreateDevice takes it.
-const char* vulkanExtensionName(VulkanExtension extension);
+// Returns the extensions to enable of those `wanted`, where the system has those `available`: each that is available
+// with all that it depends on, and what it depends on.
+VulkanExtensionFlags vulkanExtensionsEnabled(VulkanExtensionFlags wanted, VulkanExtensionFlags available);
+
+// Writes the names of the extensions of `level` among `extensions` to `names`, as vkCreateInstance and vkCreateDevice
+// take them, and returns their number.
+uint32_t vulkanExtensionNames(VulkanExtensionFlags extensions, VulkanExtensionLevel level,
+    const char* PR_NULLABLE (&names)[VulkanExtension_Count]);
 
 // Returns the set of the known extensions among `count` names. Unknown names are left out.
 VulkanExtensionFlags vulkanExtensionsNamed(const char* PR_NONNULL const* PR_NULLABLE names, uint32_t count);

@@ -26,8 +26,7 @@ pr_dependency(kb
     SOURCE_SUBDIR none
 )
 
-# The Vulkan API's headers, which lib/gpu's Vulkan backend is built against. The backend loads the system's Vulkan
-# loader when it creates a device, so nothing links to an SDK.
+# The Vulkan API's headers, for a system that has none installed (cmake/vulkan_headers.cmake).
 pr_dependency(vulkan_headers
     URL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.366.tar.gz
     URL_HASH SHA256=577b90c208e6fd39ec9a1460e48772f63c76f6f5afb441df2a977a0fdb3f618c

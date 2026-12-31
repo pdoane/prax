@@ -21,15 +21,15 @@ void vulkanLog(const char* prefix, const char* text);
 // Writes that the device's timeline is at `reached` and has not reached `fence` after `seconds`.
 void vulkanLogStall(uint64_t reached, uint64_t fence, uint32_t seconds);
 
-// The instance extension that creates surfaces on this system, or null.
-const char* PR_NULLABLE vulkanSurfaceExtension(void);
+// The instance extensions that create surfaces on this system.
+VulkanExtensionFlags vulkanSurfaceExtensions(void);
 
 // Creates a surface over a native one, for a swap chain that `desc` describes.
 VkResult vulkanSurfaceCreate(VulkanDevice* d, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
     VkSurfaceKHR PR_NULLABLE* PR_NONNULL out);
 
-// The device extension that imports the memory of textures that another API shares by handle on this system, or null.
-const char* PR_NULLABLE vulkanSharedMemoryExtension(void);
+// The device extensions that import the memory of textures that another API shares by handle on this system.
+VulkanExtensionFlags vulkanSharedMemoryExtensions(void);
 
 // Allocates the memory of `image`, made for external memory of a Direct3D 11 texture, over the texture that the NT
 // handle `handle` shares, and binds it. The caller keeps the handle. Returns the result of the call that failed.

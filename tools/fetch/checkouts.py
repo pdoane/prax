@@ -496,6 +496,8 @@ ARLINGTON_COMMIT = "cdc485e4238c55bbd6204f6fda31997245d54b71"
 # The Adobe Glyph List and the list of ITC Zapf Dingbats (BSD-3-Clause), whose names the font generator maps to code
 # points.
 AGL_COMMIT = "4036a9ca80a62f64f9de4f7321a9a045ad0ecfd6"
+# The release of the Vulkan registry whose extensions the Vulkan generator reads.
+VULKAN_VERSION = "1.4.366"
 # Adobe's archive of the AFM files of the standard 14 fonts, with the notice under which Adobe licenses them for any use
 # (MustRead.html), for the PDF fonts generator. The archive has no versions, so its digest pins it.
 CORE14_AFM_URL = "https://download.macromedia.com/pub/developer/opentype/tech-notes/Core14_AFMs.zip"
@@ -1043,6 +1045,10 @@ CHECKOUTS = {
     "agl": lambda: [Files("agl", [
         (name, "https://raw.githubusercontent.com/adobe-type-tools/agl-aglfn/%s/%s" % (AGL_COMMIT, name))
         for name in ("glyphlist.txt", "zapfdingbats.txt", "LICENSE.md")], ("commit", AGL_COMMIT))],
+    # The registry of the Vulkan API, for the Vulkan generator.
+    "vulkan_registry": lambda: [Files("vulkan-registry", [
+        ("vk.xml", "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/v%s/registry/vk.xml"
+         % VULKAN_VERSION)], ("version", VULKAN_VERSION))],
     # The AFM files of the standard 14 fonts, with Adobe's notice, for the PDF fonts generator.
     "core14_afm": lambda: [Zip("core14-afm", CORE14_AFM_URL, CORE14_AFM_DIGEST)],
     # The predefined CMaps and the CMaps of the character collections to Unicode, for the PDF CMaps generator.

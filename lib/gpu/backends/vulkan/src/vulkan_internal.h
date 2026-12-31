@@ -555,6 +555,7 @@ struct VulkanDevice : GpuSharedDevice {
 
     // The extensions and features that the device was created with, by the backend or the application. Memory and
     // buffers have device addresses where it has bufferDeviceAddress.
+    VulkanExtensionFlags instanceExtensions;
     VulkanExtensionFlags extensions;
     VulkanFeatures enabled;
     bool localRead;                 // true if a draw reads its target as an input attachment
