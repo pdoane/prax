@@ -511,7 +511,8 @@ struct VulkanSwapImage {
 
 // A swap chain, and the frames in flight that use its images.
 struct VulkanSwapChain : GpuSharedSwapChain {
-    VkSurfaceKHR nativeSurface;
+    VkSurfaceKHR nativeSurface;     // null once a lost surface is closed, until an acquire opens another
+    bool surfaceLost;               // Vulkan reported it, and the next acquire closes the surface
     VkSwapchainKHR swapChain;
     VkFormat format;
     VkColorSpaceKHR space;
