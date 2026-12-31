@@ -113,6 +113,16 @@ void uiKitSetAwake(PrApp* app, PrAppAwakeFlags flags) {
         UIApplication.sharedApplication.idleTimerDisabled = flags != 0;
 }
 
+#if TARGET_OS_IOS
+// Returns a generator of the class for what happens in `view`, which systems before iOS 17.5 are not told.
+template <typename Generator>
+Generator* feedbackGenerator(UIView* view) {
+    if (@available(iOS 17.5, *))
+        return [Generator feedbackGeneratorForView:view];
+    return [[Generator alloc] init];
+}
+#endif
+
 // Only iOS's devices have haptics.
 void uiKitHapticPlay(PrApp* app, PrAppHaptic haptic) {
 #if !TARGET_OS_IOS
@@ -126,7 +136,7 @@ void uiKitHapticPlay(PrApp* app, PrAppHaptic haptic) {
     UINotificationFeedbackType outcome = UINotificationFeedbackTypeSuccess;
     switch (haptic) {
         case PrAppHaptic_Selection:
-            [[UISelectionFeedbackGenerator feedbackGeneratorForView:view] selectionChanged];
+            [feedbackGenerator<UISelectionFeedbackGenerator>(view) selectionChanged];
             return;
         case PrAppHaptic_Light: break;
         case PrAppHaptic_Medium: impact = UIImpactFeedbackStyleMedium; break;
@@ -135,10 +145,12 @@ void uiKitHapticPlay(PrApp* app, PrAppHaptic haptic) {
         case PrAppHaptic_Warning: outcome = UINotificationFeedbackTypeWarning; break;
         default: outcome = UINotificationFeedbackTypeError; break;
     }
-    if (haptic <= PrAppHaptic_Heavy)
+    if (haptic > PrAppHaptic_Heavy)
+        [feedbackGenerator<UINotificationFeedbackGenerator>(view) notificationOccurred:outcome];
+    else if (@available(iOS 17.5, *))
         [[UIImpactFeedbackGenerator feedbackGeneratorWithStyle:impact forView:view] impactOccurred];
     else
-        [[UINotificationFeedbackGenerator feedbackGeneratorForView:view] notificationOccurred:outcome];
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:impact] impactOccurred];
 #endif
 }
 

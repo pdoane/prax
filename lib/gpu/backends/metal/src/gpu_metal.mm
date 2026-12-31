@@ -574,13 +574,14 @@ void commandsPopGroup(PrGpuCommands* commands) {
 // Begins a new encoder for the work after the barrier, which the chain of fences then orders. A barrier that holds the
 // vertex stage brings the vertex fence up to date on an empty encoder of the chain.
 void barrier(Device* d, Commands* c, PrGpuAccessFlags before, PrGpuAccessFlags after) {
-    MTLStages wait = gpuMetalStages(before);
-    MTLStages hold = gpuMetalStages(after);
-    if (wait == 0 || hold == 0)
+    // A present and a discard are no work of an encoder's.
+    constexpr PrGpuAccessFlags kNoWork = PrGpuAccessFlag_Present | PrGpuAccessFlag_Discard;
+    if ((before & ~kNoWork) == 0 || (after & ~kNoWork) == 0)
         return;
     PR_ASSERT(c->pass == nullptr);
     endEncoders(d, c);
-    if ((hold & MTLStageVertex) != 0) {
+    if ((after & (PrGpuAccessFlag_IndexRead | PrGpuAccessFlag_IndirectRead | PrGpuAccessFlag_VertexRead |
+            PrGpuAccessFlag_VertexWrite)) != 0) {
         @autoreleasepool {
             id<MTLBlitCommandEncoder> sync = [c->buffer blitCommandEncoder];
             [sync waitForFence:d->orderFence];
@@ -969,10 +970,13 @@ PrStatus initializeDevice(GpuSharedDevice* device) {
             metal = MTLCreateSystemDefaultDevice();
         if (metal == nil)
             return PrStatus_NotSupported;
-        // Metal 3's encoders make resident what they bind, so only a bindless device keeps a residency set.
+        // Metal 3's encoders make resident what they bind, so only a bindless device keeps a residency set. A system
+        // without residency sets has no bindless.
         GpuMetalDeviceFlags flags = 0;
-        if ([metal supportsFamily:MTLGPUFamilyMetal3] && !o.slotsOnly)
-            flags = GpuMetalDeviceFlag_Bindless | GpuMetalDeviceFlag_Residency;
+        if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, visionOS 2.0, *)) {
+            if ([metal supportsFamily:MTLGPUFamilyMetal3] && !o.slotsOnly)
+                flags = GpuMetalDeviceFlag_Bindless | GpuMetalDeviceFlag_Residency;
+        }
         gpuMetalDeviceOpen(d, metal, flags);
         // Ray queries reach structures by their resource ids, through the bindless heap. Metal 4's command buffers do
         // not build them yet.

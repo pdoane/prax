@@ -79,7 +79,7 @@ pr_backend(text harfbuzz SHARED font_cache INCLUDE backends/harfbuzz/include SOU
 
 pr_backend(text coretext SHARED font_cache INCLUDE backends/coretext/include SOURCES
     backends/coretext/src/text_coretext.cpp
-    LINK "-framework CoreText" "-framework CoreFoundation" "-framework CoreGraphics")
+    LINK prax::unicode "-framework CoreText" "-framework CoreFoundation" "-framework CoreGraphics")
 
 # The shaper selector, which only programs link.
 pr_select(text INCLUDE select/include SOURCES select/src/text_select.cpp)

@@ -11,6 +11,7 @@
 #include "pr/apple_string.h"
 #include "pr/raw_array.h"
 #include "pr/sort.h"
+#include "pr/unicode.h"
 #include "pr/utf8.h"
 #include "pr/vec.h"
 
@@ -262,6 +263,16 @@ void destroyBackend(PrTextShaper* shaper) {
     prMemoryFree(c);
 }
 
+// Returns true if `glyph` is the font's own glyph of a character that is ignored by default, rather than one that the
+// character is part of.
+bool isIgnorableGlyph(const PrTextRun* run, const PrTextGlyph& glyph) {
+    uint32_t codePoint = 0;
+    if (glyph.cluster < run->text.size)
+        prWtf8Decode(run->text, glyph.cluster, &codePoint);
+    return (prUnicodeFlags(codePoint) & PrUnicodeFlag_DefaultIgnorable) != 0 &&
+        glyph.id == prFontCodePointGlyph(run->font, codePoint);
+}
+
 PrStatus shape(PrTextShaper* shaper, void*, void* fontState, const PrTextRun* run, PrTextGlyphBuffer* out) {
     CtBackend* c = static_cast<CtBackend*>(shaper);
     CtFont* font = static_cast<CtFont*>(fontState);
@@ -326,7 +337,9 @@ PrStatus shape(PrTextShaper* shaper, void*, void* fontState, const PrTextRun* ru
                 CGSize advance{};
                 CTRunGetAdvances(glyphRun, CFRangeMake(i, 1), &advance);
                 g.offset = PrVec2{float(p.x) * scale, float(-p.y - down) * scale};
-                g.advance = PrVec2{0, float(advance.width) * scale};
+                // On macOS 14, a character that is ignored by default, such as a variation selector, may take the
+                // advance down of its glyph. It has none here, so that prTextGlyphBufferDropIgnorables drops it.
+                g.advance = PrVec2{0, isIgnorableGlyph(run, g) ? 0 : float(advance.width) * scale};
                 down += advance.width;
             } else {
                 g.offset = PrVec2{float(p.x - pen) * scale, -float(p.y) * scale};

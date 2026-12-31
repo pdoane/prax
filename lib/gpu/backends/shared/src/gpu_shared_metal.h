@@ -112,8 +112,8 @@ enum {
     // pipeline that reads the heaps.
     GpuMetalDeviceFlag_Bindless = 1u << 0,
 
-    // The device keeps its resources in a residency set. A bindless device needs one, and so does a device whose
-    // encoders do not make resident what they bind, as Metal 4's do not.
+    // The device keeps its resources in a residency set, which systems have since macOS 15 and iOS 18. A bindless
+    // device needs one, and so does a device whose encoders do not make resident what they bind, as Metal 4's do not.
     GpuMetalDeviceFlag_Residency = 1u << 1,
 };
 typedef uint8_t GpuMetalDeviceFlags;
@@ -301,7 +301,8 @@ struct GpuMetalDevice : GpuSharedDevice {
     bool bindless;                                   // has PrGpuFeatureFlag_Bindless
     bool layered;                                    // renders to the layers of an array within a pass
     bool compositorPresents;                         // the backend encodes a GpuMetalDrawable's encodePresent
-    id<MTLResidencySet> PR_NULLABLE residency;       // retained; null without GpuMetalDeviceFlag_Residency
+    id PR_NULLABLE residency;                        // the MTLResidencySet, retained; null without
+                                                     // GpuMetalDeviceFlag_Residency
     id<MTLBuffer> resourceHeap;                      // retained
     id<MTLBuffer> samplerHeap;                       // retained
     Atomic<bool> lost;
@@ -382,9 +383,6 @@ MTLPrimitiveTopologyClass gpuMetalTopologyClass(PrGpuTopology topology);
 // Returns the vertex descriptor of a vertex layout, autoreleased, with its buffers at GpuMetalBinding_Vertices, or nil
 // for a layout without attributes.
 MTLVertexDescriptor* PR_NULLABLE gpuMetalVertexDescriptor(const PrGpuVertexLayout& layout);
-
-// The stages of the work that makes accesses.
-MTLStages gpuMetalStages(PrGpuAccessFlags access);
 
 // Puts an object into a new resource slot, adds it to the residency set and writes its heap entry. Returns zero if no
 // slot is left. The Locked form's caller holds the mutex.

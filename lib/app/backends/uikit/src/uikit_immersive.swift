@@ -25,6 +25,7 @@ typealias PrUiKitImmersiveFailedFn = @convention(c) () -> Void
 @MainActor var prUiKitImmersiveOpened: PrUiKitImmersiveOpenedFn?
 
 // The delegate that SwiftUI hosts the space's scene for. Its root scene is the space.
+@available(visionOS 26.0, *)
 final class PrUiKitImmersiveDelegate: UIResponder, UIHostingSceneDelegate {
     static var rootScene: some Scene {
         ImmersiveSpace(id: "prax") {
@@ -38,8 +39,9 @@ final class PrUiKitImmersiveDelegate: UIResponder, UIHostingSceneDelegate {
     }
 }
 
-// Asks the system to open the space, and gives the functions that hear that it opened and that it failed to.
-@c @MainActor
+// Asks the system to open the space, and gives the functions that hear that it opened and that it failed to. An
+// application of UIKit's can since visionOS 26.
+@c @MainActor @available(visionOS 26.0, *)
 func prUiKitImmersiveActivate(_ opened: PrUiKitImmersiveOpenedFn, _ failed: PrUiKitImmersiveFailedFn) {
     prUiKitImmersiveOpened = opened
     guard let request = UISceneSessionActivationRequest(hostingDelegateClass: PrUiKitImmersiveDelegate.self,

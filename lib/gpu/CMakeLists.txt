@@ -41,7 +41,9 @@ pr_backend_shared(gpu metal_shared SOURCES ${metal_shared_sources}
 pr_backend(gpu metal SHARED shared metal_shared INCLUDE backends/metal/include SOURCES backends/metal/src/gpu_metal.mm)
 set_source_files_properties(backends/metal/src/gpu_metal.mm PROPERTIES COMPILE_OPTIONS -fno-objc-arc)
 pr_backend(gpu metal4 SHARED shared metal_shared INCLUDE backends/metal4/include SOURCES backends/metal4/src/gpu_metal4.mm)
-set_source_files_properties(backends/metal4/src/gpu_metal4.mm PROPERTIES COMPILE_OPTIONS -fno-objc-arc)
+# Metal 4 is newer than the oldest system that Prax runs on, and its backend asks once, for all that it calls.
+set_source_files_properties(backends/metal4/src/gpu_metal4.mm PROPERTIES
+    COMPILE_OPTIONS "-fno-objc-arc;-Wno-unguarded-availability-new")
 # The Metal backends' headers use Metal's types, so a program that links one also links Metal.
 foreach (metal pr_gpu_metal pr_gpu_metal4)
     if (TARGET ${metal})
@@ -175,7 +177,9 @@ if (PR_DEVELOP)
     endif()
     if (TARGET pr_gpu_metal4)
         target_sources(gpu_tests PRIVATE backends/metal4/tests/test_gpu_metal4.mm)
-        set_source_files_properties(backends/metal4/tests/test_gpu_metal4.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+        # Its tests run on devices of the backend's, which only a system with Metal 4 creates.
+        set_source_files_properties(backends/metal4/tests/test_gpu_metal4.mm PROPERTIES
+            COMPILE_OPTIONS "-fobjc-arc;-Wno-unguarded-availability-new")
     endif()
     if (TARGET pr_gpu_vulkan)
         target_sources(gpu_tests PRIVATE backends/vulkan/tests/test_gpu_vulkan.cpp

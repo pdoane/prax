@@ -57,7 +57,8 @@ def openssl(directory, *arguments):
 
 
 def make_ca(directory, name, subject):
-    openssl(directory, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+    openssl(directory, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+            "-pkeyopt", "ec_param_enc:named_curve", "-nodes",
             "-keyout", name + ".key", "-out", name + ".pem", "-days", "30", "-subj", "/CN=" + subject,
             "-addext", "basicConstraints=critical,CA:TRUE",
             "-addext", "keyUsage=critical,keyCertSign,cRLSign")
@@ -71,7 +72,8 @@ def make_leaf(directory, name, ca, serial, start=None, end=None):
                   "keyUsage=critical,digitalSignature\n"
                   "extendedKeyUsage=serverAuth\n"
                   "subjectAltName=DNS:localhost,IP:127.0.0.1\n")
-    openssl(directory, "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+    openssl(directory, "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+            "-pkeyopt", "ec_param_enc:named_curve", "-nodes",
             "-keyout", name + ".key", "-out", name + ".csr", "-subj", "/CN=localhost")
     if start is None:
         openssl(directory, "x509", "-req", "-in", name + ".csr", "-CA", ca + ".pem", "-CAkey", ca + ".key",
