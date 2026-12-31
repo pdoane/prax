@@ -201,8 +201,8 @@ PrTextShapingInfo prTextShapingInfo(const PrTextShaping* shaping);
 
 // Returns the hyphen of the hyphenation opportunity at `offset`, or null if there is none.
 static inline const PrTextShapedHyphen* PR_NULLABLE prTextShapingHyphenAt(const PrTextShapingInfo* info, uint32_t offset) {
-    if (info->hyphenAt == NULL || info->hyphenAt[offset] == 0)
-        return NULL;
+    if (info->hyphenAt == PR_NULL || info->hyphenAt[offset] == 0)
+        return PR_NULL;
     return &info->hyphens[info->hyphenAt[offset] - 1];
 }
 
