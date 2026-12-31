@@ -58,6 +58,7 @@ pr_backend(gpu vulkan SHARED shared INCLUDE backends/vulkan/include SOURCES
     backends/vulkan/src/vulkan_features.cpp
     backends/vulkan/src/vulkan_memory.cpp
     backends/vulkan/src/vulkan_pipeline.cpp
+    backends/vulkan/src/vulkan_pipeline_cache.cpp
     backends/vulkan/src/vulkan_platform.cpp
     backends/vulkan/src/vulkan_resources.cpp
     backends/vulkan/src/vulkan_swap_chain.cpp
@@ -188,12 +189,13 @@ if (PR_DEVELOP)
     if (TARGET pr_gpu_vulkan)
         target_sources(gpu_tests PRIVATE backends/vulkan/tests/test_gpu_vulkan.cpp
                                          backends/vulkan/tests/test_gpu_vulkan_extensions.cpp
-                                         backends/vulkan/tests/test_gpu_vulkan_memory.cpp)
+                                         backends/vulkan/tests/test_gpu_vulkan_memory.cpp
+                                         backends/vulkan/tests/test_gpu_vulkan_pipeline_cache.cpp)
         if (APPLE)
             target_sources(gpu_tests PRIVATE backends/vulkan/tests/test_gpu_vulkan_apple.mm)
             set_source_files_properties(backends/vulkan/tests/test_gpu_vulkan_apple.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
         endif()
-        target_link_libraries(gpu_tests PRIVATE $<BUILD_LOCAL_INTERFACE:pr_vulkan_headers>)
+        target_link_libraries(gpu_tests PRIVATE $<BUILD_LOCAL_INTERFACE:pr_vulkan_headers> prax::file harness_files)
     endif()
     if (TARGET pr_gpu_d3d12)
         target_sources(gpu_tests PRIVATE backends/d3d12/tests/test_gpu_d3d12.cpp)
