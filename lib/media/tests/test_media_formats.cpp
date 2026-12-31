@@ -196,7 +196,8 @@ PrMediaFrame frameAt(PrMediaDecoder* decoder, double seconds) {
 }
 
 // Decodes the video of each format's resource with the decoder of resources that `make` makes, and checks its pictures,
-// which it steps through from the first to the end of each.
+// which it steps through from the first to the end of each. A decoder that decodes no video, as the builtin codec's
+// reads only what a resource holds, has none to check.
 template <typename Make>
 void checkResources(PrGpuDevice* device, Make make) {
     for (const Format& format : kFormats) {
@@ -204,10 +205,15 @@ void checkResources(PrGpuDevice* device, Make make) {
         BlobRef file = BlobRef::adopt(prResourcesOpen(programResources(), format.file));
         REQUIRE(file != nullptr);
         PrMediaDecoder* decoder = nullptr;
-        PrStatus status = make(file.get(), &decoder);
+        PrMediaInfo info{};
+        PrStatus status = make(file.get(), &decoder, &info);
         CHECK((status == PrStatus_Ok || status == PrStatus_NotSupported));
         if (status != PrStatus_Ok)
             continue;
+        if (info.videoDecoder.size == 0) {
+            prMediaDecoderDestroy(decoder);
+            continue;
+        }
         Array<uint64_t> hashes;
         double seconds = 0;
         while (hashes.count() < format.count + 1) {
@@ -285,9 +291,8 @@ TEST_CASE("each video format decodes on the platform codec's decoder of resource
         if (codec == nullptr || gpuDeviceCreate(backend, &options, &device) != PrStatus_Ok)
             continue;
         CAPTURE(prBackendName(prGpuSelectInterface(), backend));
-        checkResources(device, [&](const PrBlob* blob, PrMediaDecoder** out) {
-            PrMediaInfo info{};
-            return codec->decoderCreateFn(codec, blob, PrMediaDecodeFlag_Frames, device, out, &info);
+        checkResources(device, [&](const PrBlob* blob, PrMediaDecoder** out, PrMediaInfo* info) {
+            return codec->decoderCreateFn(codec, blob, PrMediaDecodeFlag_Frames, device, out, info);
         });
         CHECK(prGpuDeviceValidationErrors(device) == 0);
         prGpuDeviceDestroy(device);

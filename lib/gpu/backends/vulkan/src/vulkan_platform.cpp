@@ -16,6 +16,15 @@
 #define VK_USE_PLATFORM_METAL_EXT
 #include <vulkan/vulkan_metal.h>
 #endif
+#if defined(__linux__) && !defined(__ANDROID__)
+// The surfaces of Wayland and of X11, by xcb. vulkan_xcb.h names xcb's types, which are declared here so that the
+// backend needs none of xcb's headers.
+struct xcb_connection_t;
+using xcb_window_t = uint32_t;
+using xcb_visualid_t = uint32_t;
+#include <vulkan/vulkan_wayland.h>
+#include <vulkan/vulkan_xcb.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -132,6 +141,9 @@ VulkanExtensionFlags vulkanSurfaceExtensions(void) {
     return vulkanExtensionFlag(VulkanExtension_KHR_win32_surface);
 #elif defined(__APPLE__)
     return vulkanExtensionFlag(VulkanExtension_EXT_metal_surface);
+#elif defined(__linux__) && !defined(__ANDROID__)
+    return vulkanExtensionFlag(VulkanExtension_KHR_wayland_surface) |
+        vulkanExtensionFlag(VulkanExtension_KHR_xcb_surface);
 #else
     return 0;
 #endif
@@ -164,6 +176,33 @@ VkResult vulkanSurfaceCreate(VulkanDevice* d, const PrSurface* surface, const Pr
     info.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
     info.pLayer = static_cast<const CAMetalLayer*>(vulkanMetalLayer(surface->handle, desc->anchor));
     return create(d->instance, &info, nullptr, out);
+#elif defined(__linux__) && !defined(__ANDROID__)
+    (void)desc;
+    if (surface->kind == PrSurfaceKind_Xcb) {
+        PFN_vkCreateXcbSurfaceKHR create = reinterpret_cast<PFN_vkCreateXcbSurfaceKHR>(
+            d->vk.GetInstanceProcAddr(d->instance, "vkCreateXcbSurfaceKHR"));
+        if (create == nullptr)
+            return VK_ERROR_EXTENSION_NOT_PRESENT;
+        const PrSurfaceXcb* xcb = static_cast<const PrSurfaceXcb*>(surface->handle);
+        VkXcbSurfaceCreateInfoKHR info{};
+        info.sType = VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR;
+        info.connection = static_cast<xcb_connection_t*>(xcb->connection);
+        info.window = xcb->window;
+        return create(d->instance, &info, nullptr, out);
+    }
+    if (surface->kind == PrSurfaceKind_Wayland) {
+        PFN_vkCreateWaylandSurfaceKHR create = reinterpret_cast<PFN_vkCreateWaylandSurfaceKHR>(
+            d->vk.GetInstanceProcAddr(d->instance, "vkCreateWaylandSurfaceKHR"));
+        if (create == nullptr)
+            return VK_ERROR_EXTENSION_NOT_PRESENT;
+        const PrSurfaceWayland* wayland = static_cast<const PrSurfaceWayland*>(surface->handle);
+        VkWaylandSurfaceCreateInfoKHR info{};
+        info.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
+        info.display = static_cast<wl_display*>(wayland->display);
+        info.surface = static_cast<wl_surface*>(wayland->surface);
+        return create(d->instance, &info, nullptr, out);
+    }
+    return VK_ERROR_EXTENSION_NOT_PRESENT;
 #else
     (void)d;
     (void)surface;

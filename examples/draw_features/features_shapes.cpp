@@ -405,7 +405,7 @@ void strokeMapping(PrDrawList* list, float width, float height, double) {
     PrDrawStroke ring = strokeOf(22);
     ring.mapping = PrDrawStrokeMapping_Along;
     prDrawListEllipse(list, prRectCenter(c),
-        PrVec2{prRectWidth(c) / 2 - 20, prRectHeight(c) / 2}, 0, {.brush = &across, .stroke = &ring});
+        PrVec2{prRectWidth(c) / 2 - 20, prRectHeight(c) / 2}, 0, {.brush = &along, .stroke = &ring});
     grid.captionAt(4, "tapered, shaded across", 40);
     grid.captionAt(5, "hue turning once along a ring", 40);
 }

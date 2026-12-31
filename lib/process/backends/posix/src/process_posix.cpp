@@ -804,15 +804,15 @@ PrTimeSystem procStarted(pid_t id) {
     size_t at = size_t(size);
     while (at > 0 && text[at - 1] != ')')
         --at;
-    // The state is field 3, so the start time is the 20th field after the name.
-    uint32_t field = 0;
+    // The name is field 2, and a space comes before each field after it.
+    uint32_t field = 2;
     double ticks = 0;
-    for (; at < size_t(size) && field < 20; ++at) {
+    for (; at < size_t(size) && field <= 22; ++at) {
         if (text[at] == ' ') {
             ++field;
             continue;
         }
-        if (field == 19 && text[at] >= '0' && text[at] <= '9')
+        if (field == 22 && text[at] >= '0' && text[at] <= '9')
             ticks = ticks * 10 + (text[at] - '0');
     }
     long perSecond = sysconf(_SC_CLK_TCK);

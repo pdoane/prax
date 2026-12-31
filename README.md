@@ -43,12 +43,12 @@ conformance. Benchmarks measure immediate-mode frames and dynamic retained docum
 
 ## Status
 
-Prax is approaching pre-alpha on macOS, iOS, tvOS, visionOS and Windows. The suites' scoreboards
+Prax is approaching pre-alpha on macOS, iOS, tvOS, visionOS, Windows and Linux. The suites' scoreboards
 (`suites/*/scoreboard.md`) record what passes.
 
 Coming soon:
 
-- **Platforms.** The web, then Linux and Android.
+- **Platforms.** The web, then Android.
 - **3D.** A scene renderer, composed with 2D in one frame.
 - **Audio and video.** Audio devices and the Web Audio API, synthesis, recording an application to video, reading
   video and audio files.
@@ -61,11 +61,22 @@ Prax builds with CMake 3.28 or newer, a C17 and C++20 compiler (MSVC on Windows)
 its tables (Unicode's and CLDR's data, the web's specifications) as it builds. A machine keeps what the generators
 write in `third_party/generated`, which every build of the machine reuses. It targets arm64, and x86-64 with
 x86-64-v3 (AVX2). It runs on macOS 14 or newer on Apple Silicon, on iOS and tvOS 17 or newer, on visionOS 2 or
-newer, and on Windows 10 version 1809 or newer; configuring a build for anything older fails. The build fetches its
-dependencies at pinned releases and checks each against its hash (`cmake/dependencies.cmake`), and the sources of
-its generated data at pinned commits (`tools/fetch/checkouts.py`). `PR_INTL_LANGUAGES` lists the languages whose
-locale data `lib/intl` keeps, as `en;ja`, and `PR_TEXT_HYPHEN_LANGUAGES` those whose hyphenation rules `lib/text`
-builds in; each keeps every language's by default. To use your own copy of a dependency, set
+newer, and on Windows 10 version 1809 or newer; configuring a build for anything older fails. On Linux, the system
+provides the libraries of its window systems and fonts, whose development packages the build needs, as Ubuntu names them:
+
+```sh
+apt-get install pkg-config libxcb1-dev libxcb-xkb-dev libxcb-randr0-dev libxcb-present-dev libxcb-xfixes0-dev \
+    libxcb-shape0-dev libxcb-xinput-dev libxcb-cursor-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+    wayland-protocols libdecor-0-dev libfontconfig-dev libssl-dev
+```
+
+A build without one of the backends (the `PR_<MODULE>_<BACKEND>` options below) needs none of its packages. The tests of
+the system's fonts need a font for Han text and one for emoji, such as `fonts-noto-cjk` and `fonts-noto-color-emoji`.
+
+The build fetches its dependencies at pinned releases and checks each against its hash (`cmake/dependencies.cmake`),
+and the sources of its generated data at pinned commits (`tools/fetch/checkouts.py`). `PR_INTL_LANGUAGES` lists the
+languages whose locale data `lib/intl` keeps, as `en;ja`, and `PR_TEXT_HYPHEN_LANGUAGES` those whose hyphenation rules
+`lib/text` builds in; each keeps every language's by default. To use your own copy of a dependency, set
 `FETCHCONTENT_SOURCE_DIR_<NAME>` to its source directory.
 
 - Each library is a CMake target named for its module (`prax::draw`, `prax::layout`), or for its module and language
@@ -128,6 +139,8 @@ are off, and a program that names one turns its option on. A development build (
 | app | `PR_APP_APPKIT` | AppKit | macOS | on |
 | app | `PR_APP_UIKIT` | UIKit | iOS, tvOS and visionOS | on |
 | app | `PR_APP_WIN32` | Win32 | Windows | on |
+| app | `PR_APP_WAYLAND` | Wayland, chosen before X11 where a compositor runs | Linux | on |
+| app | `PR_APP_X11` | X11 | Linux | on |
 | app | `PR_APP_WEB` | a web page's canvas | the web | on |
 | audio | `PR_AUDIO_MEMORY` | output kept in memory, for a run without a device | every platform | on where there is no other |
 | audio | `PR_AUDIO_APPLE` | Core Audio | Apple platforms | on |
@@ -153,6 +166,7 @@ are off, and a program that names one turns its option on. A development build (
 | font hinter | `PR_FONT_FREETYPE` | FreeType | every platform | off |
 | system fonts | `PR_FONT_CORETEXT` | CoreText | Apple platforms | on |
 | system fonts | `PR_FONT_DIRECTWRITE` | DirectWrite | Windows | on |
+| system fonts | `PR_FONT_FONTCONFIG` | fontconfig | Linux | on |
 | gpu | `PR_GPU_METAL` | Metal 3 | Apple platforms | on |
 | gpu | `PR_GPU_METAL4` | Metal 4, for experiments | macOS | off |
 | gpu | `PR_GPU_D3D12` | Direct3D 12 | Windows | on |
