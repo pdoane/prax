@@ -692,13 +692,15 @@ using namespace pr_impl;
     self.frameRequested = YES;
     if (self.displayLink == nil) {
         self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(displayFrame:)];
-#if !TARGET_OS_VISION
-        UIScreen* screen = uiKitScreenOf(self.host, self.view);
-        float fastest = screen != nil ? float(screen.maximumFramesPerSecond) : 60.0f;
-        self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(MIN(30.0f, fastest), fastest, fastest);
-#endif
         [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
+#if !TARGET_OS_VISION
+    // A window's first frames may come before it has a scene, and so a screen, and it may move to another screen.
+    UIScreen* screen = uiKitScreenOf(self.host, self.view);
+    float fastest = screen != nil ? float(screen.maximumFramesPerSecond) : 60.0f;
+    if (self.displayLink.preferredFrameRateRange.maximum != fastest)
+        self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(MIN(30.0f, fastest), fastest, fastest);
+#endif
     self.displayLink.paused = NO;
 }
 - (void)requestFrameAt:(PrClockTime)time {
