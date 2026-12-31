@@ -78,6 +78,9 @@ if (TARGET pr_gpu_vulkan)
         target_compile_definitions(pr_gpu_vulkan PRIVATE PR_GPU_HAS_SPIRV_LOCAL_READ)
     endif()
     target_link_libraries(pr_gpu_vulkan PRIVATE ${CMAKE_DL_LIBS})
+    if (PR_ANDROID)
+        target_link_libraries(pr_gpu_vulkan PRIVATE log)
+    endif()
 endif()
 
 # The Direct3D backends share DXGI's formats, adapters and swap chains, which show a transparent swap chain with

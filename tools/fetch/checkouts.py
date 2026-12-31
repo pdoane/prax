@@ -18,6 +18,8 @@ import json
 import os
 import re
 import shutil
+import stat
+import tarfile
 import tempfile
 import urllib.request
 import zipfile
@@ -180,10 +182,11 @@ class Captures:
             dev.python("tools.pages.pages", "local", os.path.join(THIRD_PARTY, self.checkout), directory, *missing)
 
 
-class Zip:
-    """The `names` of a ZIP archive at `url`, whose SHA-256 is `digest`, extracted into `directory`, or every file of
-    the archive at its path if `names` is None. The archive is fetched only while a file is missing, and kept nowhere.
-    A whole archive's extraction is stamped with its digest, which says that every file is there."""
+class Archive:
+    """The `names` of a ZIP archive at `url`, whose digest is `digest` (downloaded), extracted into `directory`, or
+    every file of the archive at its path if `names` is None, which a gzipped tar archive (.tar.gz) may be too. The
+    archive is fetched only while a file is missing, and kept nowhere. A whole archive's extraction is stamped with its
+    digest, which says that every file is there."""
 
     def __init__(self, directory, url, digest, names=None):
         self.directory = directory
@@ -201,20 +204,29 @@ class Zip:
             return
         print("fetching %s" % self.directory, flush=True)
         os.makedirs(directory, exist_ok=True)
-        archive = os.path.join(directory, "archive.zip")
+        archive = os.path.join(directory, "archive")
         download(self.url, archive, self.digest)
         try:
+            if self.names is None and self.url.endswith(".tar.gz"):
+                with tarfile.open(archive, "r:gz") as files:
+                    files.extractall(directory, filter="data")
+                self.stamp(stamp)
+                return
             with zipfile.ZipFile(archive) as files:
                 if self.names is None:
-                    files.extractall(directory)
-                    with open(stamp, "w") as out:
-                        out.write(self.digest + "\n")
+                    extract(files, directory)
+                    self.stamp(stamp)
                     return
                 for name in self.names:
                     with files.open(name) as source, open(os.path.join(directory, name), "wb") as out:
                         shutil.copyfileobj(source, out)
         finally:
             os.remove(archive)
+
+    def stamp(self, path):
+        """Writes the stamp of a whole archive's extraction to `path`."""
+        with open(path, "w") as out:
+            out.write(self.digest + "\n")
 
 
 class Links:
@@ -319,10 +331,23 @@ class Pages:
 USER_AGENT = "Mozilla/5.0 (compatible; Prax)"
 
 
+def extract(files, directory):
+    """Extracts every file of a ZIP archive into `directory`, with the permissions and the symbolic links that the
+    archive records, which ZipFile.extractall leaves out."""
+    for entry in files.infolist():
+        mode = entry.external_attr >> 16
+        path = files.extract(entry, directory)
+        if stat.S_ISLNK(mode) and not dev.WINDOWS:
+            os.remove(path)
+            os.symlink(files.read(entry).decode(), path)
+        elif mode & 0o111 and not entry.is_dir():
+            os.chmod(path, 0o755)
+
+
 def downloaded(url, path, digest=None, timeout=None):
     """Writes what `url` holds to `path`, through a temporary file, so that a failed download leaves nothing, or raises
-    why it cannot. With a `digest`, what it holds must have that SHA-256. A `timeout`, in seconds, bounds each wait on
-    the server."""
+    why it cannot. With a `digest`, what it holds must have that SHA-256, or that SHA-1 where its publisher gives no
+    other. A `timeout`, in seconds, bounds each wait on the server."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=os.path.dirname(path))
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -331,9 +356,9 @@ def downloaded(url, path, digest=None, timeout=None):
             shutil.copyfileobj(response, out)
         if digest is not None:
             with open(temporary, "rb") as f:
-                got = hashlib.sha256(f.read()).hexdigest()
+                got = hashlib.file_digest(f, "sha1" if len(digest) == 40 else "sha256").hexdigest()
             if got != digest:
-                raise ValueError("its SHA-256 is %s, not the pinned %s" % (got, digest))
+                raise ValueError("its digest is %s, not the pinned %s" % (got, digest))
         os.replace(temporary, path)
     except BaseException:
         os.remove(temporary)
@@ -623,7 +648,7 @@ def videos():
             ("cat.mp4", "https://archive.org/download/the-table-and-the-kitten/The%20Table%20And%20The%20Kitten.mp4"),
             ("sintel.mp4", SINTEL_TRAILER),
         ], digests={"sintel.mp4": "34bbd52a4b89fdf63c8ace50b268da26653a59508288100cd3c23de276db7931"}),
-        Zip("videos/cosmos", COSMOS_HDR, "b9446b90c7451732dc8cf56340de41430acec78e6f3f02b4b03f6feb9bd20b0e"),
+        Archive("videos/cosmos", COSMOS_HDR, "b9446b90c7451732dc8cf56340de41430acec78e6f3f02b4b03f6feb9bd20b0e"),
         Encodes("videos/formats", [(name, args + ["-movflags", "+faststart"]) for name, args in encodes]),
     ]
 
@@ -883,7 +908,7 @@ CHECKOUTS = {
     # The Silesia corpus, the usual set of files that compressors are compared on: twelve of text, executables,
     # databases and images, 212 MB in all, which the compression benchmark encodes and decodes (./dev.sh bench
     # compress-corpus). The archive has no versions, so its digest pins it.
-    "silesia": lambda: [Zip("silesia", "https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip",
+    "silesia": lambda: [Archive("silesia", "https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip",
                             "0626e25f45c0ffb5dc801f13b7c82a3b75743ba07e3a71835a41e3d9f63c77af", SILESIA_FILES)],
     # The real pages the benchmarks read, which are whatever is in third_party/pages. Unlike a corpus that a suite
     # reads, this one is meant to move, but only when asked: `./dev.sh pages roll` (or `./dev.sh fetch pages`) takes
@@ -940,7 +965,7 @@ CHECKOUTS = {
         ("emoji-zwj-sequences.txt", unicode_version.EMOJI_URL + "emoji-zwj-sequences.txt"),
         ("IdnaMappingTable.txt", unicode_version.IDNA_URL + "IdnaMappingTable.txt"),
         ("IdnaTestV2.txt", unicode_version.IDNA_URL + "IdnaTestV2.txt"),
-    ]), Zip(unicode_version.DIRECTORY, unicode_version.UCD_URL + "Unihan.zip", "4c93ea9c1f636451729a840978f1667a53886af37ba854fdcce109721c63d43e",
+    ]), Archive(unicode_version.DIRECTORY, unicode_version.UCD_URL + "Unihan.zip", "4c93ea9c1f636451729a840978f1667a53886af37ba854fdcce109721c63d43e",
             ("Unihan_IRGSources.txt",))],
     # Microsoft's additions to the Unicode data for its Universal Shaping Engine, for the shaping generator.
     "microsoft-use": lambda: [Files("microsoft-use", [
@@ -970,14 +995,14 @@ CHECKOUTS = {
     "test262": lambda: [Git("test262-ecma262", "https://github.com/tc39/test262.git", TEST262_COMMIT, "harness",
                             "test/built-ins", "test/language", "test/annexB", "test/harness", "test/intl402")],
     # jsummers/bmpsuite: the corpus of the bmpsuite suite (tools/suite/bmpsuite.py).
-    "bmpsuite": lambda: [Zip("bmpsuite", "https://entropymine.com/jason/bmpsuite/releases/bmpsuite-2.8.zip",
+    "bmpsuite": lambda: [Archive("bmpsuite", "https://entropymine.com/jason/bmpsuite/releases/bmpsuite-2.8.zip",
                              BMPSUITE_DIGEST)],
     # python-pillow/Pillow's test images: the corpus of the pillow suite (tools/suite/pillow.py).
     "pillow_images": lambda: [Git("pillow", "https://github.com/python-pillow/Pillow.git", PILLOW_COMMIT,
                                   "Tests/images")],
     # The QOI format's reference images: each image as QOI and as PNG, the corpus of the qoi suite
     # (tools/suite/qoi.py). The archive has no versions, so its digest pins it.
-    "qoi_test_images": lambda: [Zip("qoi-test-images", "https://qoiformat.org/qoi_test_images.zip",
+    "qoi_test_images": lambda: [Archive("qoi-test-images", "https://qoiformat.org/qoi_test_images.zip",
                                     QOI_TEST_IMAGES_DIGEST)],
     # AcademySoftwareFoundation/openexr-images: the corpus of the exr suite (tools/suite/exr.py).
     "openexr_images": lambda: [Git("openexr-images", "https://github.com/AcademySoftwareFoundation/openexr-images.git",
@@ -1032,7 +1057,7 @@ CHECKOUTS = {
         Git("veraPDF-corpus", "https://github.com/veraPDF/veraPDF-corpus.git", VERAPDF_CORPUS_COMMIT),
     ],
     # veraPDF's installer, which the pdf-conformance suite installs from (tools/suite/pdf_conformance.py).
-    "verapdf": lambda: [Zip("verapdf-installer", "https://software.verapdf.org/releases/%s/verapdf-greenfield-%s-"
+    "verapdf": lambda: [Archive("verapdf-installer", "https://software.verapdf.org/releases/%s/verapdf-greenfield-%s-"
                             "installer.zip" % (VERAPDF_VERSION.rsplit(".", 1)[0], VERAPDF_VERSION), VERAPDF_DIGEST)],
     # PDFium's pixel tests (tools/suite/reftest.py): templates of PDF files and plain files, each beside the PNG of each
     # page that PDFium renders.
@@ -1050,7 +1075,7 @@ CHECKOUTS = {
         ("vk.xml", "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/v%s/registry/vk.xml"
          % VULKAN_VERSION)], ("version", VULKAN_VERSION))],
     # The AFM files of the standard 14 fonts, with Adobe's notice, for the PDF fonts generator.
-    "core14_afm": lambda: [Zip("core14-afm", CORE14_AFM_URL, CORE14_AFM_DIGEST)],
+    "core14_afm": lambda: [Archive("core14-afm", CORE14_AFM_URL, CORE14_AFM_DIGEST)],
     # The predefined CMaps and the CMaps of the character collections to Unicode, for the PDF CMaps generator.
     "cmaps": lambda: [
         Git("cmap-resources", "https://github.com/adobe-type-tools/cmap-resources.git", CMAP_RESOURCES_COMMIT,

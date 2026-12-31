@@ -64,7 +64,7 @@ if (PR_DEVELOP)
     target_link_libraries(svg_tests PRIVATE harness_textures)
     target_link_libraries(svg_tests PRIVATE prax::draw_cpu prax::draw_svg)
     target_link_libraries(svg_tests PRIVATE test_files)
-    target_compile_definitions(svg_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
+    pr_test_directories(svg_tests PR_FONTS_DIR=${PR_TEST_FONTS_DIR})
     # lib/draw's SVG writer, read back.
     if (PR_DRAW_SVG)
         target_sources(svg_tests PRIVATE tests/test_svg_writer.cpp)

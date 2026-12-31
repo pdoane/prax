@@ -33,8 +33,7 @@ if (PR_DEVELOP AND PR_NET_NULL)
                                              prax::mail prax::net_null prax::storage prax::command
                                              prax::text_editor prax::task_select prax::text prax::text_edit
                                              prax::ui)
-    target_compile_definitions(courier_mail_tests PRIVATE
-        PR_COURIER_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/courier_tests_files")
+    pr_test_directories(courier_mail_tests PR_COURIER_TEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/courier_tests_files)
 
     pr_module_stress(courier_mail tests/stress_courier.cpp)
     target_link_libraries(courier_mail_stress PRIVATE kit_fixture harness_files harness_textures simulated_disk
@@ -42,6 +41,5 @@ if (PR_DEVELOP AND PR_NET_NULL)
                                               prax::html prax::image prax::image_svg prax::imap prax::mail prax::net_null
                                               prax::storage prax::command prax::text_editor prax::task_select prax::text
                                               prax::text_edit prax::ui)
-    target_compile_definitions(courier_mail_stress PRIVATE
-        PR_COURIER_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/courier_stress_files")
+    pr_test_directories(courier_mail_stress PR_COURIER_TEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/courier_stress_files)
 endif()

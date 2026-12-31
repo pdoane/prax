@@ -74,6 +74,23 @@ if (TARGET pr_app_uikit)
     endif()
 endif()
 
+# The Android backend: an activity's window, in Java, and the application's thread, which runs the program's main(). The
+# activity finds its native methods in the program's library by name, so the link keeps them.
+pr_backend(app android SHARED shared INCLUDE backends/android/include SOURCES
+    backends/android/src/android_host.cpp
+    backends/android/src/android_input.cpp
+    backends/android/src/android_lifecycle.cpp
+    backends/android/src/android_main.c
+    backends/android/src/app_android.cpp
+)
+if (TARGET pr_app_android)
+    target_link_libraries(pr_app_android PUBLIC prax::clock android log)
+    pr_java_sources(pr_app_android
+        backends/android/java/org/prax/app/ContentView.java
+        backends/android/java/org/prax/app/PraxActivity.java
+    )
+endif()
+
 # The Win32 backend: Win32 windows and their message loop.
 pr_backend(app win32 SHARED shared INCLUDE backends/win32/include SOURCES
     backends/win32/src/app_win32.cpp
@@ -167,6 +184,14 @@ if (PR_DEVELOP)
             backends/shared/tests/test_app_shared_events.cpp
             backends/shared/tests/test_app_shared_title_bar.cpp
         )
+    endif()
+    # The lifecycle's state machine needs no platform, so every host's tests drive it.
+    target_sources(app_tests PRIVATE backends/android/tests/test_app_android_lifecycle.cpp)
+    if (TARGET pr_app_android)
+        target_link_libraries(app_tests PRIVATE prax::app_android)
+        target_sources(app_tests PRIVATE backends/android/tests/test_app_android_input.cpp)
+    else()
+        target_sources(app_tests PRIVATE backends/android/src/android_lifecycle.cpp)
     endif()
     if (TARGET pr_app_appkit)
         target_link_libraries(app_tests PRIVATE prax::app_appkit)

@@ -32,9 +32,10 @@
 //   after the set is bound. A handle is an index into one of these arrays.
 // - Push constants are kPrGpuMaxPushBytes at offset zero, readable by every stage.
 //
-// An SDR swap chain holds Bgra8 in sRGB. An HDR or wide-gamut swap chain holds linear scRGB (Rgba16F in SrgbLinear) if
-// the surface supports it, otherwise HDR10 (Rgb10A2 in Rec2100Pq) if the surface supports that, and otherwise falls
-// back to SDR.
+// An SDR swap chain holds Bgra8 in sRGB. An HDR or wide-gamut swap chain holds HDR10 (Rgb10A2 in Rec2100Pq) if the
+// surface supports it, otherwise linear scRGB (Rgba16F in SrgbLinear) if the surface supports that, and otherwise what
+// SDR holds. On Android it holds linear scRGB where the surface is in extended range (PrSurface's extendedRange), and
+// otherwise what SDR holds.
 //
 // An application that brings its own Vulkan device shares three things with the backend, so that the backend's work
 // runs inside the application's frames without rebinding anything:

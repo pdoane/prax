@@ -8,6 +8,10 @@ target_link_libraries(pr_resource PUBLIC prax::core PRIVATE prax::core_cpp)
 pr_backend_shared(resource directory SOURCES backends/shared/src/resource_shared_directory.cpp LINK prax::resource)
 pr_backend_shared(resource posix SOURCES backends/shared/src/resource_shared_posix.cpp LINK prax::core)
 
+pr_backend(resource android INCLUDE backends/android/include SOURCES
+    backends/android/src/resource_android.cpp
+    LINK android
+)
 pr_backend(resource apple SHARED directory posix INCLUDE backends/apple/include SOURCES
     backends/apple/src/resource_apple.cpp
     LINK "-framework CoreFoundation"

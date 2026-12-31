@@ -246,8 +246,8 @@ typedef struct PrUiBuilderDialogDesc {
 } PrUiBuilderDialogDesc;
 
 // Creates the round's modal dialog, as prUiBuilderPopup creates a popup, and returns the element that holds its
-// content. The dialog takes the input of its viewport while it shows, and its content takes focus when it opens. Escape
-// and a press on the scrim dismiss it (prUiDismissed, with no `from`).
+// content. The dialog takes the input of its viewport while it shows, and its content takes focus when it opens.
+// Escape, the system's back key and a press on the scrim dismiss it (prUiDismissed, with no `from`).
 PrLayoutNode prUiBuilderDialog(PrUiBuilder* builder, PrUiBuilderDialogDesc desc);
 
 // Creates the round's tooltip, keyed by `key` among the context's portals, and returns the element that holds its

@@ -14,13 +14,15 @@ extern "C" {
 #endif
 
 // The backends of resources. Default uses the backend that the PR_BACKEND_RESOURCE environment variable names
-// (pr/backend.h), or, if the variable is unset or empty, the first backend that the build includes.
+// (pr/backend.h), or, if the variable is unset or empty, the first backend of the build that finds the program's
+// resources: an Android application's are in its package, and an Android program's that the shell runs beside it.
 enum {
     PrResourceBackend_Default,
     PrResourceBackend_Apple,
     PrResourceBackend_Linux,
     PrResourceBackend_Web,
     PrResourceBackend_Windows,
+    PrResourceBackend_Android,
     PrResourceBackend_Count,
 };
 typedef uint8_t PrResourceBackend;

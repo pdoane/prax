@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The manifest of a program's package on Android (pr_android_package in build.cmake). The activity is lib/app's, which
+     loads the program's library and calls its main(). It handles every change of configuration itself, so that the
+     system does not start it again for one. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.prax.@PR_ANDROID_PROGRAM@"
+    android:versionCode="1"
+    android:versionName="@PROJECT_VERSION@">
+    <uses-sdk android:minSdkVersion="@PR_ANDROID_MIN_SDK@" android:targetSdkVersion="@PR_ANDROID_TARGET_SDK@"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+    <application
+        android:label="@PR_ANDROID_PROGRAM@"
+        android:debuggable="@PR_ANDROID_DEBUGGABLE@"
+        android:allowBackup="false"
+        android:extractNativeLibs="false"
+        android:usesCleartextTraffic="true"
+        android:enableOnBackInvokedCallback="true">
+        <activity
+            android:name="org.prax.app.PraxActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustNothing"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight"
+            android:configChanges="colorMode|density|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode">
+            <meta-data android:name="org.prax.library" android:value="@PR_ANDROID_PROGRAM@"/>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
