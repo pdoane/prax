@@ -566,6 +566,22 @@ TEST_CASE("an inspector group's header discloses and collapses its body") {
     CHECK(kitVerified(f.tree));
 }
 
+TEST_CASE("an inspector group's header draws a ring while a key has moved the focus to it") {
+    KitFixture f;
+    PrLayoutNode body = kPrLayoutNodeNone;
+    f.build = [&](PrLayoutNode root) { body = prKitInspectorGroup(f.kit, root, {.name = "Transform"}); };
+    auto outlineWidth = [&] {
+        PrLayoutNode header = prLayoutNodeFirstChild(f.tree, prLayoutNodeParent(f.tree, body));
+        PrLayoutStyle record = prLayoutStyleRecord(f.tree, prLayoutNodeStyle(f.tree, header));
+        return prLayoutDecorationStyleRecord(f.tree, record.groups[PrLayoutGroup_Decoration]).outlineWidth.raw;
+    };
+    f.frame();
+    CHECK(outlineWidth() == 0);
+    f.key(PrAppKey_Tab);
+    f.frame();
+    CHECK(outlineWidth() > 0);
+}
+
 TEST_CASE("a group the caller keeps no flag for is open at first, and keeps its own") {
     KitFixture f;
     PrLayoutNode body = kPrLayoutNodeNone;

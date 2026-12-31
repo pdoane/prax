@@ -1396,7 +1396,7 @@ PrLayoutNode prKitInspectorGroup(PrKit* kit, PrLayoutNode parent, PrKitInspector
     kitDeclare(*kit, frame, PrSemanticRole_Group, group.name);
     PrSemanticStateFlags expanded = PrSemanticStateFlag_Expandable | (shown ? PrSemanticStateFlag_Expanded : 0);
     kitDeclare(*kit, header, PrSemanticRole_Button, group.name, expanded, PrSemanticActionFlag_Press);
-    bool ring = ringed(*kit, header) ? PartFlag_Ring : 0;
+    PartFlags ring = ringed(*kit, header) ? PartFlag_Ring : 0;
     prLayoutTreeFrameSetStyle(kit->tree, header, partStyle(*kit, PartRecipe{
         .part = Part_GroupHeader,
         .state = pointerState(*kit, header, disabled),
