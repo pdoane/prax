@@ -292,13 +292,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      PASSED: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped') }}
       RESULTS: ${{ toJSON(needs) }}
     steps:
       - name: Check that every job passed
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
-          [ "$PASSED" = true ]
+          # Anything else has not passed: a job that never gets a machine is neither a failure nor cancelled here.
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
 
   # The applications of other toolkits that embed Prax (embed/README.md), nightly, so that they keep building, and
   # linking no more of Prax than they show it needs, as Prax changes. Linux has the toolkits of these as packages.
