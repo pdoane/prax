@@ -117,7 +117,7 @@ void render(Browser& b, const PrDrawList* PR_NULLABLE list, PrColor16 canvas) {
         present.done = gpuDone;
         present.doneContext = &b;
     }
-    if (prDrawPresenterPresent(b.presenter, &present) != PrStatus_Ok)
+    if (prDrawPresenterPresent(b.presenter, b.swapChain, &present) != PrStatus_Ok)
         return;
     // Ends the cache's frame. The trim may evict a texture that no frame drew since the previous trim and that nothing
     // else holds.
@@ -177,7 +177,7 @@ void openTabs(Browser& b) {
 // Returns true if the window can render. Once the device is ready, creates the texture cache, the glyph decoder, the
 // renderer, the display shader and the presenter, gives the UI context the renderer that the chrome's portal windows
 // present with, and opens the tabs. The pages hold the device, so a lost device stops the browser, and so does a failed
-// creation.
+// creation. Each call makes the swap chain present to the window's surface.
 bool openDevice(Browser& b) {
     if (b.device == nullptr) {
         printError("browser: no GPU device to render with\n");
@@ -191,42 +191,40 @@ bool openDevice(Browser& b) {
         prAppExit(b.app, 1);
         return false;
     }
-    if (b.presenter != nullptr)
-        return true;
-    // If an image arrives after a frame drew without it, the cache requests a frame that draws it.
-    PrTextureCacheDesc textures = prTextureCacheDescDefault(b.device);
-    textures.tasks = b.pool;
-    textures.arrived = [](void* PR_NULLABLE context) {
-        browserWantFrame(*static_cast<Browser*>(context), frameCauseBit(FrameCause_Image));
-    };
-    textures.arrivedContext = &b;
-    b.textures = prTextureCacheCreate(&textures);
-    prKitSetTextures(b.kit, b.textures);
-    // The pages' fonts may have SVG and bitmap glyphs, such as emoji, which the glyph decoder draws.
-    b.glyphs = prSvgGlyphDecoderCreate(b.images, b.compress, b.textures);
-    PrDrawRendererOptions rendererOptions = prDrawRendererOptionsDefault();
-    rendererOptions.glyphDecoder = b.glyphs;
-    bool created =
-        prDrawRendererCreate(PrDrawRendererBackend_Default, b.device, &rendererOptions, &b.renderer) == PrStatus_Ok;
-    if (created) {
-        b.display = prDrawDisplayCreate(b.device);
-        // A swap chain that holds more than 8-bit sRGB renders through the display shader.
-        PrDrawPresenterDesc desc{
-            .renderer = b.renderer,
-            .display = b.display,
-            .surface = prAppWindowSurface(b.window),
-            .swapChain = {.intent = PrGpuSwapChainIntent_Hdr},
+    PrStatus status = PrStatus_Ok;
+    if (b.presenter == nullptr) {
+        // If an image arrives after a frame drew without it, the cache requests a frame that draws it.
+        PrTextureCacheDesc textures = prTextureCacheDescDefault(b.device);
+        textures.tasks = b.pool;
+        textures.arrived = [](void* PR_NULLABLE context) {
+            browserWantFrame(*static_cast<Browser*>(context), frameCauseBit(FrameCause_Image));
         };
-        created = prDrawPresenterCreate(&desc, &b.presenter) == PrStatus_Ok;
+        textures.arrivedContext = &b;
+        b.textures = prTextureCacheCreate(&textures);
+        prKitSetTextures(b.kit, b.textures);
+        // The pages' fonts may have SVG and bitmap glyphs, such as emoji, which the glyph decoder draws.
+        b.glyphs = prSvgGlyphDecoderCreate(b.images, b.compress, b.textures);
+        PrDrawRendererOptions options = prDrawRendererOptionsDefault();
+        options.glyphDecoder = b.glyphs;
+        status = prDrawRendererCreate(PrDrawRendererBackend_Default, b.device, &options, &b.renderer);
+        if (status == PrStatus_Ok) {
+            b.display = prDrawDisplayCreate(b.device);
+            b.presenter = prDrawPresenterCreate(b.renderer, b.display);
+            prUiSetRenderer(b.ui, b.renderer, b.display);
+            openTabs(b);
+        }
     }
-    if (!created) {
+    if (status == PrStatus_Ok) {
+        // A swap chain that holds more than 8-bit sRGB renders through the display shader.
+        PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Hdr};
+        status = prGpuSwapChainEnsure(b.device, prAppWindowSurface(b.window), &desc, &b.swapChain);
+    }
+    if (b.presenter == nullptr || status == PrStatus_NotSupported) {
         printError("browser: the device cannot render to the window\n");
         prAppExit(b.app, 1);
         return false;
     }
-    prUiSetRenderer(b.ui, b.renderer, b.display);
-    openTabs(b);
-    return true;
+    return status == PrStatus_Ok;
 }
 
 // Records the window's first frame for the pages. The tabs open once the device is ready (openDevice).
@@ -289,7 +287,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
         return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     PrClockTime waiting = prClockNow(b.clock);
-    prDrawPresenterWait(b.presenter);
+    prGpuSwapChainWait(b.swapChain);
     b.frameWait = prClockNow(b.clock) - waiting;
     // The images that change over time, such as animated ones, play on the clock of the frames.
     prTextureCacheSetTime(b.textures, f->time);
@@ -563,6 +561,7 @@ void browserClose(Browser& b) {
     // The portals' windows close first, with their presenters.
     prUiSetWindow(b.ui, nullptr);
     prUiSetRenderer(b.ui, nullptr, nullptr);
+    prGpuSwapChainDestroy(b.swapChain);
     prDrawPresenterDestroy(b.presenter);
     prDrawDisplayDestroy(b.display);
     // The renderer uses the glyph decoder, and the decoder uses the cache, so they are destroyed in that order.

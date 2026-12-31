@@ -347,9 +347,9 @@ struct Browser {
     PrVec2 pointer{};
     uint32_t pageButtons = 0;
 
-    // What the window's thread presents with. The main window renders the compositor's list through `presenter`, and
-    // each portal window of the chrome renders through a presenter of its own, which the UI context creates
-    // (prUiSetRenderer).
+    // What the window's thread presents with. The main window renders the compositor's list through `presenter` into
+    // `swapChain`, and each portal window of the chrome renders through a presenter of its own, which the UI context
+    // creates (prUiSetRenderer).
     PrApp* PR_NULLABLE app = nullptr;
     PrAppHost* PR_NULLABLE host = nullptr;          // serves the commands to automation
 
@@ -362,6 +362,7 @@ struct Browser {
     PrGpuDevice* PR_NULLABLE device = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
     PrDrawDisplay* PR_NULLABLE display = nullptr;
+    PrGpuSwapChain* PR_NULLABLE swapChain = nullptr;
     PrDrawPresenter* PR_NULLABLE presenter = nullptr;
 
     // The cache on `device` that realizes the images of the pages and the chrome. It realizes images on `pool` and

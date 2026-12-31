@@ -36,15 +36,15 @@ struct DrawDisplay {
 };
 
 // A presenter (PrDrawPresenter). `mapped` is the half-float texture that frames render into while the swap chain needs
-// mapping (prDrawDisplayRender). `capture` and `captureContext` belong to the latest capture request.
+// mapping (prDrawDisplayRender). `capture` and `captureContext` belong to the latest capture request, and
+// `captureWanted` says that no frame has taken it.
 struct DrawPresenter {
-    PrDrawRenderer* renderer;
     PrDrawDisplay* display;
-    PrGpuSwapChain* swapChain;
     PrDrawFrame* frame;
     PrGpuTexture mapped;
     PrDrawCaptureFn PR_NULLABLE capture;
     void* PR_NULLABLE captureContext;
+    bool captureWanted;
 };
 
 namespace {
@@ -309,52 +309,41 @@ PrStatus prDrawDisplayRender(PrDrawDisplay* display, PrDrawFrame* frame, PrGpuTe
     return PrStatus_Ok;
 }
 
-PrStatus prDrawPresenterCreate(const PrDrawPresenterDesc* desc, PrDrawPresenter* PR_NULLABLE* PR_NONNULL out) {
-    *out = nullptr;
-    PrGpuDevice* device = prDrawRendererDevice(desc->renderer);
-    PR_ASSERT(device == desc->display->device);
-    PrGpuSwapChain* swapChain = nullptr;
-    PrStatus status = prGpuSwapChainCreate(device, desc->surface, &desc->swapChain, &swapChain);
-    if (status != PrStatus_Ok)
-        return status;
+PrDrawPresenter* prDrawPresenterCreate(PrDrawRenderer* renderer, PrDrawDisplay* display) {
+    PR_ASSERT(prDrawRendererDevice(renderer) == display->device);
     PrDrawPresenter* presenter = allocZeroed<PrDrawPresenter>();
-    presenter->renderer = desc->renderer;
-    presenter->display = desc->display;
-    presenter->swapChain = swapChain;
-    presenter->frame = prDrawFrameCreate(desc->renderer);
-    *out = presenter;
-    return PrStatus_Ok;
+    presenter->display = display;
+    presenter->frame = prDrawFrameCreate(renderer);
+    return presenter;
 }
 
 void prDrawPresenterDestroy(PrDrawPresenter* PR_NULLABLE presenter) {
     if (presenter == nullptr)
         return;
-    prGpuSwapChainDestroy(presenter->swapChain);
     prGpuTextureRelease(presenter->display->device, presenter->mapped);
     prDrawFrameDestroy(presenter->frame);
     prMemoryFree(presenter);
 }
 
-void prDrawPresenterWait(PrDrawPresenter* presenter) {
-    prGpuSwapChainWait(presenter->swapChain);
-}
-
-PrStatus prDrawPresenterPresent(PrDrawPresenter* presenter, const PrDrawPresentDesc* desc) {
+PrStatus prDrawPresenterPresent(PrDrawPresenter* presenter, PrGpuSwapChain* swapChain, const PrDrawPresentDesc* desc) {
+    if (presenter->captureWanted)
+        prGpuSwapChainRequestCapture(swapChain, captured, presenter);
     PrGpuSwapChainFrame acquired{};
-    PrStatus status = prGpuSwapChainAcquire(presenter->swapChain, desc->extent, &acquired);
+    PrStatus status = prGpuSwapChainAcquire(swapChain, desc->extent, &acquired);
     if (status != PrStatus_Ok)
         return status;
+    presenter->captureWanted = false;
     PrGpuCommands* commands = nullptr;
     if (!prGpuCommandsBegin(presenter->display->device, nullptr, &commands))
         return PrStatus_InvalidState;
-    PrGpuSwapChainInfo info = prGpuSwapChainInfo(presenter->swapChain);
+    PrGpuSwapChainInfo info = prGpuSwapChainInfo(swapChain);
     status = prDrawDisplayRender(presenter->display, presenter->frame, &presenter->mapped, commands, acquired.color,
         info, desc);
     if (status != PrStatus_Ok) {
         prGpuCommandsCancel(commands);
         return status;
     }
-    prGpuSwapChainPresent(presenter->swapChain, commands);
+    prGpuSwapChainPresent(swapChain, commands);
     prGpuCommandsSubmit(commands);
     return PrStatus_Ok;
 }
@@ -390,5 +379,5 @@ void prDrawCaptureConvert(PrPixelView texels, PrGpuSwapChainInfo info, PrDrawCap
 void prDrawPresenterRequestCapture(PrDrawPresenter* presenter, PrDrawCaptureFn capture, void* PR_NULLABLE context) {
     presenter->capture = capture;
     presenter->captureContext = context;
-    prGpuSwapChainRequestCapture(presenter->swapChain, captured, presenter);
+    presenter->captureWanted = true;
 }

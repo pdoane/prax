@@ -92,6 +92,7 @@ struct Gpu {
     PrGpuDevice* PR_NULLABLE device = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
     PrDrawDisplay* PR_NULLABLE display = nullptr;
+    PrGpuSwapChain* PR_NULLABLE swapChain = nullptr;
     PrDrawPresenter* PR_NULLABLE presenter = nullptr;
 };
 
@@ -193,6 +194,7 @@ PrNetStream* PR_NULLABLE connectTo(CourierApp& r, PrStringView host, uint16_t po
 void closeGpu(CourierApp& r) {
     if (r.textures != nullptr)
         prTextureCacheSetDevice(r.textures, nullptr);
+    prGpuSwapChainDestroy(r.gpu.swapChain);
     prDrawPresenterDestroy(r.gpu.presenter);
     prDrawDisplayDestroy(r.gpu.display);
     prDrawRendererDestroy(r.gpu.renderer);
@@ -201,7 +203,7 @@ void closeGpu(CourierApp& r) {
 }
 
 // Returns true if the window can render, creating the device, the renderer and the presenter as each becomes possible,
-// and creating them again once the device is lost.
+// and creating them again once the device is lost. Each call makes the swap chain present to the window's surface.
 bool openGpu(CourierApp& r) {
     Gpu& gpu = r.gpu;
     if (gpu.device != nullptr && prGpuDeviceIsReady(gpu.device) && prGpuDeviceIsLost(gpu.device)) {
@@ -224,8 +226,6 @@ bool openGpu(CourierApp& r) {
     }
     if (!prGpuDeviceIsReady(gpu.device) || prGpuDeviceIsLost(gpu.device))
         return false;
-    if (gpu.presenter != nullptr)
-        return true;
     if (gpu.renderer == nullptr) {
         PrDrawRendererOptions options = prDrawRendererOptionsDefault();
         options.glyphDecoder = r.glyphs;
@@ -235,14 +235,10 @@ bool openGpu(CourierApp& r) {
         }
         gpu.display = prDrawDisplayCreate(gpu.device);
         prTextureCacheSetDevice(r.textures, gpu.device);
+        gpu.presenter = prDrawPresenterCreate(gpu.renderer, gpu.display);
     }
-    PrDrawPresenterDesc desc{
-        .renderer = gpu.renderer,
-        .display = gpu.display,
-        .surface = prAppWindowSurface(r.window),
-        .swapChain = {.intent = PrGpuSwapChainIntent_Sdr},
-    };
-    PrStatus status = prDrawPresenterCreate(&desc, &gpu.presenter);
+    PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Sdr};
+    PrStatus status = prGpuSwapChainEnsure(gpu.device, prAppWindowSurface(r.window), &desc, &gpu.swapChain);
     if (status == PrStatus_NotSupported)
         fail(r, "the GPU device cannot render to the window");
     return status == PrStatus_Ok;
@@ -257,7 +253,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     CourierApp& r = appOf(context);
     if (!openGpu(r))
         return PrAppOutput{};
-    prDrawPresenterWait(r.gpu.presenter);
+    prGpuSwapChainWait(r.gpu.swapChain);
     prTextureCacheSetTime(r.textures, f->time);
     prKitSetStudioPalette(r.kit, f->preferences.colorScheme);
     if (r.htmlReader != nullptr) {
@@ -279,7 +275,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
         .clear = canvas,
         .display = f->display.color,
     };
-    prDrawPresenterPresent(r.gpu.presenter, &present);
+    prDrawPresenterPresent(r.gpu.presenter, r.gpu.swapChain, &present);
     prTextureCacheTrim(r.textures);
     PrAppOutput output = prUiOutput(r.ui);
     output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(r.textures));

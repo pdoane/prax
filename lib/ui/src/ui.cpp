@@ -549,11 +549,11 @@ struct Ui;
 
 // The window that shows a portal's viewport (prUiSetRenderer). It holds the parent, kind, modality and passthrough that
 // the window was opened with. A change to any of them replaces the window. It holds the portal's placement, extent and
-// root as of the last frame, the presenter once the window has presented, and the list that the window's frames play
-// the viewport into. It also holds what the window last presented: the revision of the root's drawing
-// (prLayoutNodeDrawingRevision), the cursor and the drop answer. The window draws again only if one of these changes,
-// if the compositor scrolled, or if its last frame presented nothing. `kept` marks the windows that the frame's portals
-// keep while showPortalWindows decides which to close.
+// root as of the last frame, the swap chain and the presenter once the window has a frame to present, and the list that
+// the window's frames play the viewport into. It also holds what the window last presented: the revision of the root's
+// drawing (prLayoutNodeDrawingRevision), the cursor and the drop answer. The window draws again only if one of these
+// changes, if the compositor scrolled, or if its last frame presented nothing. `kept` marks the windows that the
+// frame's portals keep while showPortalWindows decides which to close.
 struct UiPortalWindow {
     Ui* ui;
     PrUiViewport viewport;
@@ -565,6 +565,7 @@ struct UiPortalWindow {
     PrAppPopupPlacement placement;
     PrVec2 extent;
     PrLayoutNode root;
+    PrGpuSwapChain* PR_NULLABLE swapChain;
     PrDrawPresenter* PR_NULLABLE presenter;
     PrDrawList* list;
     bool presented;
@@ -4197,17 +4198,12 @@ PrAppOutput portalWindowFrame(void* context, PrAppWindow* window, const PrAppFra
     p->dropOperation = output.dropOperation;
     p->drawn = prLayoutNodeDrawingRevision(ui->tree, p->root);
     p->presented = false;
-    if (ui->portalRenderer != nullptr && p->presenter == nullptr) {
-        PrDrawPresenterDesc desc{
-            .renderer = ui->portalRenderer,
-            .display = ui->portalDisplay,
-            .surface = prAppWindowSurface(window),
-            .swapChain = {.intent = PrGpuSwapChainIntent_Sdr},
-        };
-        prDrawPresenterCreate(&desc, &p->presenter);
-    }
-    if (p->presenter != nullptr) {
-        prDrawPresenterWait(p->presenter);
+    if (ui->portalRenderer != nullptr && p->presenter == nullptr)
+        p->presenter = prDrawPresenterCreate(ui->portalRenderer, ui->portalDisplay);
+    PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Sdr};
+    if (p->presenter != nullptr && prGpuSwapChainEnsure(prDrawRendererDevice(ui->portalRenderer),
+            prAppWindowSurface(window), &desc, &p->swapChain) == PrStatus_Ok) {
+        prGpuSwapChainWait(p->swapChain);
         float ratio = frame->display.pixelRatio;
         prDrawListClear(p->list);
         PrColor16 canvas = prLayoutCompositorPlay(ui->compositor, p->viewport, prAffine2Scale(PrVec2{ratio, ratio}), p->list);
@@ -4217,7 +4213,7 @@ PrAppOutput portalWindowFrame(void* context, PrAppWindow* window, const PrAppFra
             .clear = canvas,
             .display = frame->display.color,
         };
-        p->presented = prDrawPresenterPresent(p->presenter, &present) == PrStatus_Ok;
+        p->presented = prDrawPresenterPresent(p->presenter, p->swapChain, &present) == PrStatus_Ok;
     }
     return PrAppOutput{.cursor = p->cursor, .frameTime = output.frameTime, .dropOperation = p->dropOperation};
 }
@@ -4628,9 +4624,10 @@ UiPortalWindow* PR_NULLABLE openPortalWindow(Ui* ui, const UiPortal& s, PrAppWin
     return p;
 }
 
-// Destroys the presenter of the portal's window, then closes the window and frees it.
+// Destroys the swap chain and the presenter of the portal's window, then closes the window and frees it.
 void closePortalWindow(Ui* ui, uint32_t index) {
     UiPortalWindow* p = ui->portalWindows.data[index];
+    prGpuSwapChainDestroy(p->swapChain);
     prDrawPresenterDestroy(p->presenter);
     prAppWindowDestroy(p->window);
     prDrawListRelease(p->list);
@@ -5103,7 +5100,9 @@ void prUiSetRenderer(PrUi* ui, PrDrawRenderer* PR_NULLABLE renderer, PrDrawDispl
     if (renderer == ui->portalRenderer && display == ui->portalDisplay)
         return;
     for (UiPortalWindow* p : ui->portalWindows) {
+        prGpuSwapChainDestroy(p->swapChain);
         prDrawPresenterDestroy(p->presenter);
+        p->swapChain = nullptr;
         p->presenter = nullptr;
         p->presented = false;
         prAppWindowRequestFrame(p->window);
