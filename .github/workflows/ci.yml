@@ -364,39 +364,3 @@ jobs:
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ env.CCACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
-
-  # The nightly run's outcome, as an issue: a run that fails opens one assigned to the repository's owner, or comments on
-  # the one that is open, and a run that passes closes it. GitHub mails the issue's assignee. Its mail about runs is one
-  # setting for every workflow of an account, so an owner who turns it off to hear nothing of pull requests' runs would
-  # hear nothing of main's either.
-  report:
-    needs: [generate, ci, package, embed]
-    if: always() && github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      issues: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      OWNER: ${{ github.repository_owner }}
-      PASSED: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
-      RESULTS: ${{ toJSON(needs) }}
-      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      TITLE: The nightly CI run of main fails
-    steps:
-      - name: Open, update or close the issue of a failing nightly run
-        run: |
-          issue=$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title \
-            --jq "map(select(.title == env.TITLE))[0].number // empty")
-          if [ "$PASSED" = true ]; then
-            [ -z "$issue" ] || gh issue close "$issue" --comment "Passes again: $RUN"
-            exit 0
-          fi
-          failed=$(jq -r 'to_entries | map(select(.value.result != "success") | "\(.key): \(.value.result)") | join(", ")' \
-            <<< "$RESULTS")
-          if [ -n "$issue" ]; then
-            gh issue comment "$issue" --body "$RUN ($failed)"
-          else
-            gh issue create --title "$TITLE" --assignee "$OWNER" --body "$RUN ($failed)"
-          fi
