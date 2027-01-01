@@ -1,0 +1,97 @@
+# What follows a run of CI (ci.yml): a run whose jobs never got a machine is restarted, and the outcome of a nightly run
+# is reported. It is a workflow of its own because a run cannot restart itself. GitHub runs it from main, with main's
+# permissions, whatever started the run of CI, so it checks out and runs nothing of a pull request.
+
+name: CI finished
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  # A macOS job that waits too long for a machine is cancelled before it has a runner or a step, and the run fails. The
+  # jobs that did not succeed are restarted, up to the run's tenth attempt, unless another job failed, which a restart
+  # would not fix. A run that was cancelled, as a push to its pull request cancels it, stays so.
+  restart:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      restarted: ${{ steps.restart.outputs.restarted }}
+      failed: ${{ steps.restart.outputs.failed }}
+    env:
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      ATTEMPTS: 10
+      EVENT: ${{ github.event.workflow_run.event }}
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Restart the jobs that never got a machine
+        id: restart
+        run: |
+          # The jobs that did not succeed, without CI, which only sums up the others. Those that never got a machine are
+          # `waited`.
+          gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" --jq '.jobs[]' |
+            jq -s 'map(select(.conclusion != "success" and .conclusion != "skipped" and .name != "CI") |
+              {name, waited: (.conclusion == "cancelled" and (.runner_name // "") == "" and (.steps | length) == 0)})' \
+            > jobs.json
+          jq -r '.[] | "\(.name): \(if .waited then "never got a machine" else "failed" end)"' jobs.json
+          echo "failed=$(jq -r 'map(.name) | join(", ")' jobs.json)" >> "$GITHUB_OUTPUT"
+          if ! jq -e 'length != 0 and all(.[]; .waited)' jobs.json > /dev/null; then
+            echo "A job failed, so nothing is restarted."
+            exit 0
+          fi
+          if [ "$ATTEMPT" -ge "$ATTEMPTS" ]; then
+            echo "The run has had $ATTEMPT attempts, so nothing is restarted."
+            exit 0
+          fi
+          # A restart of a run that a later push has replaced would cancel the later run.
+          if [ "$EVENT" = pull_request ] && [ "$(gh api --paginate "repos/$GH_REPO/pulls?state=open&per_page=100" \
+              --jq '.[].head.sha' | grep -cFx "$SHA")" = 0 ]; then
+            echo "No open pull request is at $SHA, so nothing is restarted."
+            exit 0
+          fi
+          gh run rerun "$RUN_ID" --failed
+          echo "restarted=true" >> "$GITHUB_OUTPUT"
+
+  # The nightly run's outcome, once nothing of it is restarted, as an issue: a run that fails opens one assigned to the
+  # repository's owner, or comments on the one that is open, and a run that passes closes it. GitHub mails the issue's
+  # assignee. Its mail about runs is one setting for every workflow of an account, so an owner who turns it off to hear
+  # nothing of pull requests' runs would hear nothing of main's either.
+  report:
+    needs: restart
+    if: always() && github.event.workflow_run.event == 'schedule' && needs.restart.outputs.restarted != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      FAILED: ${{ needs.restart.outputs.failed }}
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      OWNER: ${{ github.repository_owner }}
+      RUN: ${{ github.event.workflow_run.html_url }}
+      TITLE: The nightly CI run of main fails
+    steps:
+      - name: Open, update or close the issue of a failing nightly run
+        run: |
+          issue=$(gh api --method GET "repos/$GH_REPO/issues" -f state=open -f 'creator=github-actions[bot]' \
+            -f per_page=100 --jq 'map(select(.title == env.TITLE))[0].number // empty')
+          if [ "$CONCLUSION" = success ]; then
+            [ -z "$issue" ] || gh issue close "$issue" --comment "Passes again: $RUN"
+            exit 0
+          fi
+          body="$RUN (${FAILED:-$CONCLUSION})"
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$TITLE" --assignee "$OWNER" --body "$body"
+          fi
