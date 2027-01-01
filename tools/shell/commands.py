@@ -14,7 +14,8 @@ USAGE = {
     a document of several pages is an SVG file for each, numbered from 1 before the extension, as out-1.svg and
     out-2.svg for out.svg, and a document of one page is out.svg. --snapshot writes it instead as it renders in the
     viewport, as one page of the viewport's size, 800x600 by default. --timings reports how long each phase took, from
-    the load to the writer. Other arguments go to pr_shell""",
+    the load to the writer. A document that names no charset is read as UTF-8, as what people write now is, unless
+    --default-charset gives another. Other arguments go to pr_shell""",
 }
 
 
@@ -33,4 +34,5 @@ def document(argv):
     if not options:
         dev.fail("name an output that ends in .pdf or .svg")
     chosen = builds.build(targets=["pr_shell"])
-    dev.run([dev.executable(chosen.directory, "pr_shell"), *rest, *options, "--html", page])
+    dev.run([dev.executable(chosen.directory, "pr_shell"), "--default-charset", "utf-8", *rest, *options, "--html",
+             page])

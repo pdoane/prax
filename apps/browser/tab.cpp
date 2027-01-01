@@ -146,6 +146,7 @@ void openPage(Browser& b, Tab& tab, const PrAppFrame& window, bool shown, const 
     prHtmlPageSetUserPreferences(tab.page, &window.preferences);
     prHtmlPageSetPointers(tab.page, window.pointers);
     prHtmlPageSetLanguages(tab.page, b.languages);
+    prHtmlPageSetDefaultCharset(tab.page, b.defaultCharset);
     prHtmlPageSetVisibility(tab.page, visibilityOf(shown));
     PrHtmlViewDesc view{.page = tab.page, .compositor = b.compositor, .embed = tabId(tab)};
     PrHtmlView* made = prHtmlViewCreate(&view);
@@ -320,6 +321,7 @@ void startPrint(Browser& b, Tab& tab, PrAppDataSource file, bool archival) {
         .paper = prLayoutPageBoxDefault(),
         .preferences = &b.pageFrame.preferences,
         .languages = b.languages,
+        .defaultCharset = b.defaultCharset,
         .ready = printReady,
         .readyContext = &tab,
     };

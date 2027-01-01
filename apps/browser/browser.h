@@ -20,6 +20,7 @@
 #include "pr/audio_mixer.h"
 #include "pr/base.h"
 #include "pr/cache.h"
+#include "pr/charset.h"
 #include "pr/clock.h"
 #include "pr/command.h"
 #include "pr/compress.h"
@@ -302,6 +303,10 @@ struct Browser {
     // The user's preferred languages, as the application reports them (prAppLanguages), canonical
     // (prLocaleIdListCanonicalize), which the pages and their scripts take. Only the page's thread reads them.
     String languages;
+
+    // The charset of a document that names none (--default-charset): windows-1252, which the web expects, unless the
+    // user gives another.
+    PrCharset defaultCharset = PrCharset_Windows1252;
 
     // The URLs that the history holds, which make links to them visited (html/#selector-visited). The pages' restyles
     // read the set, on the page's thread and its workers. Tasks on the page's thread change it, which run between

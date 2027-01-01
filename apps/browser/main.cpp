@@ -1,17 +1,18 @@
 // The browser example: a web browser in a window, with tabs, whose pages' scripts run, rendered through lib/layout and
 // lib/draw, inside chrome built with Studio Kit.
 //
-// Usage: browser [--cache <directory>] [--stats] [<url | path | search>...]
+// Usage: browser [--cache <directory>] [--default-charset <label>] [--stats] [<url | path | search>...]
 //
 // Each argument opens a tab, read as the address bar reads its text (addressResolve). With none, the browser opens a
 // tab on the start page. The network is lib/net's sockets, with the platform's TLS, under lib/http and lib/fetch, and
 // an HTTP cache on disk, where the platform keeps a user's caches or in the directory that --cache names, as pr_shell's
 // --cache does. Local storage, the favorites and the history are on disk too, where the platform keeps a user's data.
-// --stats prints a line of the frames' statistics once a second while the window renders: the frames rendered, the time
-// that the window's thread and the GPU spent on each, the causes that asked for them, and the work that the renderer
-// prepared for the last, with its layers by cause and its pipelines. The command Show Statistics shows the same figures
-// on a panel over the page. Each navigation that the address bar or an argument starts prints how long it took to
-// settle: until its document is complete and the last frame shows all of it.
+// --default-charset reads the documents that name no charset in that one, in place of windows-1252. --stats prints a
+// line of the frames' statistics once a second while the window renders: the frames rendered, the time that the
+// window's thread and the GPU spent on each, the causes that asked for them, and the work that the renderer prepared
+// for the last, with its layers by cause and its pipelines. The command Show Statistics shows the same figures on a
+// panel over the page. Each navigation that the address bar or an argument starts prints how long it took to settle:
+// until its document is complete and the last frame shows all of it.
 //
 // main() reads the arguments and runs the application, whose start composes the browser and whose shutdown frees it.
 // Each tab is a page (pr/html_page.h), the navigable that loads each document, with its view (pr/html_view.h) and a
@@ -26,6 +27,7 @@
 #include "pr/assert.h"
 #include "pr/audio_select.h"
 #include "pr/callback.h"
+#include "pr/charset.h"
 #include "pr/command.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
@@ -373,10 +375,17 @@ int main(int argc, char** argv) {
         PrStringView argument = argv[at];
         if (argument == "--cache" && at + 1 < argc) {
             b.cacheDirectory = argv[++at];
+        } else if (argument == "--default-charset" && at + 1 < argc) {
+            b.defaultCharset = prCharsetFromLabel(argv[++at]);
+            if (b.defaultCharset == PrCharset_None) {
+                printError("browser: unknown charset {}\n", argv[at]);
+                return 2;
+            }
         } else if (argument == "--stats") {
             b.stats = true;
         } else if (prStringStartsWith(argument, "--")) {
-            printError("usage: browser [--cache <directory>] [--stats] [<url | path | search>...]\n");
+            printError("usage: browser [--cache <directory>] [--default-charset <label>] [--stats] "
+                "[<url | path | search>...]\n");
             return 2;
         } else {
             b.arguments.push(String(argument));

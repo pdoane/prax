@@ -20,7 +20,7 @@ target_link_libraries(browser PRIVATE prax::compress_select prax::image_select p
                                       prax::compress prax::fetch prax::fetch_select prax::html prax::css prax::dom prax::layout
                                       prax::net prax::http prax::tls prax::storage prax::cache prax::pdf
                                       prax::semantic prax::task prax::core_cpp)
-target_link_libraries(browser PRIVATE prax::font_select)
+target_link_libraries(browser PRIVATE prax::charset prax::font_select)
 target_link_libraries(browser PRIVATE prax::media_select)
 target_link_libraries(browser PRIVATE prax::file prax::file_select)
 target_link_libraries(browser PRIVATE prax::audio_select)

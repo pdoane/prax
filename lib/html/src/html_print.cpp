@@ -114,6 +114,8 @@ PrStatus prHtmlPrintJobCreate(const PrHtmlPrintJobDesc* desc, PrHtmlPrintJob* PR
     job->agent = prHtmlPageAgent(job->page);
     if (desc->languages.data != nullptr)
         prHtmlPageSetLanguages(job->page, desc->languages);
+    if (desc->defaultCharset != PrCharset_None)
+        prHtmlPageSetDefaultCharset(job->page, desc->defaultCharset);
     // The viewport is the paper's, which a paged view's media queries see in any case.
     prHtmlPageSetViewport(job->page, prLayoutVecToPx(desc->paper.extent));
     PrLayoutCompositorDesc compositor{.clock = prHtmlPageClock(job->page)};

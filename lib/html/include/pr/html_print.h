@@ -16,6 +16,7 @@
 #include "pr/app_display.h"
 #include "pr/app_user_preferences.h"
 #include "pr/base.h"
+#include "pr/charset.h"
 #include "pr/draw_writer.h"
 #include "pr/html_page.h"
 #include "pr/html_view.h"
@@ -56,6 +57,10 @@ typedef struct PrHtmlPrintJobDesc {
 
     // The user's preferred languages, as prHtmlPageSetLanguages takes them, or the null view for the page's default.
     PrStringView languages;
+
+    // The charset of a document that names none, as prHtmlPageSetDefaultCharset takes it, or PrCharset_None for the
+    // page's default. A host that prints what a page shows gives the page's own.
+    PrCharset defaultCharset;
 
     PrHtmlPrintJobReadyFn ready;
     void* PR_NULLABLE readyContext;

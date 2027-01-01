@@ -22,6 +22,7 @@
 #include "pr/app_display.h"
 #include "pr/app_user_preferences.h"
 #include "pr/audio_mixer.h"
+#include "pr/charset.h"
 #include "pr/draw_list.h"
 #include "pr/draw_select.h"
 #include "pr/draw_writer.h"
@@ -146,6 +147,10 @@ public:
     // Loads the pages afterward in a viewport of `viewport` CSS pixels, so that their scripts measure the layout that a
     // paint at that viewport renders. They load in WPT's 800x600 until this is called.
     void setViewport(PrVec2 viewport);
+
+    // Reads the documents loaded afterward in `charset` if they name none (prHtmlPageSetDefaultCharset). It is
+    // windows-1252, as WPT expects, until this is called.
+    void setDefaultCharset(PrCharset charset);
 
     // Restyles on `threads` threads, including the event loop's own thread, as PrDomAgentOptions::restyleThreads
     // describes: 0 means one thread per core. Call it before any page loads.

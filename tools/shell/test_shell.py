@@ -343,6 +343,20 @@ class HtmlHostTests(unittest.TestCase):
                                     capture_output=True, encoding="utf-8", timeout=10)
             self.assertNotEqual(result.returncode, 0)
 
+    def test_a_page_that_names_no_charset_is_read_in_the_default_charset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "page.html"
+            page.write_bytes("<!DOCTYPE html><title>caf\u00e9</title><p>x".encode("utf-8"))
+            svg = Path(directory) / "page.svg"
+            for options, title in (([], "caf\u00c3\u00a9"), (["--default-charset", "utf-8"], "caf\u00e9")):
+                result = subprocess.run([SHELL, *options, "--svg", str(svg), "--html", str(page)], capture_output=True,
+                                        encoding="utf-8", timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("<title>%s</title>" % title, svg.read_text(encoding="utf-8"))
+            result = subprocess.run([SHELL, "--default-charset", "no-such-charset", "--html", str(page)],
+                                    capture_output=True, encoding="utf-8", timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+
     def test_a_printed_page_is_written_as_the_pages_of_its_page_boxes(self):
         with tempfile.TemporaryDirectory() as directory:
             pdf = Path(directory) / "page.pdf"
