@@ -199,3 +199,29 @@ TEST_CASE("a print job that is destroyed before it is ready never tells its host
     prDomAgentRun(printing.agent, 0);
     CHECK(printed.status == PrStatus_Count);
 }
+
+TEST_CASE("a print job reads a document that names no charset in the charset that its host gives") {
+    Printing printing;
+    PrHtmlHost host = printing.host(harnessRasterizer(), harnessMemoryTextures());
+    struct Case {
+        PrCharset given;
+        PrStringView read;
+    };
+    const Case cases[] = {{PrCharset_None, "windows-1252"}, {PrCharset_Utf8, "UTF-8"}};
+    for (const Case& c : cases) {
+        CAPTURE(c.read);
+        PrHtmlPrintJobDesc desc{
+            .host = &host,
+            .url = "http://test/page.html",
+            .paper = prLayoutPageBoxDefault(),
+            .defaultCharset = c.given,
+            .ready = [](void* PR_NULLABLE, PrHtmlPrintJob*, PrStatus) {},
+        };
+        PrHtmlPrintJob* job = nullptr;
+        REQUIRE(prHtmlPrintJobCreate(&desc, &job) == PrStatus_Ok);
+        printing.fetcher.settle(printing.agent);
+        PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(prHtmlPrintJobPage(job)));
+        CHECK(prDomDocumentCharacterSet(document) == c.read);
+        prHtmlPrintJobDestroy(job);
+    }
+}

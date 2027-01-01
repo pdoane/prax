@@ -13,13 +13,13 @@ The corpus is documents of every kind that Prax prints, each a file whose key is
 - prince: Prince's samples (the prince_samples checkout), each as captured with what it loads.
 - wpt: the print tests of web-platform-tests' css/printing and css/css-page, the `-print.html` files.
 
-pr_shell prints each document for archiving (--archival), as a user prints it, into the build's pdf-conformance
-directory, and veraPDF validates every PDF once against each profile. A document is two cases, `<key>:ua2` and
-`<key>:a4`, in the parts of its source and profile. A PDF/A-4 case passes if veraPDF finds the PDF compliant: every
-archival PDF claims PDF/A-4. A PDF/UA-2 case passes if a PDF that claims PDF/UA-2 is compliant. The writer claims it
-only for a document that gives what only its producer can (docs/draw.md): a PDF that does not claim it passes if every
-rule that it fails is one of those (INPUT_RULES), since the writer did its part, and the scoreboard counts it apart. A
-document that pr_shell cannot print fails both of its cases.
+pr_shell prints each document for archiving (--archival), as ./dev.sh document prints one, in UTF-8 if it names no
+charset, into the build's pdf-conformance directory, and veraPDF validates every PDF once against each profile. A
+document is two cases, `<key>:ua2` and `<key>:a4`, in the parts of its source and profile. A PDF/A-4 case passes if
+veraPDF finds the PDF compliant: every archival PDF claims PDF/A-4. A PDF/UA-2 case passes if a PDF that claims PDF/UA-2
+is compliant. The writer claims it only for a document that gives what only its producer can (docs/draw.md): a PDF that
+does not claim it passes if every rule that it fails is one of those (INPUT_RULES), since the writer did its part, and
+the scoreboard counts it apart. A document that pr_shell cannot print fails both of its cases.
 
 The scoreboard follows its table with each rule that a document fails, and the documents that fail it.
 
@@ -154,9 +154,9 @@ def render(binary, document):
         os.remove(document.pdf)
     served = ["--content-language", document.language] if document.language else []
     try:
-        done = subprocess.run([binary, "--timeout", "%d" % (30000 * corpus.SLOWDOWN), "--archival", *served, "--pdf",
-                               document.pdf, "--html", document.path], capture_output=True,
-                              timeout=120 * corpus.SLOWDOWN)
+        done = subprocess.run([binary, "--timeout", "%d" % (30000 * corpus.SLOWDOWN), "--archival",
+                               "--default-charset", "utf-8", *served, "--pdf", document.pdf, "--html", document.path],
+                              capture_output=True, timeout=120 * corpus.SLOWDOWN)
     except subprocess.TimeoutExpired:
         return "TIMEOUT"
     if done.returncode < 0 or done.returncode > 128:

@@ -135,7 +135,9 @@ public:
 };
 
 struct HostState {
-    bool timedOut = false;      // the run passed its timeout, so painting waits for no more of the network
+    PrCharset defaultCharset = PrCharset_Windows1252; // PageHost::setDefaultCharset
+    bool timedOut = false;                            // the run passed its timeout, so painting waits for no more of
+                                                      // the network
 
     bool collectAlways = false;             // the engine collects at every safepoint (PageHost::collectAlways)
     HostShell shell;
@@ -1563,6 +1565,7 @@ Page* PR_NULLABLE PageHost::load(const std::string& location, Capture capture, c
     PrHtmlPage* htmlPage = prHtmlPageCreate(&scripted);
     prHtmlPageSetUserPreferences(htmlPage, &s.preferences);
     prHtmlPageSetViewport(htmlPage, run.viewport);
+    prHtmlPageSetDefaultCharset(htmlPage, s.defaultCharset);
     run.requested = true;
     run.capture = capture;
     if (!run.ok)
@@ -1591,6 +1594,10 @@ PrAppUserPreferences PageHost::userPreferences() const {
 
 void PageHost::setViewport(PrVec2 viewport) {
     state_->viewport = viewport;
+}
+
+void PageHost::setDefaultCharset(PrCharset charset) {
+    state_->defaultCharset = charset;
 }
 
 void PageHost::setRestyleThreads(uint32_t threads) {

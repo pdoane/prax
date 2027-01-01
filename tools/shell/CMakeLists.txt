@@ -10,8 +10,8 @@ target_link_libraries(capture_fetcher PUBLIC prax::fetch prax::net
 add_library(page_host STATIC page_host.cpp script_engine.cpp server_control.cpp)
 target_include_directories(page_host PUBLIC ${PROJECT_SOURCE_DIR})
 pr_font_bundle_resources(page_host Standard14 Complete)
-target_link_libraries(page_host PUBLIC prax::compress_select prax::date_time prax::image_select prax::texture prax::app
-                                       prax::audio
+target_link_libraries(page_host PUBLIC prax::charset prax::compress_select prax::date_time prax::image_select prax::texture
+                                       prax::app prax::audio
                                        prax::draw prax::draw_select prax::layout
                                        prax::media
                                 PRIVATE capture_fetcher prax::app prax::app_select prax::html_js harness prax::font_bundle
@@ -39,7 +39,7 @@ target_link_libraries(pr_shell PRIVATE prax::gpu_select harness_png harness_stre
                                         prax::compress_select prax::image prax::image_select prax::svg
                                        draw_compare harness pr_warnings)
 target_link_libraries(pr_shell PRIVATE prax::font_select)
-target_link_libraries(pr_shell PRIVATE prax::semantic)
+target_link_libraries(pr_shell PRIVATE prax::charset prax::semantic)
 target_link_libraries(pr_shell PRIVATE prax::media_select)
 target_link_libraries(pr_shell PRIVATE prax::audio_memory prax::audio_select)
 target_link_libraries(pr_shell PRIVATE prax::text_select)

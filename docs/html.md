@@ -122,12 +122,14 @@ generator takes them from WHATWG's `entities.json`.
 - A host learns how a load ended, and why it failed, from `PrHtmlHost::loaded`.
 - `DOMParser.parseFromString` runs no scripts, and its document is independent of the parser.
 - A load's bytes decode in the charset that html/#encoding-sniffing-algorithm decides: a byte order mark, then the
-  response's `charset`, then a prescan of the first kilobyte, then a frame's parent document, then the context's
-  default (`prHtmlPageSetDefaultCharset`, windows-1252 until the host sets one). Nothing guesses a charset
-  from the content. The prescan reads the content of `title`, `script` and the other elements whose content is text
-  as text, and a `meta` element that the parser reaches past it counts only in the head, and never if
-  `document.write` wrote it (whatwg/html#6962). Such a `meta` element changes the decoder in place if the bytes
-  decoded so far read the same in both charsets, and otherwise the load parses its bytes again in the new charset.
+  response's `charset`, then a prescan of the first kilobyte, then a frame's parent document, then the context's default
+  (`prHtmlPageSetDefaultCharset`, windows-1252 until the host sets one). Nothing guesses a charset from the content. The
+  default is the application's decision: windows-1252 is what the web's old pages expect, and UTF-8 suits an application
+  whose documents people write now, as `./dev.sh document` prints them. The prescan reads the content of `title`,
+  `script` and the other elements whose content is text as text, and a `meta` element that the parser reaches past it
+  counts only in the head, and never if `document.write` wrote it (whatwg/html#6962). Such a `meta` element changes the
+  decoder in place if the bytes decoded so far read the same in both charsets, and otherwise the load parses its bytes
+  again in the new charset.
 - Bytes that decode to themselves are not copied: well-formed UTF-8, and ASCII in any charset whose ASCII is ASCII,
   reach the tokenizer as the load's own bytes. A streamed load whose response names no charset waits for the first
   kilobyte, which the prescan reads, before it parses.

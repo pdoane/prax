@@ -59,6 +59,8 @@
 // configuration gives the language of what it serves. It is the language of a document that declares none
 // (html/#pragma-set-default-language), as Markdown without front matter does.
 //
+// --default-charset <label> reads the pages after it in that charset if they name none, in place of windows-1252.
+//
 // --page-size WxH and --page-margin <px> set the page box that a printed document starts from before its @page rules
 // apply, as a printer's paper and margins give it, in CSS pixels: a US letter page with no margins
 // (prLayoutPageBoxDefault) unless they are given.
@@ -119,6 +121,7 @@
 #include "pr/audio_memory.h"
 #include "pr/audio_mixer.h"
 #include "pr/audio_select.h"
+#include "pr/charset.h"
 #include "pr/compress.h"
 #include "pr/compress_select.h"
 #include "pr/draw_commands.h"
@@ -739,7 +742,7 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
             option == "--audio" || option == "--audio-write" || option == "--hinting" || option == "--ca" ||
             option == "--capture-wait" || option == "--cache" || option == "--pdf" || option == "--svg" ||
             option == "--server-control" || option == "--pages" || option == "--page-size" || option == "--page-margin" ||
-            option == "--content-language";
+            option == "--content-language" || option == "--default-charset";
         if ((takesOne && i + 1 >= args.size()) || (takesTwo && i + 2 >= args.size())) {
             fprintf(stderr, "%s needs %s\n", option.c_str(), takesTwo ? "two arguments" : "an argument");
             run.ok = false;
@@ -803,6 +806,13 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
                 run.write = value;
             } else if (option == "--content-language") {
                 run.contentLanguage = value;
+            } else if (option == "--default-charset") {
+                PrCharset charset = prCharsetFromLabel(value.c_str());
+                run.ok = charset != PrCharset_None;
+                if (run.ok)
+                    host.setDefaultCharset(charset);
+                else
+                    fprintf(stderr, "--default-charset takes a charset's label, as utf-8, not %s\n", value.c_str());
             } else if (option == "--pdf") {
                 run.pdf = value;
             } else if (option == "--svg") {
@@ -1053,7 +1063,7 @@ int main(int argc, char** argv) {
             "[--viewport WxH] [--pixel-ratio <target pixels per px>] [--renderer <name>] [--page-size WxH] "
             "[--page-margin <px>] [--timeout <ms>] [--restyle-threads <n>] [--shaper <name>] [--hinting none|light|full] "
             "[--media <name>] [--serve] [--timings] [--draw-stats] [--render-again] [--repaint] <script | [--print] [--wait] [--screenshot <png>] [--draw-list <txt>] [[--pages <ranges>] "
-            "--reference <page>]... [--write <stem>] [--archival] [--pdf <pdf>] [--svg <svg>] [--pages <ranges>] [--content-language <tags>] "
+            "--reference <page>]... [--write <stem>] [--archival] [--pdf <pdf>] [--svg <svg>] [--pages <ranges>] [--content-language <tags>] [--default-charset <label>] "
             "--html <url | page.html | capture.json>>...\n");
         return 2;
     }
